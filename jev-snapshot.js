@@ -1176,12 +1176,44 @@
 
   // ── Execute action in page world (has access to __jevFast.nodes) ──
   async function executeAction(action) {
+    // Area selection (kind:'select' with rect/from+to, nodeless) — distinct
+    // from the dropdown select below, which is node+value based.
+    if (action.kind === 'select' && (action.rect || (!action.node && action.value == null && (action.from || action.to || action.fromNode || action.toNode)))) {
+      const ext = window.__jevActionExt;
+      if (!ext || !ext.executeSelectArea) return { success: false, error: 'Input module not loaded' };
+      return ext.executeSelectArea(action);
+    }
     if (['keys', 'key', 'hint', 'drag', 'slider'].includes(action.kind) ||
         (action.kind === 'gesture' && action.expectValue != null)) {
       const ext = window.__jevActionExt;
       if (!ext) return { success: false, error: 'Input module not loaded' };
       if (action.kind === 'hint') return action.clear ? window.__jevHint.clear() : ext.showHint(action);
       if (action.kind === 'key' || action.kind === 'keys') return ext.executeKeys(action);
+      if (action.kind === 'drag') {
+        // Nodeless coordinates are the primary contract; fromNode/toNode are
+        // sugar resolved here against the snapshot cache (centers).
+        const a = { ...action };
+        const resolveCenter = id => {
+          if (typeof id !== 'number') return { error: 'fromNode/toNode must be snapshot node IDs' };
+          const cache = window.__jevFast;
+          if (!cache) return { error: 'Snapshot cache not initialized' };
+          const n = cache.nodes.get(id);
+          if (!n || !n.isConnected) return { error: 'Element not found or disconnected' };
+          const r = n.getBoundingClientRect();
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        };
+        if (a.fromNode != null) {
+          const c = resolveCenter(a.fromNode);
+          if (c.error) return { success: false, error: c.error };
+          a.from = c;
+        }
+        if (a.toNode != null) {
+          const c = resolveCenter(a.toNode);
+          if (c.error) return { success: false, error: c.error };
+          a.to = c;
+        }
+        return ext.executeDrag(a);
+      }
       return ext.executeGesture(action);
     }
     // Gesture is nodeless — works before/without a snapshot cache
