@@ -11,6 +11,22 @@
   //   window.__jevHint.show(conf) / clear() / waitForAction(conf) / getState()
   //   window.__jevCancelHint()
   // All coordinates are CSS pixels in the viewport (clientX/clientY).
+  //
+  // Escape / cancel: __jevCancelInput covers BOTH gestures and keyboard runs —
+  // cancelGesture() calls cancelKeysState(), which releases any held modifiers
+  // and unblocks the in-flight executeKeys() promise with {success:false,
+  // error:'cancelled'}. Hints are cancelled separately via __jevCancelHint().
+  //
+  // Hint safety: the host (#__jev-hint-host) carries data-jev-internal,
+  // aria-hidden, inert and pointer-events:none (host + every shadow child), so
+  // it never intercepts clicks, never takes focus and is excluded from DOM
+  // snapshots (jev-snapshot.js skips [data-jev-internal] in actions and text).
+  //
+  // Learning mode: waitForAction({expected, hint, after|next|updateHint,
+  // onAction, timeoutMs}) waits for a trusted user event matching `expected`
+  // (key name, target selector or {kind,key,selector,...}), updates the hint
+  // and resolves with the outcome {matched, kind, eventType, key, target,
+  // hintUpdated}. Timeouts and clear() always tear down the listeners.
 
   const MAX_POINTS = 256;
   const MAX_DURATION_MS = 15000;
@@ -509,6 +525,7 @@
 
   function resolveKeyDef(raw) {
     if (typeof raw !== 'string') throw new Error(`Invalid key: ${String(raw)}`);
+    if (raw === ' ') return { key: ' ', code: 'Space', keyCode: 32, printable: true };
     const name = raw.trim();
     if (!name) throw new Error('Empty key name');
     const lower = name.toLowerCase();
@@ -520,7 +537,7 @@
     }
     const fnMatch = /^f([1-9]|1[0-2])$/.exec(lower);
     if (fnMatch) return { key: 'F' + fnMatch[1], code: 'F' + fnMatch[1], keyCode: 111 + Number(fnMatch[1]) };
-    const codeMatch = /^key([a-z])$/.exec(name);
+    const codeMatch = /^key([a-z])$/i.exec(name);
     if (codeMatch && name.length === 4) {
       const ch = name.slice(3);
       return { key: ch, code: 'Key' + ch.toUpperCase(), keyCode: ch.toUpperCase().charCodeAt(0), printable: true };
@@ -1267,6 +1284,7 @@
         if (typeof options.onAction === 'function') {
           try { nextHint = options.onAction(event, info); } catch { nextHint = null; }
         }
+        if (!nextHint && options.after) nextHint = options.after;
         if (!nextHint && options.next) nextHint = options.next;
         cleanup();
         hintState.waiters.delete(waiter);
@@ -1345,6 +1363,13 @@
   // Node test export (browser: `module` is undefined) — pure slider math.
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = { normalizeSliderValue, computeSliderTarget, valueMatchesTarget, readSliderRange };
+  }
+  // Test-only surface (Node harness sets window.__JEV_TEST__ before loading).
+  if (window.__JEV_TEST__) {
+    window.__jevKeysTestApi = {
+      resolveKeyDef, parseChordItem, normalizeKeyAction, isModifierName,
+      MODIFIER_ALIASES, NAMED_KEYS, PUNCT_CODES, HINT_HOST_ID
+    };
   }
 
   console.log('[Jev Gesture] Input/hints module ready');

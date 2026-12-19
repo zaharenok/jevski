@@ -89,7 +89,7 @@
       return cache.formIds.get(e);
     };
     const safe = e => !['password','file','hidden'].includes(e.type);
-    const visible = e => !e.closest('[aria-hidden="true"],[inert]') &&
+    const visible = e => !e.closest('[aria-hidden="true"],[inert],[data-jev-internal]') &&
       e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});
     const clean = (s, n = 80) => (s || "").replace(/\s+/g, " ").trim().slice(0, n);
     const googleHost = /^(?:www\.)?google\.(?:com|at|de)$/i.test(location.hostname);
@@ -187,7 +187,7 @@
     const actions=[];
     // Collect all elements including cursor:pointer divs and table headers
     const allElements = [];
-    const walk = root => { for (const el of root.querySelectorAll("*")) { allElements.push(el); if (el.shadowRoot) walk(el.shadowRoot); } };
+    const walk = root => { for (const el of root.querySelectorAll("*")) { if (el.closest && el.closest('[data-jev-internal]')) continue; allElements.push(el); if (el.shadowRoot) walk(el.shadowRoot); } };
     walk(document);
 
     for (const e of allElements) {
@@ -263,7 +263,7 @@
     const range=document.createRange(); let node,length=0;
     while ((node=walker.nextNode()) && length<6000) {
       const value=node.textContent.trim(), parent=node.parentElement;
-      if (!value || !parent || parent.closest('script,style,noscript,template') || !visible(parent)) continue;
+      if (!value || !parent || parent.closest('script,style,noscript,template,[data-jev-internal]') || !visible(parent)) continue;
       range.selectNodeContents(node); const r=range.getBoundingClientRect();
       if (r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight && r.right>0 && r.left<innerWidth) {
         words.push(value); length+=value.length;
