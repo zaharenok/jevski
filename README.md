@@ -1,75 +1,107 @@
-# Jevski MCP
+<div align="center">
 
-**Give your AI assistant a browser it can actually use.**
+<img src="docs/banner.svg" alt="jevski — the open-source browser agent for Chrome" width="880">
 
-Jevski connects MCP clients such as Claude Desktop and Cursor to a Chrome extension. Your assistant can inspect the current page, navigate tabs, click buttons, fill forms, and extract information from the web.
+# jevski
 
-[Website](https://jevski.com) · [GitHub](https://github.com/zaharenok/jevski-browser) · [MCP client setup](https://github.com/zaharenok/jevski-browser/blob/main/MCP_CONFIG.md) · [Development plan](https://github.com/zaharenok/jevski-browser/blob/main/docs/plans/open-skydive/README.md)
+**The open-source AI agent for Chrome. Give it a task and watch the green cursor do it.**
 
-### What you can do
+One side panel. Any website. Your keys or ours.
 
-- **Understand a page:** read visible text, inspect interactive elements, and collect links.
-- **Take action:** open tabs, click, type, select options, and scroll.
-- **Delegate a goal:** start an autonomous task and follow its progress, or control each step from your MCP client.
-- **Extract data:** gather structured information from a page, including lazy-loaded content.
+[Install](#-install) · [What it does](#-what-it-does) · [Demo](#-see-it-work) · [MCP](#-mcp-bridge) · [Safety](#-safety-and-privacy)
 
-The MCP bridge runs locally with **zero runtime dependencies**. You need Node.js 18 or newer and the Jevski Chrome extension. Autonomous decisions require configured provider keys; MCP clients can also inspect pages and execute actions directly.
+**English** · [Русский](README.ru.md) · [Deutsch](README.de.md) · [中文](README.zh.md)
 
-## Architecture
+[![License: MIT](https://img.shields.io/badge/License-MIT-00330d?labelColor=0a0a0a&style=flat-square)](LICENSE)
+[![MCP](https://img.shields.io/badge/MCP-26_tools-00330d?labelColor=0a0a0a&style=flat-square)](#-mcp-bridge)
+[![Chrome](https://img.shields.io/badge/Chrome-extension-00330d?labelColor=0a0a0a&style=flat-square)](#-install)
+[![Node](https://img.shields.io/badge/node-18%2B-00330d?labelColor=0a0a0a&style=flat-square)](MCP_CONFIG.md)
 
-```
-MCP Client (Claude / Cursor / etc.)
-        │ stdio (JSON-RPC 2.0)
-        ▼
-   jev-mcp.js          ← Node.js, zero dependencies
-        │ HTTP localhost:8766
-        ▼
-Chrome Extension        ← background.js, side panel, content scripts
-        │ chrome.tabs / chrome.scripting
-        ▼
-  Active Tab DOM
-```
+</div>
 
-**Two modes, one file:**
+---
 
-| Mode | Command | Who talks to it |
-|------|---------|-----------------|
-| HTTP server | `npx -y jevski-mcp` (or `node jev-mcp.js`) | Chrome extension + HTTP/SSE clients on `:8766` |
-| MCP stdio | `npx -y jevski-mcp --stdio` (or `node jev-mcp.js --stdio`) | Claude Desktop, Cursor, etc. (stdin/stdout) |
+## 🧠 The problem this solves
 
-In `--stdio` mode, `jev-mcp.js` binds `:8766` automatically so a bare client-spawned process is self-contained. If another `jev-mcp.js` (e.g. the background daemon) already owns `:8766`, stdio forwards tool calls to it via `POST /api/command`.
+Browser agents ask you to trust a black box. Jevski is built the other way round:
 
-## Quick Start
+| Without Jevski | With Jevski |
+|---|---|
+| You re-click the same filters, forms and checkouts on every site | **One task in the side panel** — Jevski reads the page and does the clicking, typing and scrolling |
+| Agents that guess from screenshots | **DOM-based** — it reads real elements, labels and links, and every step is printed in the log |
+| You wonder what the agent just clicked | **A visible green cursor** shows every click, keystroke and scroll — stop it at any time |
+| One vendor's cloud, one vendor's model | **Your keys or ours** — z.ai, Command Code or TypeSafe, or a single Jevski Cloud key |
+| A tool you cannot inspect | **MIT-licensed, zero dependencies** — the whole agent is in this repo |
 
-### 1. Load the extension
+## ⚡ What it does
 
-1. Open `chrome://extensions`
-2. Enable **Developer mode**
-3. Click **Load unpacked** → select the `jevski/` folder (the one with `manifest.json`)
+- **Auto mode** — give a goal, Jevski loops read → decide → act → check until the task is done.
+- **Step-by-step mode** — turn AUTO off and approve every action yourself.
+- **A visible green cursor** — lands on the page and moves to whatever Jevski is about to click or type.
+- **Pauses for logins and captchas** — it waits for you to sign in or solve the challenge, then resumes. It never solves captchas.
+- **Extracts data** — names, prices and links from lists, including items that load as you scroll. Export as JSON.
+- **18 built-in skills** — site and task knowledge for Excalidraw, Google Search, Docs, Sheets and Maps, YouTube, Amazon, Booking, WordPress, ÖBB, plus drawing, forms, research and price comparison. Pin or disable them in the SKILLS panel.
+- **26 MCP tools** — drive Chrome from Claude Desktop, Cursor, Windsurf, VS Code or any MCP client.
+- **Nothing hidden** — plain JavaScript, no build step, no telemetry.
 
-On first open the side panel shows a short onboarding guide: how Jevski works, where page data goes, and where to pick a start path — free trial early access, your own Command Code / z.ai + TypeSafe key, a Jevski access key, or an MCP client.
+## 📦 Install
 
-### 2. Start the MCP server
+**From the Chrome Web Store** — coming soon.
 
-On macOS, install the launchd daemon to start the server automatically and restart it after a failure:
+**From a ZIP (30 seconds):**
 
-```bash
-npx -y jevski-mcp@latest --install-daemon
-```
+1. Download the latest `jevski-<version>.zip` from [Releases](https://github.com/zaharenok/jevski/releases/latest) and unzip it.
+2. Open `chrome://extensions`, enable **Developer mode**.
+3. Click **Load unpacked** and select the folder that contains `manifest.json`.
+4. Open the Jevski side panel. The first-run guide shows how Jevski works, where page data goes, and how to power it: your own keys, a Jevski key, or an MCP client.
 
-Or run in the foreground of a terminal: `npx -y jevski-mcp`. From the repo: `node jev-mcp.js`, or `./mcp.sh install|uninstall|start|status|stop`.
+**From source:**
 
-Health check:
-```bash
-curl http://localhost:8766/health
-# → {"status":"ok","queue":0,"callbacks":0,"sseClients":0,"keys":1,"port":8766}
+```sh
+git clone https://github.com/zaharenok/jevski.git
+cd jevski
 ```
 
-### 3. Configure your MCP client
+Then **Load unpacked** → select the `jevski/` folder.
 
-See [MCP client setup](https://github.com/zaharenok/jevski-browser/blob/main/MCP_CONFIG.md) for Claude Desktop, Cursor, Windsurf, and others.
+The optional MCP bridge needs Node.js 18 or newer: `npx -y jevski-mcp`.
 
-## MCP Tools (26)
+## ⏱ See it work
+
+<img src="docs/demo.gif" alt="Jevski collecting every article title from a news archive: the side panel shows the task while the green cursor scans the page" width="720">
+
+<img src="docs/how-it-works.svg" alt="The Jevski loop: read the page, decide the next action, act with the green cursor, check what changed" width="880">
+
+| Step | What happens |
+|---|---|
+| **01 Read** | Jevski finds the links, fields and buttons on the page. |
+| **02 Decide** | It chooses the next action based on your goal. |
+| **03 Act** | The green cursor shows you where Jevski clicks or types. |
+| **04 Check** | It checks what changed and stops when the task is complete. |
+
+Decisions come from a small, fast model that answers structured questions — *click, type, select, scroll, done or blocked* —
+over real page elements. Free-text answers come from a chat model. No screenshots, no pixel guessing.
+
+## 🔌 MCP bridge
+
+Give your AI client a browser it can actually use. The bridge runs locally with **zero runtime dependencies**.
+
+```sh
+npx -y jevski-mcp
+```
+
+```json
+{
+  "mcpServers": {
+    "jevski": { "command": "npx", "args": ["-y", "jevski-mcp", "--stdio"] }
+  }
+}
+```
+
+Works with Claude Desktop, Cursor, Windsurf, VS Code and any MCP client — see [MCP client setup](MCP_CONFIG.md).
+Two modes, one file: `npx -y jevski-mcp` starts the HTTP server on `:8766`; `--stdio` speaks MCP over stdin/stdout and binds the port for you.
+
+### MCP tools (26)
 
 | Tool | Description |
 |------|-------------|
@@ -100,7 +132,31 @@ See [MCP client setup](https://github.com/zaharenok/jevski-browser/blob/main/MCP
 | `jev_delete_session` | Delete a saved session |
 | `jev_segment_resolve` | Resolve which element matches a goal via text-segment probability |
 
-## HTTP API
+### Architecture
+
+```
+MCP Client (Claude / Cursor / etc.)
+        │ stdio (JSON-RPC 2.0)
+        ▼
+   jev-mcp.js          ← Node.js, zero dependencies
+        │ HTTP localhost:8766
+        ▼
+Chrome Extension        ← background.js, side panel, content scripts
+        │ chrome.tabs / chrome.scripting
+        ▼
+  Active Tab DOM
+```
+
+**Two modes, one file:**
+
+| Mode | Command | Who talks to it |
+|------|---------|-----------------|
+| HTTP server | `npx -y jevski-mcp` (or `node jev-mcp.js`) | Chrome extension + HTTP/SSE clients on `:8766` |
+| MCP stdio | `npx -y jevski-mcp --stdio` (or `node jev-mcp.js --stdio`) | Claude Desktop, Cursor, etc. (stdin/stdout) |
+
+In `--stdio` mode, `jev-mcp.js` binds `:8766` automatically so a bare client-spawned process is self-contained. If another `jev-mcp.js` (e.g. the background daemon) already owns `:8766`, stdio forwards tool calls to it via `POST /api/command`.
+
+### HTTP API
 
 All endpoints except `/health` require `Authorization: Bearer <key>` or `?key=<key>` (default key: `test-key-change-me`).
 
@@ -123,7 +179,7 @@ curl -s http://localhost:8766/api/command \
   -d '{"tool":"jev_list_tabs","args":{}}'
 ```
 
-## SSE Stream
+### SSE stream
 
 External agents can subscribe to live progress:
 ```bash
@@ -131,19 +187,127 @@ curl -N -H "Authorization: Bearer $API_KEY" http://localhost:8766/api/sse
 # Events: {"type":"connected"}, {"id":N, "result":{"type":"step", ...}}, ...
 ```
 
-## Environment Variables
+### Environment variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `JEV_PORT` | `8766` | HTTP server port |
+| `JEV_HOST` | `127.0.0.1` | Bind address for the HTTP server. Use `0.0.0.0` to reach the bridge from other machines on your network — set a strong `JEVSKI_API_KEY` first. |
 | `JEVSKI_API_KEY` | `test-key-change-me` | API key(s) for HTTP endpoints. Supports comma-separated multiple keys for rotation. Required in `Authorization: Bearer <key>` header or `?key=<key>` query param. `/health` is exempt. |
 
-## Troubleshooting
+### Troubleshooting
 
-**«✗ Failed to fetch» / `CONNECT ✗` к `http://localhost:8766` в сайдпанели** — сервер не запущен. Это самая частая причина: расширение стучится на `:8766`, а слушать некому. Лечение: `./mcp.sh` из корня репозитория, затем в сайдпанели нажать CONNECT ещё раз. Проверка: `curl http://localhost:8766/health`.
+**"✗ Failed to fetch" / `CONNECT ✗` next to `http://localhost:8766` in the side panel** — nothing is listening on port 8766. Start the bridge with `npx -y jevski-mcp` (or `./mcp.sh` from a source checkout; on macOS `npx -y jevski-mcp@latest --install-daemon` installs it permanently), then press CONNECT in the side panel again. Check with `curl http://localhost:8766/health`.
 
-**Сервер запущен, но «Failed to fetch» остаётся** — проверь, что порт совпадает: расширение шлёт на захардкоженный `MCP_URL` в `background.js` (`http://localhost:8766`), сервер берет порт из `JEV_PORT`. Ключ тоже должен совпадать: `MCP_KEY` в `background.js` = `JEVSKI_API_KEY` (по умолчанию `test-key-change-me`).
+**The bridge runs but "Failed to fetch" stays** — the port must match: the extension calls `http://localhost:8766` (hard-coded `MCP_URL` in `background.js`), the bridge takes its port from `JEV_PORT`. The key must match too: `MCP_KEY` in `background.js` equals `JEVSKI_API_KEY` (both default to `test-key-change-me`).
 
-## License
+## 🔑 Use any model
 
-The Jevski browser extension and MCP server are distributed under the [MIT License](https://github.com/zaharenok/jevski-browser/blob/main/LICENSE). The private relay, internal planning notes and `open-skydive/` prototype are outside the scope of this license.
+Jevski is open source all the way down. Bring your own keys, or let Jevski Cloud carry them.
+
+| | Bring your own keys | Jevski Cloud |
+|---|---|---|
+| What you need | A z.ai key + a TypeSafe key, **or** one Command Code key | One Jevski key |
+| Where requests go | Straight from your browser to the provider | Through `relay.jevski.com` — provider keys never enter the extension |
+| What you pay | The provider, at their prices | A Jevski subscription |
+| The extension | This repo, MIT | Same extension, same repo |
+
+The core is complete with your own keys — nothing is held back. Jevski Cloud is the easy path for people who do not want
+to manage provider keys, and it is how the project pays for itself. Jevski Cloud is in early access:
+[join the waitlist](https://jevski.com/early-access/).
+
+## 🧩 Skills
+
+Skills are small, declarative JSON files that tell Jevski what a site or task needs. No scripts, no downloads: the catalog
+ships with the extension, and only bundled skills ever reach the model.
+
+| Type | Skills |
+|---|---|
+| **Core** | `mouse-control` · `keyboard` · `drag-drop` |
+| **Tasks** | `drawing` · `form-filling` · `data-extraction` · `research` · `price-comparison` |
+| **Sites** | `amazon` · `booking` · `excalidraw` · `google-docs` · `google-maps` · `google-search` · `google-sheets` · `oebb` · `wordpress` · `youtube` |
+
+Each site skill lives in [`skills/sites/<id>/`](skills/sites) next to a human-readable `SKILL.md`. Open the SKILLS panel in the
+side panel to see which skills are active on the current page, pin them or turn them off.
+
+## 🛡 Safety and privacy
+
+**You stay in control**
+
+- **Stop at any time** — the ■ STOP button ends the run, and the loop also stops on its own: when the task is done or blocked,
+  after three steps with no page change, on state oscillation, on a repeated identical action, or at the step limit.
+- **Restricted pages** — `chrome://`, the Chrome Web Store and other internal URLs are never touched.
+- **Logins and captchas are yours** — Jevski pauses at login walls and captcha challenges and resumes when you are through.
+- **Every step is visible** — the green cursor shows where it acts; the side panel prints every action.
+
+**What leaves your browser**
+
+| What | Where | When |
+|---|---|---|
+| Page URL, title, visible text, the tag/role/label of interactive elements (links include their URL), and your task | The provider you chose — z.ai, Command Code, TypeSafe — or `relay.jevski.com` | On every decision step |
+
+That is the whole list. No screenshots, no cookies, no browsing history — the extension does not ask for those permissions
+(`sidePanel`, `activeTab`, `storage`, `scripting`, `tabs`, `tabGroups`, `alarms`). The list of your open tabs is used by the
+side-panel tab manager and the local MCP bridge. There is no telemetry or analytics; keys and session logs stay in `chrome.storage.local`
+on your machine. The skills modules make no network requests, and only bundled built-in skills are ever sent to the model.
+
+**MCP stays local** — the bridge binds to `127.0.0.1:8766` (override with `JEV_HOST`), sends no CORS headers, so web pages cannot
+call it, and every endpoint except `/health` requires a bearer key. The default key is `test-key-change-me`; set your own with
+`JEVSKI_API_KEY`.
+
+Found a security issue? Please use GitHub's private vulnerability reporting (**Security → Report a vulnerability**) instead
+of a public issue.
+
+## 📊 Jevski compared
+
+| | Jevski | OpenAI Skydive |
+|---|---|---|
+| Open source | **Yes — MIT, this repo** | No |
+| Models | z.ai, Command Code, TypeSafe, or Jevski Cloud | OpenAI only |
+| Where it runs | A Chrome extension — any desktop OS that runs Chrome | macOS app |
+| Price | Free with your own keys; optional Jevski Cloud subscription | ChatGPT Pro, from $100 a month |
+
+Jevski is an independent project with no affiliation to or endorsement from OpenAI. Details for other products as of December 2026.
+
+## ❓ FAQ
+
+**How is Jevski different from OpenAI Skydive?**
+Jevski focuses on Chrome tabs. You type a task in the side panel, and Jevski reads the page's links, buttons and fields. You can also connect an MCP client. Jevski is open source under the MIT license.
+
+**Chrome extension or MCP server?**
+Both, and they share the same brain. The MV3 extension does the browser work from its side panel. `jev-mcp.js` is a zero-dependency Node bridge that exposes 26 MCP tools to Claude Desktop, Cursor, Windsurf or any MCP client. The stdio bridge starts the HTTP server on port 8766 for you.
+
+**Do I need my own API keys?**
+No. Bring keys for z.ai, Command Code or TypeSafe — or use a single Jevski Cloud key: requests route through relay.jevski.com and real provider keys never enter the extension.
+
+**How does it handle logins and captchas?**
+It pauses. When the auto loop hits a login wall or a captcha challenge, it waits for you to finish. Once you are through, it takes a fresh snapshot and resumes. It does not solve captchas automatically.
+
+**Can an auto run spin forever?**
+No. It stops on done or blocked, and the loop has guards: three consecutive steps with no page change, oscillation between two states or bare URLs, repeated identical actions, a max step count, restricted pages, and the stop button. Every step is printed in the log.
+
+**Which sites can it drive?**
+Any page you can use in Chrome, with guards for restricted chrome:// and Web Store URLs. Jevski reads elements by stable IDs and labels instead of hard-coded selectors, and built-in playbooks make common flows deterministic and LLM-free.
+
+**Is it free?**
+The extension and bridge are MIT-licensed open source. Direct mode works with your own API keys. The hosted Jevski Cloud key is the paid option.
+
+## 🤝 Contributing
+
+- ⭐ **Star this repo** if Jevski saved you a hundred clicks — it helps others find it
+- 💬 **Join the discussion** — [GitHub Discussions](https://github.com/zaharenok/jevski/discussions) for ideas, questions and show-and-tell
+- 🐛 [Open an issue](https://github.com/zaharenok/jevski/issues) with the steps to reproduce and your Chrome version
+- 🔀 **PRs welcome** — plain JavaScript, no build step. Run the tests first:
+
+```sh
+node --test testing/*.test.js
+```
+
+Repo conventions for people and coding agents live in [AGENTS.md](AGENTS.md); a portable "let the Jev model decide every
+browser step" skill is in [docs/agents/jev-decide.md](docs/agents/jev-decide.md).
+
+## 📄 License
+
+[MIT](LICENSE) © 2026 zaharenok
+
+Jevski Cloud is a hosted service and is not part of this repository.
