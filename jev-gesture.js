@@ -113,6 +113,159 @@
     return undefined;
   }
 
+  // ─────────────── Slider fallback (pure, unit-tested) ───────────────
+  // Synthetic (untrusted) mouse events cannot move a native
+  // input[type=range] thumb — Chrome handles thumb dragging in its
+  // trusted-input pipeline. After a drag we set .value deterministically
+  // (native inputs) or step with Arrow keydown events (role=slider).
+
+  function normalizeSliderValue(value, min, max, step) {
+    let v = Number(value);
+    if (!Number.isFinite(v)) return null;
+    const attrNum = x => {
+      if (x === undefined || x === null || x === '') return null;
+      const n = Number(x);
+      return Number.isFinite(n) ? n : null;
+    };
+    const lo = attrNum(min);
+    const hi = attrNum(max);
+    const st = attrNum(step);
+    const hasStep = st !== null && st > 0;
+    if (hasStep) {
+      const base = lo !== null ? lo : 0;
+      const decimals = (String(st).split('.')[1] || '').length;
+      v = Number((base + Math.round((v - base) / st) * st).toFixed(Math.min(12, decimals)));
+    }
+    if (lo !== null && v < lo) v = lo;
+    if (hi !== null && v > hi) v = hi;
+    return v;
+  }
+
+  function computeSliderTarget(action, current) {
+    const has = x => x !== undefined && x !== null && x !== '';
+    if (has(action?.expectValue)) {
+      const n = Number(action.expectValue);
+      return Number.isFinite(n) ? n : null;
+    }
+    if (has(action?.value)) {
+      const n = Number(action.value);
+      return Number.isFinite(n) ? n : null;
+    }
+    if (has(action?.delta)) {
+      const d = Number(action.delta);
+      const c = Number(current);
+      if (Number.isFinite(d) && Number.isFinite(c)) return c + d;
+    }
+    return null;
+  }
+
+  function valueMatchesTarget(v, target) {
+    if (v === undefined || v === null) return false;
+    const n = Number(v);
+    if (Number.isFinite(n) && Number.isFinite(target)) return Math.abs(n - target) < 1e-9;
+    return String(v) === String(target);
+  }
+
+  function isNativeRange(ctrl) {
+    return !!ctrl && ctrl.tagName === 'INPUT' && String(ctrl.type || '').toLowerCase() === 'range';
+  }
+
+  function readSliderRange(ctrl) {
+    const attr = name => (ctrl && ctrl.getAttribute ? ctrl.getAttribute(name) : null);
+    return {
+      min: attr('min'),
+      max: attr('max'),
+      step: attr('step')
+    };
+  }
+
+  // Direct .value set — native input[type=range] only.
+  function applyNativeSliderValue(ctrl, target) {
+    if (!isNativeRange(ctrl)) return false;
+    const { min, max, step } = readSliderRange(ctrl);
+    const v = normalizeSliderValue(target, min, max, step);
+    if (v === null) return false;
+    try { ctrl.focus(); } catch { /* best effort */ }
+    ctrl.value = String(v);
+    for (const type of ['input', 'change']) {
+      try { ctrl.dispatchEvent(new Event(type, { bubbles: true, composed: true })); } catch { /* best effort */ }
+    }
+    return true;
+  }
+
+  // ArrowLeft/ArrowRight keydown stepping — for role=slider widgets (and as a
+  // secondary path for native inputs where the direct set was blocked).
+  function dispatchSliderArrow(ctrl, direction) {
+    const key = direction > 0 ? 'ArrowRight' : 'ArrowLeft';
+    const keyCode = direction > 0 ? 39 : 37;
+    const init = { key, code: key, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true };
+    try { ctrl.focus(); } catch { /* best effort */ }
+    ctrl.dispatchEvent(new KeyboardEvent('keydown', init));
+    ctrl.dispatchEvent(new KeyboardEvent('keyup', init));
+  }
+
+  const SLIDER_MAX_KEY_STEPS = 100;
+
+  async function stepSliderToward(ctrl, target) {
+    const { step } = readSliderRange(ctrl);
+    const st = Number(step);
+    for (let i = 0; i < SLIDER_MAX_KEY_STEPS; i++) {
+      const current = Number(readControlValue(ctrl));
+      if (!Number.isFinite(current)) return readControlValue(ctrl);
+      if (valueMatchesTarget(current, target)) return String(current);
+      const diff = target - current;
+      const dir = diff > 0 ? 1 : -1;
+      // Large gaps: key handlers often move one step per event — coarse keys
+      // are not available, so batch by dispatching per-step events but bail
+      // out if the control stops reacting.
+      const stepsNeeded = Number.isFinite(st) && st > 0 ? Math.round(Math.abs(diff) / st) : 1;
+      const bursts = Math.min(stepsNeeded, SLIDER_MAX_KEY_STEPS - i);
+      let reacted = false;
+      for (let b = 0; b < bursts; b++) {
+        dispatchSliderArrow(ctrl, dir);
+        await sleepUncancellable(5);
+        const now2 = Number(readControlValue(ctrl));
+        if (valueMatchesTarget(now2, target)) return String(now2);
+        if (Number.isFinite(now2) && now2 !== current) reacted = true;
+        if (!Number.isFinite(now2)) break;
+        if (now2 === current && b > 0) break; // stopped reacting mid-burst
+      }
+      if (!reacted) break; // control ignores synthetic keys — give up cleanly
+    }
+    return readControlValue(ctrl);
+  }
+
+  // Nodeless kind:'slider' — no points, control located via node id or focus.
+  function resolveSliderControl(action) {
+    let el = null;
+    if (action?.node != null && window.__jevFast?.nodes) {
+      try { el = window.__jevFast.nodes.get(action.node) || null; } catch { el = null; }
+    }
+    if (!el) el = document.activeElement;
+    return findSliderControl(el);
+  }
+
+  async function executeSliderFallback(action) {
+    const ctrl = resolveSliderControl(action);
+    if (!ctrl) return fail('Slider control not found (pass a snapshot node or focus the control)');
+    const targetValue = computeSliderTarget(action, readControlValue(ctrl));
+    if (targetValue === null) return fail('Slider action requires expectValue, value or delta');
+    let value = readControlValue(ctrl);
+    if (isNativeRange(ctrl)) {
+      applyNativeSliderValue(ctrl, targetValue);
+      value = readControlValue(ctrl);
+    }
+    if (!valueMatchesTarget(value, targetValue)) {
+      value = await stepSliderToward(ctrl, targetValue);
+    }
+    if (!valueMatchesTarget(value, targetValue)) {
+      const res = fail(`Slider value is ${value}, expected ${targetValue} (fallback failed)`);
+      res.value = value;
+      return res;
+    }
+    return { success: true, value };
+  }
+
   function sleepUncancellable(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
@@ -126,6 +279,11 @@
   }
 
   async function executeGesture(action) {
+    // Nodeless slider: no drag points — resolve the control directly and
+    // apply the deterministic fallback (native .value set / arrow stepping).
+    if (action?.kind === 'slider' && !(Array.isArray(action.points) && action.points.length >= 2)) {
+      return executeSliderFallback(action);
+    }
     const check = validateGesture(action);
     if (check.error) return fail(check.error);
 
@@ -249,9 +407,39 @@
         findSliderControl(targetAt(last)) ||
         findSliderControl(startTarget);
       const hasExpect = action.expectValue !== undefined && action.expectValue !== null;
+      const targetValue = computeSliderTarget(action, ctrl ? readControlValue(ctrl) : undefined);
 
       if (hasExpect && !ctrl) {
         return fail(`Expected slider value ${action.expectValue} but no slider control was found`);
+      }
+      if (ctrl && targetValue !== null) {
+        let value = readControlValue(ctrl);
+        // Poll briefly — a real (trusted) drag handler may still be settling.
+        const t0 = now();
+        while (!valueMatchesTarget(value, targetValue) && !state.cancelled) {
+          if (now() - t0 >= EXPECT_POLL_MS) break;
+          await sleepUncancellable(20);
+          value = readControlValue(ctrl);
+        }
+        if (state.cancelled) return fail('cancelled');
+        if (!valueMatchesTarget(value, targetValue)) {
+          // Synthetic mouse events never move a native range thumb — fall back.
+          if (isNativeRange(ctrl)) {
+            applyNativeSliderValue(ctrl, targetValue);
+            value = readControlValue(ctrl);
+          }
+          // role=slider: arrow-key stepping (secondary path also for native).
+          if (!valueMatchesTarget(value, targetValue)) {
+            value = await stepSliderToward(ctrl, targetValue);
+          }
+          if (state.cancelled) return fail('cancelled');
+        }
+        if (!valueMatchesTarget(value, targetValue)) {
+          const res = fail(`Slider value is ${value}, expected ${targetValue} (drag and fallback both failed)`);
+          res.value = value;
+          return res;
+        }
+        return { success: true, value };
       }
       if (ctrl) {
         let value = readControlValue(ctrl);
@@ -1153,6 +1341,11 @@
     showHint: action => showHint(action)
   };
   window.__jevWaitForUserAction = waitForAction;
+
+  // Node test export (browser: `module` is undefined) — pure slider math.
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { normalizeSliderValue, computeSliderTarget, valueMatchesTarget, readSliderRange };
+  }
 
   console.log('[Jev Gesture] Input/hints module ready');
 })();
