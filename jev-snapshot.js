@@ -89,7 +89,7 @@
       return cache.formIds.get(e);
     };
     const safe = e => !['password','file','hidden'].includes(e.type);
-    const visible = e => !e.closest('[aria-hidden="true"],[inert]') &&
+    const visible = e => !e.closest('[aria-hidden="true"],[inert],[data-jev-internal]') &&
       e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});
     const clean = (s, n = 80) => (s || "").replace(/\s+/g, " ").trim().slice(0, n);
     const googleHost = /^(?:www\.)?google\.(?:com|at|de)$/i.test(location.hostname);
@@ -187,7 +187,7 @@
     const actions=[];
     // Collect all elements including cursor:pointer divs and table headers
     const allElements = [];
-    const walk = root => { for (const el of root.querySelectorAll("*")) { allElements.push(el); if (el.shadowRoot) walk(el.shadowRoot); } };
+    const walk = root => { for (const el of root.querySelectorAll("*")) { if (el.closest && el.closest('[data-jev-internal]')) continue; allElements.push(el); if (el.shadowRoot) walk(el.shadowRoot); } };
     walk(document);
 
     for (const e of allElements) {
@@ -263,7 +263,7 @@
     const range=document.createRange(); let node,length=0;
     while ((node=walker.nextNode()) && length<6000) {
       const value=node.textContent.trim(), parent=node.parentElement;
-      if (!value || !parent || parent.closest('script,style,noscript,template') || !visible(parent)) continue;
+      if (!value || !parent || parent.closest('script,style,noscript,template,[data-jev-internal]') || !visible(parent)) continue;
       range.selectNodeContents(node); const r=range.getBoundingClientRect();
       if (r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight && r.right>0 && r.left<innerWidth) {
         words.push(value); length+=value.length;
@@ -1176,12 +1176,44 @@
 
   // ── Execute action in page world (has access to __jevFast.nodes) ──
   async function executeAction(action) {
+    // Area selection (kind:'select' with rect/from+to, nodeless) — distinct
+    // from the dropdown select below, which is node+value based.
+    if (action.kind === 'select' && (action.rect || (!action.node && action.value == null && (action.from || action.to || action.fromNode || action.toNode)))) {
+      const ext = window.__jevActionExt;
+      if (!ext || !ext.executeSelectArea) return { success: false, error: 'Input module not loaded' };
+      return ext.executeSelectArea(action);
+    }
     if (['keys', 'key', 'hint', 'drag', 'slider'].includes(action.kind) ||
         (action.kind === 'gesture' && action.expectValue != null)) {
       const ext = window.__jevActionExt;
       if (!ext) return { success: false, error: 'Input module not loaded' };
       if (action.kind === 'hint') return action.clear ? window.__jevHint.clear() : ext.showHint(action);
       if (action.kind === 'key' || action.kind === 'keys') return ext.executeKeys(action);
+      if (action.kind === 'drag') {
+        // Nodeless coordinates are the primary contract; fromNode/toNode are
+        // sugar resolved here against the snapshot cache (centers).
+        const a = { ...action };
+        const resolveCenter = id => {
+          if (typeof id !== 'number') return { error: 'fromNode/toNode must be snapshot node IDs' };
+          const cache = window.__jevFast;
+          if (!cache) return { error: 'Snapshot cache not initialized' };
+          const n = cache.nodes.get(id);
+          if (!n || !n.isConnected) return { error: 'Element not found or disconnected' };
+          const r = n.getBoundingClientRect();
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        };
+        if (a.fromNode != null) {
+          const c = resolveCenter(a.fromNode);
+          if (c.error) return { success: false, error: c.error };
+          a.from = c;
+        }
+        if (a.toNode != null) {
+          const c = resolveCenter(a.toNode);
+          if (c.error) return { success: false, error: c.error };
+          a.to = c;
+        }
+        return ext.executeDrag(a);
+      }
       return ext.executeGesture(action);
     }
     // Gesture is nodeless — works before/without a snapshot cache

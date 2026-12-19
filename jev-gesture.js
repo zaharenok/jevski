@@ -6,11 +6,29 @@
   // P1.1 — precise mouse gestures, keyboard keys/chords and non-blocking hints.
   // MAIN-world module. Public surface:
   //   window.__jevExecuteGesture(action) -> Promise<{success,error?,value?}>
+  //   window.__jevExecuteDrag(action)    -> Promise<{success,error?,value?,verification?}>
+  //   window.__jevExecuteSelect(action)  -> Promise<{success,error?,value?,verification?}>
   //   window.__jevExecuteKeys(action)    -> Promise<{success,error?}>
   //   window.__jevCancelInput()        -> boolean (aborts gesture + held keys)
   //   window.__jevHint.show(conf) / clear() / waitForAction(conf) / getState()
   //   window.__jevCancelHint()
   // All coordinates are CSS pixels in the viewport (clientX/clientY).
+  //
+  // Escape / cancel: __jevCancelInput covers BOTH gestures and keyboard runs —
+  // cancelGesture() calls cancelKeysState(), which releases any held modifiers
+  // and unblocks the in-flight executeKeys() promise with {success:false,
+  // error:'cancelled'}. Hints are cancelled separately via __jevCancelHint().
+  //
+  // Hint safety: the host (#__jev-hint-host) carries data-jev-internal,
+  // aria-hidden, inert and pointer-events:none (host + every shadow child), so
+  // it never intercepts clicks, never takes focus and is excluded from DOM
+  // snapshots (jev-snapshot.js skips [data-jev-internal] in actions and text).
+  //
+  // Learning mode: waitForAction({expected, hint, after|next|updateHint,
+  // onAction, timeoutMs}) waits for a trusted user event matching `expected`
+  // (key name, target selector or {kind,key,selector,...}), updates the hint
+  // and resolves with the outcome {matched, kind, eventType, key, target,
+  // hintUpdated}. Timeouts and clear() always tear down the listeners.
 
   const MAX_POINTS = 256;
   const MAX_DURATION_MS = 15000;
@@ -113,6 +131,159 @@
     return undefined;
   }
 
+  // ─────────────── Slider fallback (pure, unit-tested) ───────────────
+  // Synthetic (untrusted) mouse events cannot move a native
+  // input[type=range] thumb — Chrome handles thumb dragging in its
+  // trusted-input pipeline. After a drag we set .value deterministically
+  // (native inputs) or step with Arrow keydown events (role=slider).
+
+  function normalizeSliderValue(value, min, max, step) {
+    let v = Number(value);
+    if (!Number.isFinite(v)) return null;
+    const attrNum = x => {
+      if (x === undefined || x === null || x === '') return null;
+      const n = Number(x);
+      return Number.isFinite(n) ? n : null;
+    };
+    const lo = attrNum(min);
+    const hi = attrNum(max);
+    const st = attrNum(step);
+    const hasStep = st !== null && st > 0;
+    if (hasStep) {
+      const base = lo !== null ? lo : 0;
+      const decimals = (String(st).split('.')[1] || '').length;
+      v = Number((base + Math.round((v - base) / st) * st).toFixed(Math.min(12, decimals)));
+    }
+    if (lo !== null && v < lo) v = lo;
+    if (hi !== null && v > hi) v = hi;
+    return v;
+  }
+
+  function computeSliderTarget(action, current) {
+    const has = x => x !== undefined && x !== null && x !== '';
+    if (has(action?.expectValue)) {
+      const n = Number(action.expectValue);
+      return Number.isFinite(n) ? n : null;
+    }
+    if (has(action?.value)) {
+      const n = Number(action.value);
+      return Number.isFinite(n) ? n : null;
+    }
+    if (has(action?.delta)) {
+      const d = Number(action.delta);
+      const c = Number(current);
+      if (Number.isFinite(d) && Number.isFinite(c)) return c + d;
+    }
+    return null;
+  }
+
+  function valueMatchesTarget(v, target) {
+    if (v === undefined || v === null) return false;
+    const n = Number(v);
+    if (Number.isFinite(n) && Number.isFinite(target)) return Math.abs(n - target) < 1e-9;
+    return String(v) === String(target);
+  }
+
+  function isNativeRange(ctrl) {
+    return !!ctrl && ctrl.tagName === 'INPUT' && String(ctrl.type || '').toLowerCase() === 'range';
+  }
+
+  function readSliderRange(ctrl) {
+    const attr = name => (ctrl && ctrl.getAttribute ? ctrl.getAttribute(name) : null);
+    return {
+      min: attr('min'),
+      max: attr('max'),
+      step: attr('step')
+    };
+  }
+
+  // Direct .value set — native input[type=range] only.
+  function applyNativeSliderValue(ctrl, target) {
+    if (!isNativeRange(ctrl)) return false;
+    const { min, max, step } = readSliderRange(ctrl);
+    const v = normalizeSliderValue(target, min, max, step);
+    if (v === null) return false;
+    try { ctrl.focus(); } catch { /* best effort */ }
+    ctrl.value = String(v);
+    for (const type of ['input', 'change']) {
+      try { ctrl.dispatchEvent(new Event(type, { bubbles: true, composed: true })); } catch { /* best effort */ }
+    }
+    return true;
+  }
+
+  // ArrowLeft/ArrowRight keydown stepping — for role=slider widgets (and as a
+  // secondary path for native inputs where the direct set was blocked).
+  function dispatchSliderArrow(ctrl, direction) {
+    const key = direction > 0 ? 'ArrowRight' : 'ArrowLeft';
+    const keyCode = direction > 0 ? 39 : 37;
+    const init = { key, code: key, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true };
+    try { ctrl.focus(); } catch { /* best effort */ }
+    ctrl.dispatchEvent(new KeyboardEvent('keydown', init));
+    ctrl.dispatchEvent(new KeyboardEvent('keyup', init));
+  }
+
+  const SLIDER_MAX_KEY_STEPS = 100;
+
+  async function stepSliderToward(ctrl, target) {
+    const { step } = readSliderRange(ctrl);
+    const st = Number(step);
+    for (let i = 0; i < SLIDER_MAX_KEY_STEPS; i++) {
+      const current = Number(readControlValue(ctrl));
+      if (!Number.isFinite(current)) return readControlValue(ctrl);
+      if (valueMatchesTarget(current, target)) return String(current);
+      const diff = target - current;
+      const dir = diff > 0 ? 1 : -1;
+      // Large gaps: key handlers often move one step per event — coarse keys
+      // are not available, so batch by dispatching per-step events but bail
+      // out if the control stops reacting.
+      const stepsNeeded = Number.isFinite(st) && st > 0 ? Math.round(Math.abs(diff) / st) : 1;
+      const bursts = Math.min(stepsNeeded, SLIDER_MAX_KEY_STEPS - i);
+      let reacted = false;
+      for (let b = 0; b < bursts; b++) {
+        dispatchSliderArrow(ctrl, dir);
+        await sleepUncancellable(5);
+        const now2 = Number(readControlValue(ctrl));
+        if (valueMatchesTarget(now2, target)) return String(now2);
+        if (Number.isFinite(now2) && now2 !== current) reacted = true;
+        if (!Number.isFinite(now2)) break;
+        if (now2 === current && b > 0) break; // stopped reacting mid-burst
+      }
+      if (!reacted) break; // control ignores synthetic keys — give up cleanly
+    }
+    return readControlValue(ctrl);
+  }
+
+  // Nodeless kind:'slider' — no points, control located via node id or focus.
+  function resolveSliderControl(action) {
+    let el = null;
+    if (action?.node != null && window.__jevFast?.nodes) {
+      try { el = window.__jevFast.nodes.get(action.node) || null; } catch { el = null; }
+    }
+    if (!el) el = document.activeElement;
+    return findSliderControl(el);
+  }
+
+  async function executeSliderFallback(action) {
+    const ctrl = resolveSliderControl(action);
+    if (!ctrl) return fail('Slider control not found (pass a snapshot node or focus the control)');
+    const targetValue = computeSliderTarget(action, readControlValue(ctrl));
+    if (targetValue === null) return fail('Slider action requires expectValue, value or delta');
+    let value = readControlValue(ctrl);
+    if (isNativeRange(ctrl)) {
+      applyNativeSliderValue(ctrl, targetValue);
+      value = readControlValue(ctrl);
+    }
+    if (!valueMatchesTarget(value, targetValue)) {
+      value = await stepSliderToward(ctrl, targetValue);
+    }
+    if (!valueMatchesTarget(value, targetValue)) {
+      const res = fail(`Slider value is ${value}, expected ${targetValue} (fallback failed)`);
+      res.value = value;
+      return res;
+    }
+    return { success: true, value };
+  }
+
   function sleepUncancellable(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
@@ -126,6 +297,11 @@
   }
 
   async function executeGesture(action) {
+    // Nodeless slider: no drag points — resolve the control directly and
+    // apply the deterministic fallback (native .value set / arrow stepping).
+    if (action?.kind === 'slider' && !(Array.isArray(action.points) && action.points.length >= 2)) {
+      return executeSliderFallback(action);
+    }
     const check = validateGesture(action);
     if (check.error) return fail(check.error);
 
@@ -249,9 +425,39 @@
         findSliderControl(targetAt(last)) ||
         findSliderControl(startTarget);
       const hasExpect = action.expectValue !== undefined && action.expectValue !== null;
+      const targetValue = computeSliderTarget(action, ctrl ? readControlValue(ctrl) : undefined);
 
       if (hasExpect && !ctrl) {
         return fail(`Expected slider value ${action.expectValue} but no slider control was found`);
+      }
+      if (ctrl && targetValue !== null) {
+        let value = readControlValue(ctrl);
+        // Poll briefly — a real (trusted) drag handler may still be settling.
+        const t0 = now();
+        while (!valueMatchesTarget(value, targetValue) && !state.cancelled) {
+          if (now() - t0 >= EXPECT_POLL_MS) break;
+          await sleepUncancellable(20);
+          value = readControlValue(ctrl);
+        }
+        if (state.cancelled) return fail('cancelled');
+        if (!valueMatchesTarget(value, targetValue)) {
+          // Synthetic mouse events never move a native range thumb — fall back.
+          if (isNativeRange(ctrl)) {
+            applyNativeSliderValue(ctrl, targetValue);
+            value = readControlValue(ctrl);
+          }
+          // role=slider: arrow-key stepping (secondary path also for native).
+          if (!valueMatchesTarget(value, targetValue)) {
+            value = await stepSliderToward(ctrl, targetValue);
+          }
+          if (state.cancelled) return fail('cancelled');
+        }
+        if (!valueMatchesTarget(value, targetValue)) {
+          const res = fail(`Slider value is ${value}, expected ${targetValue} (drag and fallback both failed)`);
+          res.value = value;
+          return res;
+        }
+        return { success: true, value };
       }
       if (ctrl) {
         let value = readControlValue(ctrl);
@@ -281,6 +487,301 @@
       if (activeGesture === state) activeGesture = null;
     }
   }
+
+  // ───────────────── Drag & drop / area selection (P1.1) ─────────────────
+  // Synthetic mouse events do NOT trigger native HTML5 drag-and-drop, so
+  // kind:'drag' implements the standard synthetic DnD protocol for
+  // draggable=true sources (dragstart with a DataTransfer → dragenter/dragover
+  // along the path → drop → dragend) and falls back to the mouse-gesture
+  // pipeline for canvas/pointer-based drags (Excalidraw shapes, sliders, …).
+  // kind:'select' is area selection: press at the start point, sweep the
+  // rectangle corners, release, and report the resulting selection bounds.
+
+  const DRAG_STEP_PX = 40;
+  const DRAG_SETTLE_MS = 16;
+
+  // Pure: intermediate points along a straight drag path. The start point is
+  // excluded (dragstart already happened there); the end point is always
+  // included; at least one point is returned even for a zero-length drag.
+  function dragoverPathPoints(from, to, stepPx = DRAG_STEP_PX) {
+    const dx = to.x - from.x, dy = to.y - from.y;
+    const dist = Math.hypot(dx, dy);
+    if (!(dist > 0)) return [{ x: to.x, y: to.y }];
+    const step = Number.isFinite(stepPx) && stepPx > 0 ? stepPx : DRAG_STEP_PX;
+    const count = Math.max(1, Math.min(256, Math.ceil(dist / step)));
+    const pts = [];
+    for (let i = 1; i <= count; i++) {
+      const f = i / count;
+      pts.push({ x: from.x + dx * f, y: from.y + dy * f });
+    }
+    return pts;
+  }
+
+  // Pure: element descriptor → decision of synthetic HTML5 DnD vs mouse drag.
+  // mode 'html5'/'mouse' override; 'auto' (default/absent) decides by whether
+  // the source element is HTML5-draggable.
+  function shouldUseHtml5DnD(desc, mode) {
+    if (mode === 'html5') return true;
+    if (mode === 'mouse') return false;
+    return !!(desc && desc.draggable === true);
+  }
+
+  // Pure: normalized from/to points for a drag action, or an error string.
+  function normalizeDragPoints(action) {
+    const from = action?.from, to = action?.to;
+    if (!from || !to) return { error: 'Drag requires from:{x,y} and to:{x,y} (or fromNode/toNode)' };
+    for (const [name, p] of [['from', from], ['to', to]]) {
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return { error: `Drag ${name} point is invalid` };
+    }
+    return { from: { x: from.x, y: from.y }, to: { x: to.x, y: to.y } };
+  }
+
+  // Pure: rectangle corner path for area selection (press → corner → release).
+  function rectPathPoints(from, to) {
+    return [{ x: from.x, y: from.y }, { x: to.x, y: from.y }, { x: to.x, y: to.y }];
+  }
+
+  function elementDragDescriptor(el) {
+    if (!el || el.nodeType !== 1) return { draggable: false, tag: null };
+    let draggable = false;
+    try { draggable = el.closest('[draggable="true"]') != null; } catch { draggable = false; }
+    return { draggable, tag: el.tagName ? el.tagName.toLowerCase() : null };
+  }
+
+  function makeDataTransfer() {
+    try { return new DataTransfer(); } catch { return null; }
+  }
+
+  function makeDragEvent(type, p, dt, dropEffect) {
+    const init = {
+      bubbles: true, cancelable: type !== 'dragend', composed: true, view: window,
+      clientX: p.x, clientY: p.y, screenX: p.x, screenY: p.y, button: 0, buttons: type === 'dragend' ? 0 : 1, detail: 0
+    };
+    let ev;
+    try { ev = new DragEvent(type, dt ? { ...init, dataTransfer: dt } : init); } catch { ev = new MouseEvent(type, init); }
+    // Older engines / synthetic fallbacks leave dataTransfer null — monkey-patch it.
+    if (dt && ev.dataTransfer !== dt) {
+      try { Object.defineProperty(ev, 'dataTransfer', { value: dt, configurable: true }); } catch { /* best effort */ }
+    }
+    if (dropEffect && dt) {
+      try { dt.dropEffect = dropEffect; } catch { /* best effort */ }
+    }
+    return ev;
+  }
+
+  function describeActiveElement() {
+    const el = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!el || el === (typeof document !== 'undefined' ? document.body : null)) return null;
+    return {
+      tag: el.tagName ? el.tagName.toLowerCase() : null,
+      id: el.id || null,
+      value: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable ? String(el.value ?? '') : undefined
+    };
+  }
+
+  // Post-release verification shared by both drag modes: caller-provided
+  // expectSelector (poll until present) plus observable side effects
+  // (activeElement, whether the drop target accepted the drop).
+  async function verifyDragOutcome(action, observed, isCancelled) {
+    const verification = {
+      status: 'unverified',
+      droppedOn: observed.droppedOn || null,
+      accepted: !!observed.accepted,
+      activeElement: describeActiveElement()
+    };
+    let ok = true;
+    let error = null;
+    if (typeof action.expectSelector === 'string' && action.expectSelector) {
+      let found = null;
+      const t0 = now();
+      while (!found && !isCancelled()) {
+        try { found = document.querySelector(action.expectSelector); } catch { return { ok: false, error: `Invalid expectSelector: ${action.expectSelector}`, verification }; }
+        if (found) break;
+        if (now() - t0 >= EXPECT_POLL_MS) break;
+        await sleepUncancellable(20);
+      }
+      if (isCancelled()) return { ok: false, error: 'cancelled', verification };
+      verification.selectorFound = !!found;
+      if (!found) {
+        return { ok: false, error: `expectSelector not found after drop: ${action.expectSelector}`, verification };
+      }
+    }
+    verification.status = ok ? 'verified' : 'unverified';
+    return { ok, error, verification };
+  }
+
+  // HTML5 drag-and-drop protocol for draggable=true sources.
+  async function executeHtml5Drag(from, to, action, state) {
+    const source = targetAt(from);
+    if (!source) return { ok: false, error: `No element at drag start point (${from.x},${from.y})` };
+    const dt = makeDataTransfer();
+    if (action.data && dt) {
+      try { dt.setData('text/plain', String(action.data)); } catch { /* best effort */ }
+    }
+
+    const p0 = { x: from.x, y: from.y };
+    const dragstart = makeDragEvent('dragstart', p0, dt);
+    try { source.dispatchEvent(dragstart); } catch { /* listeners may throw */ }
+    if (state.cancelled) return { cancelled: true };
+    if (dragstart.defaultPrevented) return { ok: false, error: 'dragstart was prevented by the page' };
+
+    let lastTarget = source;
+    let accepted = false;
+    let droppedOn = null;
+    const step = async p => {
+      if (state.cancelled) return;
+      const t = targetAt(p) || lastTarget;
+      if (t !== lastTarget) {
+        try { lastTarget.dispatchEvent(makeDragEvent('dragleave', p, dt)); } catch { /* best effort */ }
+        try { t.dispatchEvent(makeDragEvent('dragenter', p, dt)); } catch { /* best effort */ }
+        lastTarget = t;
+      }
+      const over = makeDragEvent('dragover', p, dt);
+      try { t.dispatchEvent(over); } catch { /* best effort */ }
+      if (over.defaultPrevented) accepted = true;
+      state.lastPoint = { x: p.x, y: p.y };
+      if (DRAG_SETTLE_MS > 0) await sleepUncancellable(DRAG_SETTLE_MS);
+    };
+
+    try {
+      for (const p of dragoverPathPoints(from, to)) {
+        await step(p);
+        if (state.cancelled) break;
+      }
+      if (state.cancelled) return { cancelled: true };
+
+      const endTarget = targetAt(to) || lastTarget;
+      if (accepted) {
+        const drop = makeDragEvent('drop', to, dt, 'move');
+        try { endTarget.dispatchEvent(drop); } catch { /* best effort */ }
+        accepted = !drop.defaultPrevented;
+        droppedOn = endTarget.tagName ? endTarget.tagName.toLowerCase() : null;
+      }
+      if (state.cancelled) return { cancelled: true };
+      try { source.dispatchEvent(makeDragEvent('dragend', to, dt, accepted ? 'move' : 'none')); } catch { /* best effort */ }
+      return { ok: true, droppedOn, accepted, value: dt && dt.getData ? safeGetData(dt) : undefined };
+    } finally {
+      // Cancel safety: dragend on the source is ALWAYS dispatched (mirrors the
+      // browser, which fires dragend even for cancelled drags).
+      try { if (state.cancelled) source.dispatchEvent(makeDragEvent('dragend', state.lastPoint || to, dt, 'none')); } catch { /* best effort */ }
+      try { if (lastTarget && lastTarget !== source) lastTarget.dispatchEvent(makeDragEvent('dragleave', state.lastPoint || to, dt)); } catch { /* best effort */ }
+    }
+  }
+
+  function safeGetData(dt) {
+    try { return dt.getData('text/plain') || undefined; } catch { return undefined; }
+  }
+
+  async function executeDrag(action) {
+    const norm = normalizeDragPoints(action);
+    if (norm.error) return fail(norm.error);
+    const { from, to } = norm;
+    const durationMs = action.durationMs === undefined ? DEFAULT_DURATION_MS : Number(action.durationMs);
+    if (!Number.isFinite(durationMs) || durationMs < 0 || durationMs > MAX_DURATION_MS) {
+      return fail('durationMs must be a non-negative number');
+    }
+
+    if (activeGesture) cancelGestureState();
+    const state = {
+      cancelled: false, pressed: false, released: true, timer: null, wake: null,
+      lastPoint: { ...from }, startTarget: null, lastTarget: null, release: null
+    };
+    activeGesture = state;
+
+    try {
+      const desc = elementDragDescriptor(targetAt(from));
+      const useHtml5 = shouldUseHtml5DnD(desc, action.mode);
+      let inner;
+      if (useHtml5) {
+        inner = await executeHtml5Drag(from, to, action, state);
+        if (inner.cancelled) return fail('cancelled');
+        if (!inner.ok) return fail(inner.error);
+      } else {
+        // Mouse-based drag (canvas objects, Excalidraw shapes, sliders):
+        // reuse the gesture pipeline along the straight path.
+        const res = await executeGesture({
+          points: [from, ...dragoverPathPoints(from, to, 80), to],
+          durationMs,
+          expectValue: action.expectValue
+        });
+        if (!res.success) return res;
+        inner = { ok: true, value: res.value, droppedOn: elementDragDescriptor(targetAt(to)).tag, accepted: true };
+      }
+
+      const { ok, error, verification } = await verifyDragOutcome(
+        action,
+        { droppedOn: inner.droppedOn, accepted: inner.accepted },
+        () => state.cancelled
+      );
+      if (state.cancelled) return fail('cancelled');
+      if (!ok) {
+        const res = fail(error || 'Drag verification failed');
+        res.verification = verification;
+        return res;
+      }
+      const out = { success: true, verification };
+      if (inner.value !== undefined) out.value = inner.value;
+      return out;
+    } catch (err) {
+      return fail(err?.message || String(err));
+    } finally {
+      if (activeGesture === state) activeGesture = null;
+    }
+  }
+
+  async function executeSelectArea(action) {
+    let from, to;
+    if (action.rect) {
+      const r = action.rect;
+      if (![r.x, r.y, r.width, r.height].every(Number.isFinite) || r.width <= 0 || r.height <= 0) {
+        return fail('rect must be {x,y,width,height} with positive width/height');
+      }
+      from = { x: r.x, y: r.y };
+      to = { x: r.x + r.width, y: r.y + r.height };
+    } else {
+      const norm = normalizeDragPoints(action);
+      if (norm.error) return fail(norm.error.replace('Drag', 'Area selection'));
+      ({ from, to } = norm);
+    }
+    const durationMs = action.durationMs === undefined ? DEFAULT_DURATION_MS : Number(action.durationMs);
+    if (!Number.isFinite(durationMs) || durationMs < 0 || durationMs > MAX_DURATION_MS) {
+      return fail('durationMs must be a non-negative number');
+    }
+
+    // Selection bounds are clipped to the viewport like any gesture point.
+    const { w, h } = viewport();
+    if (from.x < 0 || from.y < 0 || to.x >= w || to.y >= h) {
+      return fail(`Selection rect outside viewport ${w}x${h}`);
+    }
+
+    const points = rectPathPoints(from, to);
+    const res = await executeGesture({ points, durationMs, expectValue: action.expectValue });
+    if (!res.success) return res;
+
+    const selection = {
+      x: Math.min(from.x, to.x), y: Math.min(from.y, to.y),
+      width: Math.abs(to.x - from.x), height: Math.abs(to.y - from.y)
+    };
+    const { ok, error, verification } = await verifyDragOutcome(
+      action,
+      { droppedOn: elementDragDescriptor(targetAt(to)).tag, accepted: false },
+      () => false
+    );
+    verification.selection = selection;
+    if (!ok) {
+      const out = fail(error || 'Selection verification failed');
+      out.verification = verification;
+      return out;
+    }
+    return { success: true, value: selection, verification };
+  }
+
+  window.__jevExecuteDrag = executeDrag;
+  window.__jevExecuteSelect = executeSelectArea;
+  window.__jevDragInternals = {
+    dragoverPathPoints, shouldUseHtml5DnD, normalizeDragPoints, rectPathPoints,
+    elementDragDescriptor, DRAG_STEP_PX
+  };
 
   // ─────────────────────────────── Keys ───────────────────────────────
 
@@ -321,6 +822,7 @@
 
   function resolveKeyDef(raw) {
     if (typeof raw !== 'string') throw new Error(`Invalid key: ${String(raw)}`);
+    if (raw === ' ') return { key: ' ', code: 'Space', keyCode: 32, printable: true };
     const name = raw.trim();
     if (!name) throw new Error('Empty key name');
     const lower = name.toLowerCase();
@@ -332,7 +834,7 @@
     }
     const fnMatch = /^f([1-9]|1[0-2])$/.exec(lower);
     if (fnMatch) return { key: 'F' + fnMatch[1], code: 'F' + fnMatch[1], keyCode: 111 + Number(fnMatch[1]) };
-    const codeMatch = /^key([a-z])$/.exec(name);
+    const codeMatch = /^key([a-z])$/i.exec(name);
     if (codeMatch && name.length === 4) {
       const ch = name.slice(3);
       return { key: ch, code: 'Key' + ch.toUpperCase(), keyCode: ch.toUpperCase().charCodeAt(0), printable: true };
@@ -1079,6 +1581,7 @@
         if (typeof options.onAction === 'function') {
           try { nextHint = options.onAction(event, info); } catch { nextHint = null; }
         }
+        if (!nextHint && options.after) nextHint = options.after;
         if (!nextHint && options.next) nextHint = options.next;
         cleanup();
         hintState.waiters.delete(waiter);
@@ -1149,10 +1652,24 @@
   window.__jevCancelHint = cancelHint;
   window.__jevActionExt = {
     executeGesture,
+    executeDrag,
+    executeSelectArea,
     executeKeys,
     showHint: action => showHint(action)
   };
   window.__jevWaitForUserAction = waitForAction;
+
+  // Node test export (browser: `module` is undefined) — pure slider math.
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { normalizeSliderValue, computeSliderTarget, valueMatchesTarget, readSliderRange };
+  }
+  // Test-only surface (Node harness sets window.__JEV_TEST__ before loading).
+  if (window.__JEV_TEST__) {
+    window.__jevKeysTestApi = {
+      resolveKeyDef, parseChordItem, normalizeKeyAction, isModifierName,
+      MODIFIER_ALIASES, NAMED_KEYS, PUNCT_CODES, HINT_HOST_ID
+    };
+  }
 
   console.log('[Jev Gesture] Input/hints module ready');
 })();
