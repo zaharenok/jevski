@@ -1150,6 +1150,12 @@ const RESTRICTED_URL_ERROR = '⚠ Jevski cannot control this page — it is a re
 // Covers Russian and English question patterns + verb-based requests (дай/покажи/найди)
 const QUESTION_RE = /(какие|какой|какая|какое|что|что\s+за|чем|сколько|где|когда|почему|зачем|как\s+называется|дай|покажи|найди|расскажи|опиши|перечисли|выведи|списком|can\s+you|what|where|when|how|which|who|why|tell\s+me|show\s+me|explain|list|give|\?$|\?$)/i;
 function isQuestionGoal(goal) { return QUESTION_RE.test(goal); }
+// Fact-reading commands («проверь погоду», «узнай курс доллара»): grammatically
+// imperative, but the deliverable is information that sits on the page as
+// plain text — answerable without independent action evidence. These get a
+// page-grounded text answer at run finish, like question goals.
+const INFO_FACT_RE = /(погод[а-яё]*|температур[а-яё]*|прогноз[а-яё]*|курс[а-яё]*\s+(?:валют[а-яё]*|доллара|евро|биткоин[а-яё]*|фунт[а-яё]*|йен[а-яё]*|акци[а-яё]*|btc|usd|eur)|время\s+в\s+|exchange\s+rate|weather|temperature|forecast)/i;
+function isReadonlyInfoGoal(goal) { return !isQuestionGoal(goal) && INFO_FACT_RE.test(goal); }
 
 function isRestrictedUrl(url) {
   if (!url) return true;
@@ -5363,7 +5369,12 @@ async function autoExecuteLoop(state) {
           state.stopReason = 'unverified';
           const explanation = 'Jev не подтвердил ' + (assessment.stage && assessment.stage !== 'MET' ? curSubtask : 'все условия задачи') + '.';
           state.history.push({step:state.step,operation:'CHECK',explanation,assessment,executed:false,done:true});
-          emitAutoProgress(state,{operation:'ANSWER',explanation});
+          // Fact goals («проверь погоду») get their real answer generated from
+          // the page at run finish — a mid-loop «не подтвердил» would just be
+          // contradicted seconds later.
+          if (!isReadonlyInfoGoal(state.goal)) {
+            emitAutoProgress(state,{operation:'ANSWER',explanation});
+          }
           break;
         }
         parsed.explanation = last ? 'Jev подтвердил все условия (≥99%)' : 'Jev подтвердил этап (≥99%)';
@@ -5623,9 +5634,10 @@ async function autoExecuteLoop(state) {
     };
   }
 
-  // If the goal was a question, generate a text answer from the final page state
+  // If the goal was a question or a fact-reading command («проверь погоду»),
+  // generate a text answer from the final page state
   let answerText = null;
-  if (isQuestionGoal(state.goal) && !state.searchFailure && !cancelledByUser) {
+  if ((isQuestionGoal(state.goal) || isReadonlyInfoGoal(state.goal)) && !state.searchFailure && !cancelledByUser) {
     JevLog('ANSWER', 'question goal — generating text answer');
     try {
       await waitForPageLoad(state.tabId, 5000);
@@ -5645,6 +5657,12 @@ async function autoExecuteLoop(state) {
               if (state.stopReason === 'done' && answer.assessment.status !== 'MET') {
                 sessionData.stopReason = state.stopReason = answer.assessment.status === 'PARTIAL' ? 'partial' : 'needs_review';
               }
+            }
+            // A page-grounded answer for a fact goal outranks the reviewer's
+            // «couldn't verify»: the user asked to READ, and the answer reads.
+            if (state.stopReason === 'unverified' && isReadonlyInfoGoal(state.goal)) {
+              sessionData.stopReason = state.stopReason = 'done';
+              JevLog('ANSWER', 'fact goal answered from page — unverified upgraded to done');
             }
             state.finalPage = { url: freshDom.dom.url || '', title: freshDom.dom.title || '', text: (freshDom.dom.text || '').slice(0, 2000) };
             JevLog('ANSWER', 'answer ready', { preview: String(answer.content || '').slice(0, 120) });
