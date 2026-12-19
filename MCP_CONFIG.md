@@ -158,6 +158,6 @@ Async (recommended for long goals to avoid ~60s MCP client timeouts):
 
 ### Extraction (scraping)
 ```json
-{ "name": "jev_scrape", "arguments": { "url": "https://www.youtube.com/watch?v=VIDEO_ID", "goal": "собери все комментарии" } }
+{ "name": "jev_scrape", "arguments": { "url": "https://www.youtube.com/watch?v=VIDEO_ID", "goal": "collect all comments" } }
 ```
-Selectors are derived automatically: verified site recipe (YouTube comments built in) → GLM plan from the page → or pass explicit `selectors: { root, fields, scrollToEnd }`. Lazy content is scroll-loaded; result: `{ count, returned, truncated, url, items[] }`. Same pipeline in chat: «открой видео и собери все комментарии».
+Selectors are derived automatically: verified site recipe (YouTube comments built in) → GLM plan from the page → or pass explicit `selectors: { root, fields, scrollToEnd }`. Lazy content is scroll-loaded; result: `{ count, returned, truncated, url, items[] }`. Same pipeline in chat: "open the video and collect all comments".

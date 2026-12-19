@@ -13,14 +13,29 @@ PKG_V=$(node -e "console.log(JSON.parse(require('fs').readFileSync('package.json
 echo "→ syntax checks (v$V)"
 node --check background.js && node --check sidepanel.js && node --check jev-mcp.js && node --check jev-snapshot.js
 
+echo "→ npm tarball gate"
+# Publish from a clean stage: npm packs every root README.* regardless of `files`, so from the
+# repo root the tarball would also carry README.de/ru/zh.md and the registry may display one of
+# those instead of README.md (@antv/g2 is published with README.zh-CN.md). `package.json#files`
+# stays unchanged; only these five files are ever staged.
+STAGE=$(mktemp -d)
+trap 'rm -rf "$STAGE"' EXIT
+cp package.json LICENSE README.md MCP_CONFIG.md jev-mcp.js "$STAGE"/
+PACK_FILES=$(cd "$STAGE" && npm pack --dry-run --json 2>/dev/null | node -e 'const p=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(p[0].files.map(f=>f.path).join("\n"))') || true
+[ -n "$PACK_FILES" ] || { echo "✗ npm pack failed"; exit 1; }
+for f in $PACK_FILES; do
+  case "$f" in package.json|LICENSE|README.md|MCP_CONFIG.md|jev-mcp.js) ;; *) echo "✗ unexpected file in the npm tarball: $f"; exit 1 ;; esac
+done
+[ "$(echo "$PACK_FILES" | sort | tr '\n' ' ')" = "LICENSE MCP_CONFIG.md README.md jev-mcp.js package.json " ] || { echo "✗ npm tarball is not exactly the 5 publishable files"; exit 1; }
+
 DIRTY=$(git status --porcelain || true)
 [ -z "$DIRTY" ] || { echo "working tree not clean:"; echo "$DIRTY"; exit 1; }
 
 git tag "v$V" 2>/dev/null || echo "tag v$V already exists"
-git push origin main --tags
+git push origin HEAD:main --tags   # HEAD:main — `main` is checked out in another worktree
 
 echo "→ npm publish (approve in the browser tab npm opens)"
-npm publish
+(cd "$STAGE" && npm publish)
 
 echo "→ polling registry for jevski-mcp@$V (propagation usually 2–5 min, recently up to ~15)"
 LIVE=""

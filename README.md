@@ -111,22 +111,22 @@ Two modes, one file: `npx -y jevski-mcp` starts the HTTP server on `:8766`; `--s
 | `jev_close_tab` | Close a tab by ID |
 | `jev_unlock_tab` | Release a stale tab lock |
 | `jev_get_snapshot` | Get a DOM snapshot — interactive elements with indices, roles, labels, `href`/`src` |
-| `jev_execute` | Perform an action (`click`, `fill`, `select`, or nodeless `scroll`) on a tab |
+| `jev_execute` | Perform an action on a tab: `click`, `fill`, `select` (need a snapshot node) or nodeless `scroll`; also `gesture`, `drag`, `slider`, `keys` |
 | `jev_chat` | Send a goal to the Jevski AI agent (`auto: true` for autonomous loop, `async: true` to return `{ jobId }` immediately) |
 | `jev_job` | Poll status/result of an async `jev_chat` run (`running`, `awaiting_auth`, `done`) |
 | `jev_wait` | Wait for page readiness (`load`, `selector`, or `text`) |
 | `jev_find` | Find elements or text matching a substring query (returns `href`s without clicking) |
 | `jev_status` | Extension self-diagnostics (version, active keys/provider booleans, tab lock, running session) |
 | `jev_scrape` | Extract structured data by task or CSS selectors (e.g. collect all YouTube comments); scroll-loads lazy content |
-| `jev_automate` | Run a multi-step automation sequence |
+| `jev_automate` | Run a multi-step automation sequence (`open`, `snapshot`, `click`, `fill`, `select`, `scroll`, `chat`, `close`) |
 | `jev_get_page_text` | Get visible text from current page (up to 6000 chars) |
 | `jev_get_elements` | Get structured list of interactive elements with labels, roles, and context |
-| `jev_find_element` | Find element matching natural language intent |
+| `jev_find_element` | Find the element that best matches a natural-language intent |
 | `jev_type_text` | Type text into a specific element by node ID |
 | `jev_click` | Click an element by node ID |
 | `jev_evaluate` | Execute JavaScript on the page and return result |
-| `jev_wait_for` | Wait for an element matching a selector to appear |
-| `jev_multi_step` | Execute multiple actions in sequence |
+| `jev_wait_for` | Wait for an element matching a CSS selector to appear (legacy — prefer `jev_wait`) |
+| `jev_multi_step` | Execute actions in sequence on one tab (`click`, `type`, `wait`, `scroll`, `open`, `evaluate`) |
 | `jev_list_sessions` | List saved automation sessions |
 | `jev_replay_session` | Replay a saved session on the current tab |
 | `jev_delete_session` | Delete a saved session |

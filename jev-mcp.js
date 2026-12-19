@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Jevski MCP Server
+ * Jevski MCP bridge
  * Bridges MCP clients (Claude, Cursor, external agents) to the Chrome extension.
  *
  * Usage:
@@ -17,7 +17,7 @@ const http = require('http');
 const readline = require('readline');
 
 // Package version — read from package.json so npm-published builds report correctly
-let PKG_VERSION = '0.2.29';
+let PKG_VERSION = '0.0.0';
 try { PKG_VERSION = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'package.json'), 'utf8')).version; } catch {}
 
 const PORT = parseInt(process.env.JEV_PORT || '8766', 10);
@@ -59,7 +59,7 @@ function enqueueCommand(tool, args) {
     }, timeoutMs);
     resultCallbacks.set(id, { resolve, reject, timeout, tool, args });
     commandQueue.push({ id, tool, args, timestamp: Date.now() });
-    console.error(`[MCP] Enqueued command #${id}: ${tool}`);
+    console.error(`[jevski-mcp] Enqueued command #${id}: ${tool}`);
   });
 }
 
@@ -179,7 +179,7 @@ const server = http.createServer((req, res) => {
           resultCallbacks.delete(id);
           if (error) cb.reject(new Error(error));
           else cb.resolve(result);
-          console.error(`[MCP] Result for #${id}: ${error ? 'ERROR' : 'OK'}`);
+          console.error(`[jevski-mcp] Result for #${id}: ${error ? 'ERROR' : 'OK'}`);
         }
         // Broadcast to SSE subscribers
         const sseData = JSON.stringify({ id, result, error, timestamp: Date.now() });
@@ -305,40 +305,31 @@ const server = http.createServer((req, res) => {
   res.end(JSON.stringify({ error: 'Not found' }));
 });
 
-// ── Broadcast helper (called from extension on step progress) ──
-function broadcastToSSE(data) {
-  const msg = `data: ${JSON.stringify(data)}\n\n`;
-  for (const [sid, sseRes] of sseSubscribers) {
-    try { sseRes.write(msg); } catch { sseSubscribers.delete(sid); }
-  }
-}
-
 // ── MCP Protocol (stdio) ──
 const TOOLS = [
-  { name: 'jev_list_tabs', description: 'List all open Chrome tabs', inputSchema: { type: 'object', properties: {} } },
-  { name: 'jev_open_tab', description: 'Open a new Chrome tab', inputSchema: { type: 'object', properties: { url: { type: 'string' }, active: { type: 'boolean', default: true } }, required: ['url'] } },
+  { name: 'jev_list_tabs', description: 'List all open Chrome tabs → [{id, title, url, active}]', inputSchema: { type: 'object', properties: {} } },
+  { name: 'jev_open_tab', description: 'Open a URL in a new tab → {id, url, title}', inputSchema: { type: 'object', properties: { url: { type: 'string' }, active: { type: 'boolean', default: true } }, required: ['url'] } },
   { name: 'jev_switch_tab', description: 'Switch to a tab by ID', inputSchema: { type: 'object', properties: { tabId: { type: 'number' } }, required: ['tabId'] } },
   { name: 'jev_close_tab', description: 'Close a tab by ID', inputSchema: { type: 'object', properties: { tabId: { type: 'number' } }, required: ['tabId'] } },
-  { name: 'jev_unlock_tab', description: 'Release the tab lock (jev_chat auto runs release their own lock since v0.2.44 — use this only for stale locks blocking other tabs)', inputSchema: { type: 'object', properties: { tabId: { type: 'number', description: 'Locked tab id to release (optional — releases whatever is locked)' } } } },
-  { name: 'jev_get_snapshot', description: 'Get DOM snapshot (interactive elements with indices; actions carry href/src of links/media — read URLs directly instead of clicking)', inputSchema: { type: 'object', properties: { tabId: { type: 'number' } } } },
-  { name: 'jev_execute', description: 'Execute action on a tab (click/fill/select require node; scroll is nodeless and uses delta or value in px; gesture uses points in CSS px viewport and durationMs)', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, action: { type: 'object', properties: { node: { type: 'number', description: 'Snapshot node ID (required for click/fill/select; omit for scroll/gesture)' }, kind: { type: 'string', enum: ['click','fill','select','scroll','gesture','drag','slider','keys','key','hint'] }, value: { type: 'string', description: 'Text to type, option value to select, or scroll px as string' }, delta: { type: 'number', description: 'Scroll delta in px for kind:"scroll" (default 560)' }, points: { type: 'array', description: 'Viewport CSS px path for gesture, drag or slider', items: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } }, required: ['x','y'] } }, durationMs: { type: 'number', description: 'Gesture duration in ms' }, expectValue: { type: 'number' }, key: { type: 'string' }, combo: { type: 'string' }, sequence: { type: 'array', items: { type: 'string' } }, target: { type: 'string', description: 'CSS selector for hint' }, arrow: { type: 'boolean' }, text: { type: 'string' }, clear: { type: 'boolean' }, submit: { type: 'boolean', description: 'Press Enter after fill' } }, required: ['kind'] } }, required: ['tabId','action'] } },
-  { name: 'jev_chat', description: 'Send message to Jevski AI agent. auto:true runs the full browser loop and returns {done, answer, plan[], steps[], finalPage, stopReason}: answer = human-readable final text (null when no z.ai key — then form the answer yourself from steps/finalPage, your model is the brain), plan = task decomposition, steps = executed action log, finalPage = {url, title, text} at run end, stopReason = done|blocked|no_progress|oscillation|max_steps|…. Add async:true to get {jobId, status:"running"} immediately (avoids MCP client ~60s tool timeouts) and poll jev_job. For full manual control loop jev_get_snapshot → jev_execute instead.', inputSchema: { type: 'object', properties: { message: { type: 'string' }, tabId: { type: 'number' }, auto: { type: 'boolean', description: 'Auto-execute mode, sensitive submissions may require confirmation' }, async: { type: 'boolean', description: 'Return immediately with {jobId}; poll jev_job for the result' }, maxSteps: { type: 'number', description: 'Max steps in auto mode (default 20)' }, timeoutMs: { type: 'number', description: 'Blocking-mode wait budget (default 180000)' } }, required: ['message'] } },
-  { name: 'jev_job', description: 'Poll an async jev_chat run: {jobId, status: running|awaiting_auth|done, phase?, auth?{since,deadline,reason:auth|captcha}, step?, stopReason?, answer?, plan?, steps?, finalPage?}. awaiting_auth = the run paused at a login wall or captcha; the user solves it manually and the run auto-resumes (poll again until done). jobId comes from jev_chat async:true (same as sessionId).', inputSchema: { type: 'object', properties: { jobId: { type: 'string' } }, required: ['jobId'] } },
-  { name: 'jev_wait', description: 'Wait for page readiness → {ok, waitedMs}: for:"load" (document complete), for:"selector" (CSS selector appears), for:"text" (text appears). Use instead of guessing sleep durations between steps.', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, for: { type: 'string', enum: ['load', 'selector', 'text'] }, selector: { type: 'string', description: 'CSS selector to appear (for:"selector")' }, text: { type: 'string', description: 'Text to appear on the page (for:"text")' }, timeoutMs: { type: 'number', description: 'Max wait — default 10000, cap 60000' } }, required: ['for'] } },
-  { name: 'jev_find', description: 'Find elements/text by substring query → {count, matches:[{type:"element", label, href, tag} | {type:"text", context}]}. Reads hrefs directly, no clicking; map a label to a clickable node id via jev_get_snapshot.', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, query: { type: 'string' } }, required: ['query'] } },
-  { name: 'jev_status', description: 'Extension self-diagnostics → {extensionVersion, lock, autoRunning, sessionId, step, goal, payloadSlice, keys:{zai,typesafe,jevski,cmd,provider,relay}} — booleans/provider name only, never key values. Use when a run behaves oddly (null answer, blocked calls).', inputSchema: { type: 'object', properties: {} } },
-  { name: 'jev_scrape', description: 'Extract structured data from a page by task or CSS selectors (e.g. "collect all comments under this YouTube video"). Opens url if given, else uses current tab; scroll-loads lazy content. Returns {count, items[]}.', inputSchema: { type: 'object', properties: { url: { type: 'string', description: 'Page to open (optional — current tab if omitted)' }, goal: { type: 'string', description: 'What to extract, plain language — selectors are derived from a verified recipe or GLM' }, selectors: { type: 'object', description: 'Explicit plan overriding goal: { root, fields: {name: {sel, attr?}}, scrollToEnd, maxScrolls }', properties: { root: { type: 'string' }, fields: { type: 'object' }, scrollToEnd: { type: 'boolean' }, maxScrolls: { type: 'number' } }, required: ['root'] }, maxItems: { type: 'number', description: 'Cap on returned items (default 1000)' } } } },
-  { name: 'jev_automate', description: 'Multi-step browser automation', inputSchema: { type: 'object', properties: { steps: { type: 'array', items: { type: 'object' } } }, required: ['steps'] } },
-  { name: 'jev_get_page_text', description: 'Get visible text from current page (up to 6000 chars)', inputSchema: { type: 'object', properties: { tabId: { type: 'number' } } } },
-  { name: 'jev_get_elements', description: 'Get structured list of interactive elements with labels, roles, and surrounding context', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, limit: { type: 'number', description: 'Max elements to return', default: 50 } } } },
-  { name: 'jev_find_element', description: 'Find element matching natural language intent. Returns best match with context.', inputSchema: { type: 'object', properties: { intent: { type: 'string', description: 'What to find, e.g. "PR button", "search field", "submit"' }, tabId: { type: 'number' } }, required: ['intent'] } },
-  { name: 'jev_type_text', description: 'Type text into a specific element by node ID', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, node: { type: 'number', description: 'Node ID from snapshot' }, text: { type: 'string' } }, required: ['node', 'text'] } },
-  { name: 'jev_click', description: 'Click an element by node ID', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, node: { type: 'number' } }, required: ['node'] } },
-  { name: 'jev_evaluate', description: 'Execute JavaScript on the page and return result', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, expression: { type: 'string' } }, required: ['expression'] } },
-  { name: 'jev_wait_for', description: 'Wait for an element matching a selector to appear', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, selector: { type: 'string', description: 'CSS selector to wait for' }, timeout: { type: 'number', description: 'Max wait in ms', default: 5000 } }, required: ['selector'] } },
-  { name: 'jev_multi_step', description: 'Execute multiple actions in sequence', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, steps: { type: 'array', items: { type: 'object' } } }, required: ['steps'] } },
-  // ── NEW: Session management tools for agents ──
-  { name: 'jev_list_sessions', description: 'List saved automation sessions (auto-execute history)', inputSchema: { type: 'object', properties: {} } },
+  { name: 'jev_unlock_tab', description: 'Release a stale tab lock that blocks other tabs (auto runs release their own lock)', inputSchema: { type: 'object', properties: { tabId: { type: 'number', description: 'Locked tab id to release (optional — releases whatever is locked)' } } } },
+  { name: 'jev_get_snapshot', description: 'Get a DOM snapshot: interactive elements with node IDs, roles and labels; actions carry href/src of links and media — read URLs directly instead of clicking', inputSchema: { type: 'object', properties: { tabId: { type: 'number' } } } },
+  { name: 'jev_execute', description: 'Execute one action on a tab: click, fill and select need a snapshot node; scroll is nodeless (delta or value in px); gesture takes points in CSS-px viewport coordinates and durationMs', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, action: { type: 'object', properties: { node: { type: 'number', description: 'Snapshot node ID (required for click/fill/select; omit for scroll/gesture)' }, kind: { type: 'string', enum: ['click','fill','select','scroll','gesture','drag','slider','keys','key','hint'] }, value: { type: 'string', description: 'Text to type, option value to select, or scroll px as string' }, delta: { type: 'number', description: 'Scroll delta in px for kind:"scroll" (default 560)' }, points: { type: 'array', description: 'Viewport CSS px path for gesture, drag or slider', items: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } }, required: ['x','y'] } }, durationMs: { type: 'number', description: 'Gesture duration in ms' }, expectValue: { type: 'number' }, key: { type: 'string' }, combo: { type: 'string' }, sequence: { type: 'array', items: { type: 'string' } }, target: { type: 'string', description: 'CSS selector for hint' }, arrow: { type: 'boolean' }, text: { type: 'string' }, clear: { type: 'boolean' }, submit: { type: 'boolean', description: 'Press Enter after fill' } }, required: ['kind'] } }, required: ['tabId','action'] } },
+  { name: 'jev_chat', description: "Send a goal to the Jevski agent. auto:true runs the full browser loop and returns {done, answer, plan[], steps[], finalPage, stopReason} — answer is null when no chat model is configured, then form the answer yourself from steps and finalPage. Add async:true to get {jobId, status:'running'} immediately (avoids MCP client tool timeouts) and poll jev_job. For manual control loop jev_get_snapshot → jev_execute", inputSchema: { type: 'object', properties: { message: { type: 'string' }, tabId: { type: 'number' }, auto: { type: 'boolean', description: 'Auto-execute mode, sensitive submissions may require confirmation' }, async: { type: 'boolean', description: 'Return immediately with {jobId}; poll jev_job for the result' }, maxSteps: { type: 'number', description: 'Max steps in auto mode (default 20)' }, timeoutMs: { type: 'number', description: 'Blocking-mode wait budget (default 180000)' } }, required: ['message'] } },
+  { name: 'jev_job', description: 'Poll an async jev_chat run → {jobId, status: running|awaiting_auth|done, phase?, auth?{since, deadline, reason}, step?, stopReason?, answer?, plan?, steps?, finalPage?}. awaiting_auth means the run paused at a login wall or captcha: the user solves it, the run resumes — keep polling until done', inputSchema: { type: 'object', properties: { jobId: { type: 'string' } }, required: ['jobId'] } },
+  { name: 'jev_wait', description: "Wait for page readiness → {ok, waitedMs}: for:'load' (document complete), for:'selector' (CSS selector appears), for:'text' (text appears). Use instead of guessing sleep durations between steps", inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, for: { type: 'string', enum: ['load', 'selector', 'text'] }, selector: { type: 'string', description: 'CSS selector to appear (for:"selector")' }, text: { type: 'string', description: 'Text to appear on the page (for:"text")' }, timeoutMs: { type: 'number', description: 'Max wait — default 10000, cap 60000' } }, required: ['for'] } },
+  { name: 'jev_find', description: "Find elements and text by substring query → {count, matches:[{type:'element', label, href, tag} | {type:'text', context}]}. Returns hrefs without clicking; map a label to a node ID with jev_get_snapshot", inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, query: { type: 'string' } }, required: ['query'] } },
+  { name: 'jev_status', description: 'Extension self-diagnostics → {extensionVersion, lock, autoRunning, sessionId, step, goal, payloadSlice, keys:{zai, typesafe, jevski, cmd, provider, relay}} — booleans and provider name only, never key values. Use when a run behaves oddly', inputSchema: { type: 'object', properties: {} } },
+  { name: 'jev_scrape', description: 'Extract structured data from a page by task or CSS selectors (for example all comments under a YouTube video). Opens url if given, else uses the current tab; scroll-loads lazy content → {count, items[]}', inputSchema: { type: 'object', properties: { url: { type: 'string', description: 'Page to open (optional — current tab if omitted)' }, goal: { type: 'string', description: 'What to extract, plain language — selectors are derived from a verified recipe or GLM' }, selectors: { type: 'object', description: 'Explicit plan overriding goal: { root, fields: {name: {sel, attr?}}, scrollToEnd, maxScrolls }', properties: { root: { type: 'string' }, fields: { type: 'object' }, scrollToEnd: { type: 'boolean' }, maxScrolls: { type: 'number' } }, required: ['root'] }, maxItems: { type: 'number', description: 'Cap on returned items (default 1000)' } } } },
+  { name: 'jev_automate', description: 'Run a multi-step automation sequence — steps: {action: open|snapshot|click|fill|select|scroll|chat|close, …}; returns one result per step', inputSchema: { type: 'object', properties: { steps: { type: 'array', items: { type: 'object' } } }, required: ['steps'] } },
+  { name: 'jev_get_page_text', description: 'Get visible text from the current page (up to 6000 chars)', inputSchema: { type: 'object', properties: { tabId: { type: 'number' } } } },
+  { name: 'jev_get_elements', description: 'Get a structured list of interactive elements with labels, roles and surrounding context', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, limit: { type: 'number', description: 'Max elements to return', default: 50 } } } },
+  { name: 'jev_find_element', description: 'Find the element that best matches a natural-language intent and return it with context', inputSchema: { type: 'object', properties: { intent: { type: 'string', description: 'What to find, e.g. "PR button", "search field", "submit"' }, tabId: { type: 'number' } }, required: ['intent'] } },
+  { name: 'jev_type_text', description: 'Type text into an element by snapshot node ID', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, node: { type: 'number', description: 'Node ID from snapshot' }, text: { type: 'string' } }, required: ['node', 'text'] } },
+  { name: 'jev_click', description: 'Click an element by snapshot node ID', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, node: { type: 'number' } }, required: ['node'] } },
+  { name: 'jev_evaluate', description: 'Execute JavaScript on the page and return the result', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, expression: { type: 'string' } }, required: ['expression'] } },
+  { name: 'jev_wait_for', description: "Wait for an element matching a CSS selector to appear (legacy — prefer jev_wait with for:'selector')", inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, selector: { type: 'string', description: 'CSS selector to wait for' }, timeout: { type: 'number', description: 'Max wait in ms', default: 5000 } }, required: ['selector'] } },
+  { name: 'jev_multi_step', description: 'Execute actions in sequence on one tab — steps: {action: click|type|wait|scroll|open|evaluate, …}; returns one result per step', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, steps: { type: 'array', items: { type: 'object' } } }, required: ['steps'] } },
+  { name: 'jev_list_sessions', description: 'List saved automation sessions (auto-run history)', inputSchema: { type: 'object', properties: {} } },
   { name: 'jev_replay_session', description: 'Replay a saved session on the current tab', inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } }, required: ['sessionId'] } },
   { name: 'jev_delete_session', description: 'Delete a saved session', inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } }, required: ['sessionId'] } },
   { name: 'jev_segment_resolve', description: 'Resolve which element matches a natural language goal using text-segment probability analysis', inputSchema: { type: 'object', properties: { goal: { type: 'string' }, tabId: { type: 'number' } }, required: ['goal'] } }
@@ -383,7 +374,7 @@ async function handleMcp(msg) {
 async function installDaemon() {
   const fs = require('fs'), os = require('os'), pth = require('path'), net = require('net');
   const { execSync } = require('child_process');
-  if (process.platform !== 'darwin') { console.error('[Jev MCP] --install-daemon supports macOS (launchd) only'); process.exit(1); }
+  if (process.platform !== 'darwin') { console.error('[jevski-mcp] --install-daemon supports macOS (launchd) only'); process.exit(1); }
   // Port must be free — otherwise launchd KeepAlive would crash-loop on EADDRINUSE
   const busy = await new Promise((resolve) => {
     const s = net.connect({ port: PORT, host: '127.0.0.1' }, () => { s.destroy(); resolve(true); });
@@ -394,8 +385,8 @@ async function installDaemon() {
     let healthy = false;
     try { const r = await fetch(`${SELF_URL}/health`, { signal: AbortSignal.timeout(1200) }); healthy = r.ok; } catch {}
     console.error(healthy
-      ? `[Jev MCP] port ${PORT} already serves a healthy Jev MCP — daemon not installed. To switch: lsof -ti :${PORT} | xargs kill, then re-run --install-daemon`
-      : `[Jev MCP] port ${PORT} is busy but /health does not answer — stale process. Free it: lsof -ti :${PORT} | xargs kill, then re-run --install-daemon`);
+      ? `[jevski-mcp] port ${PORT} already serves a healthy Jev MCP — daemon not installed. To switch: lsof -ti :${PORT} | xargs kill, then re-run --install-daemon`
+      : `[jevski-mcp] port ${PORT} is busy but /health does not answer — stale process. Free it: lsof -ti :${PORT} | xargs kill, then re-run --install-daemon`);
     process.exit(1);
   }
   const home = os.homedir();
@@ -439,12 +430,12 @@ async function installDaemon() {
     try { const r = await fetch(`${SELF_URL}/health`, { signal: AbortSignal.timeout(800) }); if (r.ok) break; } catch {}
     await new Promise(r => setTimeout(r, 300));
   }
-  console.log('[Jev MCP] daemon installed (launchd: com.jevski.mcp)');
-  console.log('[Jev MCP]   runs now, at login, and auto-restarts after kill/crash/reboot (KeepAlive)');
-  console.log(`[Jev MCP]   script: ${scriptPath}`);
-  console.log(`[Jev MCP]   log: ${log}`);
-  console.log(`[Jev MCP]   stop & remove: node "${scriptPath}" --uninstall-daemon`);
-  try { const r = await fetch(`${SELF_URL}/health`); console.log('[Jev MCP]   health:', (await r.json()).status); } catch { console.error('[Jev MCP]   not healthy yet — check the log'); process.exit(1); }
+  console.log('[jevski-mcp] daemon installed (launchd: com.jevski.mcp)');
+  console.log('[jevski-mcp]   runs now, at login, and auto-restarts after kill/crash/reboot (KeepAlive)');
+  console.log(`[jevski-mcp]   script: ${scriptPath}`);
+  console.log(`[jevski-mcp]   log: ${log}`);
+  console.log(`[jevski-mcp]   stop & remove: node "${scriptPath}" --uninstall-daemon`);
+  try { const r = await fetch(`${SELF_URL}/health`); console.log('[jevski-mcp]   health:', (await r.json()).status); } catch { console.error('[jevski-mcp]   not healthy yet — check the log'); process.exit(1); }
 }
 function uninstallDaemon() {
   const fs = require('fs'), os = require('os'), pth = require('path');
@@ -455,16 +446,16 @@ function uninstallDaemon() {
   try { execSync(`launchctl bootout gui/${process.getuid()}/com.jevski.mcp 2>/dev/null || true`); } catch {}
   try { fs.unlinkSync(plist); } catch {}
   try { fs.rmSync(stableDir, { recursive: true, force: true }); } catch {}
-  console.log('[Jev MCP] daemon removed — server stopped, will not auto-start');
+  console.log('[jevski-mcp] daemon removed — server stopped, will not auto-start');
 }
 
 // ── Main ──
 if (process.argv.includes('--install-daemon')) {
-  installDaemon().catch(e => { console.error('[Jev MCP] install failed:', e.message); process.exit(1); });
+  installDaemon().catch(e => { console.error('[jevski-mcp] install failed:', e.message); process.exit(1); });
 } else if (process.argv.includes('--uninstall-daemon')) {
   uninstallDaemon();
 } else if (process.argv.includes('--stdio')) {
-  console.error('[Jev MCP] stdio mode');
+  console.error('[jevski-mcp] stdio mode');
   const rl = readline.createInterface({ input: process.stdin });
   rl.on('line', async line => { try { await handleMcp(JSON.parse(line)); } catch(e) { console.error(e); } });
   rl.on('close', () => process.exit(0));
@@ -474,10 +465,10 @@ if (process.argv.includes('--install-daemon')) {
   // locally would strand every call for 60s.
   server.once('error', (err) => {
     if (err && err.code === 'EADDRINUSE') {
-      console.error(`[Jev MCP] port ${PORT} owned by another jev-mcp — forwarding tool calls to it`);
+      console.error(`[jevski-mcp] port ${PORT} owned by another jev-mcp — forwarding tool calls to it`);
       execCommand = forwardCommand;
     } else {
-      console.error('[Jev MCP] server error:', err.message);
+      console.error('[jevski-mcp] server error:', err.message);
     }
   });
   server.listen(PORT, HOST);
@@ -491,16 +482,16 @@ if (process.argv.includes('--install-daemon')) {
         healthy = r.ok;
       } catch {}
       if (healthy) {
-        console.error(`[Jev MCP] port ${PORT} already serves a healthy Jev MCP — the extension connects to it; no second instance needed.`);
+        console.error(`[jevski-mcp] port ${PORT} already serves a healthy Jev MCP — the extension connects to it; no second instance needed.`);
       } else {
-        console.error(`[Jev MCP] port ${PORT} is busy but /health does not answer — stale process (e.g. suspended with Ctrl+Z). Free it:`);
-        console.error(`[Jev MCP]   lsof -ti :${PORT} | xargs kill`);
+        console.error(`[jevski-mcp] port ${PORT} is busy but /health does not answer — stale process (e.g. suspended with Ctrl+Z). Free it:`);
+        console.error(`[jevski-mcp]   lsof -ti :${PORT} | xargs kill`);
       }
       process.exit(1);
     }
-    console.error('[Jev MCP] server error:', err.message);
+    console.error('[jevski-mcp] server error:', err.message);
     process.exit(1);
   });
-  console.error(`[Jev MCP] v${PKG_VERSION} ${SELF_URL} (${API_KEYS.length} key(s))`);
+  console.error(`[jevski-mcp] v${PKG_VERSION} ${SELF_URL} (${API_KEYS.length} key(s))`);
   server.listen(PORT, HOST);
 }

@@ -111,22 +111,22 @@ Zwei Modi, eine Datei: `npx -y jevski-mcp` startet den HTTP-Server auf `:8766`; 
 | `jev_close_tab` | Einen Tab per ID schließen |
 | `jev_unlock_tab` | Eine veraltete Tab-Sperre freigeben |
 | `jev_get_snapshot` | DOM-Snapshot abrufen — interaktive Elemente mit Indizes, Rollen, Beschriftungen, `href`/`src` |
-| `jev_execute` | Eine Aktion (`click`, `fill`, `select` oder knotenloses `scroll`) auf einem Tab ausführen |
+| `jev_execute` | Eine Aktion auf einem Tab ausführen: `click`, `fill`, `select` (benötigen einen Snapshot-Knoten) oder knotenloses `scroll`; außerdem `gesture`, `drag`, `slider`, `keys` |
 | `jev_chat` | Ein Ziel an den Jevski-KI-Agenten senden (`auto: true` für die autonome Schleife, `async: true`, um sofort `{ jobId }` zurückzugeben) |
 | `jev_job` | Status/Ergebnis eines asynchronen `jev_chat`-Laufs abfragen (`running`, `awaiting_auth`, `done`) |
 | `jev_wait` | Auf die Bereitschaft der Seite warten (`load`, `selector` oder `text`) |
 | `jev_find` | Elemente oder Text finden, die einer Teilzeichenfolge entsprechen (gibt `href`s zurück, ohne zu klicken) |
 | `jev_status` | Selbstdiagnose der Erweiterung (Version, aktive Schlüssel/Anbieter als Wahrheitswerte, Tab-Sperre, laufende Sitzung) |
 | `jev_scrape` | Strukturierte Daten per Aufgabe oder CSS-Selektoren extrahieren (z. B. alle YouTube-Kommentare sammeln); lädt nachgeladene Inhalte beim Scrollen mit |
-| `jev_automate` | Eine mehrstufige Automatisierungssequenz ausführen |
+| `jev_automate` | Eine mehrstufige Automatisierungssequenz ausführen (`open`, `snapshot`, `click`, `fill`, `select`, `scroll`, `chat`, `close`) |
 | `jev_get_page_text` | Sichtbaren Text der aktuellen Seite abrufen (bis zu 6000 Zeichen) |
 | `jev_get_elements` | Strukturierte Liste interaktiver Elemente mit Beschriftungen, Rollen und Kontext abrufen |
-| `jev_find_element` | Element finden, das einer Absicht in natürlicher Sprache entspricht |
+| `jev_find_element` | Das Element finden, das einer Absicht in natürlicher Sprache am besten entspricht |
 | `jev_type_text` | Text in ein bestimmtes Element per Knoten-ID eingeben |
 | `jev_click` | Ein Element per Knoten-ID anklicken |
 | `jev_evaluate` | JavaScript auf der Seite ausführen und Ergebnis zurückgeben |
-| `jev_wait_for` | Warten, bis ein Element erscheint, das einem Selektor entspricht |
-| `jev_multi_step` | Mehrere Aktionen nacheinander ausführen |
+| `jev_wait_for` | Warten, bis ein Element erscheint, das einem CSS-Selektor entspricht (Legacy — bevorzugen Sie `jev_wait`) |
+| `jev_multi_step` | Aktionen nacheinander auf einem Tab ausführen (`click`, `type`, `wait`, `scroll`, `open`, `evaluate`) |
 | `jev_list_sessions` | Gespeicherte Automatisierungssitzungen auflisten |
 | `jev_replay_session` | Eine gespeicherte Sitzung auf dem aktuellen Tab wiedergeben |
 | `jev_delete_session` | Eine gespeicherte Sitzung löschen |

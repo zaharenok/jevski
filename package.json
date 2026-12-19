@@ -1,8 +1,9 @@
 {
   "name": "jevski-mcp",
-  "version": "0.2.90",
-  "description": "Connect AI assistants to Chrome: browse, click, fill forms and extract data with MCP",
+  "version": "0.2.91",
+  "description": "Jevski MCP bridge: give Claude, Cursor, Windsurf or any MCP client a real Chrome — 26 tools to read pages, click, type and extract data",
   "homepage": "https://jevski.com",
+  "bugs": "https://github.com/zaharenok/jevski/issues",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/zaharenok/jevski.git"
@@ -25,10 +26,16 @@
     "dev": "node jev-mcp.js"
   },
   "keywords": [
+    "jevski",
     "mcp",
+    "mcp-server",
     "browser-automation",
+    "browser-agent",
     "ai-agent",
-    "chrome-extension"
+    "llm-agent",
+    "computer-use",
+    "chrome-extension",
+    "skydive-alternative"
   ],
   "license": "MIT"
 }

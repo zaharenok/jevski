@@ -111,22 +111,22 @@ npx -y jevski-mcp
 | `jev_close_tab` | 按 ID 关闭一个标签页 |
 | `jev_unlock_tab` | 释放失效的标签页锁 |
 | `jev_get_snapshot` | 获取 DOM 快照 — 带索引、角色、标签、`href`/`src` 的可交互元素 |
-| `jev_execute` | 在标签页上执行一个操作（`click`、`fill`、`select` 或无需节点的 `scroll`） |
+| `jev_execute` | 在标签页上执行一个操作：`click`、`fill`、`select`（需要快照节点）或无需节点的 `scroll`；另有 `gesture`、`drag`、`slider`、`keys` |
 | `jev_chat` | 向 Jevski AI 智能体发送一个目标（`auto: true` 为自主循环，`async: true` 立即返回 `{ jobId }`） |
 | `jev_job` | 轮询异步 `jev_chat` 运行的状态/结果（`running`、`awaiting_auth`、`done`） |
 | `jev_wait` | 等待页面就绪（`load`、`selector` 或 `text`） |
 | `jev_find` | 查找匹配子串查询的元素或文本（返回 `href`，不点击） |
 | `jev_status` | 扩展自诊断（版本、已启用的密钥/提供商布尔值、标签页锁、运行中的会话） |
 | `jev_scrape` | 按任务或 CSS 选择器提取结构化数据（例如收集全部 YouTube 评论）；滚动加载惰性内容 |
-| `jev_automate` | 运行多步自动化序列 |
+| `jev_automate` | 运行多步自动化序列（`open`、`snapshot`、`click`、`fill`、`select`、`scroll`、`chat`、`close`） |
 | `jev_get_page_text` | 获取当前页面的可见文本（最多 6000 字符） |
 | `jev_get_elements` | 获取可交互元素的结构化列表，含标签、角色和上下文 |
-| `jev_find_element` | 查找匹配自然语言意图的元素 |
+| `jev_find_element` | 查找最匹配自然语言意图的元素 |
 | `jev_type_text` | 按节点 ID 向指定元素输入文本 |
 | `jev_click` | 按节点 ID 点击元素 |
 | `jev_evaluate` | 在页面上执行 JavaScript 并返回结果 |
-| `jev_wait_for` | 等待匹配选择器的元素出现 |
-| `jev_multi_step` | 依次执行多个操作 |
+| `jev_wait_for` | 等待匹配 CSS 选择器的元素出现（旧版 — 建议优先使用 `jev_wait`） |
+| `jev_multi_step` | 在一个标签页上依次执行多个操作（`click`、`type`、`wait`、`scroll`、`open`、`evaluate`） |
 | `jev_list_sessions` | 列出已保存的自动化会话 |
 | `jev_replay_session` | 在当前标签页上回放已保存的会话 |
 | `jev_delete_session` | 删除已保存的会话 |
