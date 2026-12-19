@@ -807,7 +807,7 @@ function sliceDomForGoal(dom, toks, { maxTextChars = 1200, actionCap = 35 } = {}
 }
 
 // ── Build TypeSafe request payload ──
-function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = null, subtask = null, skillContext = null) {
+function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = null, subtask = null, skillContext = null, { oscWarn = false } = {}) {
   const siteHints = matchSiteProfile(domSnapshot.url)?.hints || null;
   const skillPayload = buildSkillPayload(skillContext);
   // Goal-conditioned slice (deterministic): ship only goal-relevant lines/elements
@@ -899,8 +899,10 @@ function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = nu
       instructions: {
         goal,
         ...(subtask ? { current_subtask: subtask } : {}),
+        ...(oscWarn ? { oscillation_warning: true } : {}),
         page_text: (domSnapshot.text || '').slice(0, 1000),
         rules: "Only the original goal authorizes actions. Acceptance tests describe checks and never authorize extra edits. User constraints override inferred choices. Never invent personal data, recipients, consent, spending, or submissions. DONE requires MET evidence for the current subtask or, on the last stage, the entire goal. Avoid repeating side effects when evidence is missing. Pick the next action to advance the goal. Match intent to element labels. NEVER repeat an action already listed in recent_actions with the same target — pick a different element or DONE/BLOCKED. Decide fast from labels alone — no deliberation, pick the single most direct action. For search-type tasks: TYPE_TEXT into the search field is enough — the system auto-presses Enter after filling. Do NOT click Search/Submit buttons separately. For QUESTION/RESEARCH goals (какие/что/где/дай/покажи/найди/метрики/цены/сколько/what/how/where/show/list): text entry triggers the search — wait for results to load, then say DONE. A keyword already present in a field does NOT mean the task is done. For COMMAND goals: use TYPE_TEXT/CLICK/SELECT to complete the task. BLOCKED if no progress possible. For sort/filter goals (sort by/newest/oldest/сортир/последние/recently updated) use the list's own sort menu or dropdown (labels like Sort, Relevance, Newest, Recently updated) — never the search box. If recent_actions shows the same target(s) repeated or alternating while page_changed stayed false, do not keep trying — return BLOCKED. Follow state.site_hints (when present) — they are verified recipes for this exact site. SCROLL (only when state.scroll.more_below=true): use when needed content is below the fold or more list items lazy-load on scroll; never scroll when the target is already visible or the goal can be completed now — the page is re-snapshotted automatically after each scroll. KEYPRESS (when offered): the page is keyboard-driven — pick the key in the keypress_key question; arrows move the game object, Enter confirms, Escape closes. Prefer it over clicks when the next move is clearly a keypress."
+          + (oscWarn ? " OSCILLATION WARNING: your last two actions flipped between the same pages with no progress. Do NOT re-click those navigation items — pick an element that goes DEEPER into the goal subject (a category tile, filter control, search field, or a specific listing). Filters and search fields beat top navigation." : "")
       }
     },
     ...(keypressOffered ? {
@@ -3502,7 +3504,7 @@ async function handleChatMessage(userMessage, history = []) {
       }
 
       // Low confidence or BLOCKED → text-segmentation resolver (one cheap GLM call)
-      const LOW_CONF = 0.5;
+      const LOW_CONF = 0.55; // 50%-confidence wrong clicks (willhaben Marktplatz flip) escape a strict <0.5 gate — let the resolver correct them
       if ((parsed.type === 'BLOCKED' || parsed.confidence < LOW_CONF) && keys.zaiKey) {
         const resolved = await resolveElementByText(userMessage, domSnapshot, settings, history, taskAnalysis);
         if (resolved) {
@@ -5331,7 +5333,8 @@ async function autoExecuteLoop(state) {
       }
 
       const curSubtask = subtasks.length ? subtasks[subtaskIndex] : null;
-      const tsPayload = buildTypesafeRequest(dom, state.goal, state.history, state.taskAnalysis, curSubtask, skillContext);
+      const tsPayload = buildTypesafeRequest(dom, state.goal, state.history, state.taskAnalysis, curSubtask, skillContext, { oscWarn: state.oscWarn === true });
+      state.oscWarn = false; // the warning applies to exactly one decision
       const tsResult = await callTypesafeAPI(tsPayload);
       let parsed = parseTypesafeResponse(tsResult, dom);
       if (!state.running) break; // stopped while the decision model was thinking
@@ -5352,7 +5355,7 @@ async function autoExecuteLoop(state) {
       JevLog('DECIDE', `${parsed.type}${parsed.operation ? ' ' + parsed.operation : ''} — ${String(parsed.explanation || '').slice(0, 90)}`,
         { confidence: parsed.confidence ?? null, specificity: assessment.specificity, outcome: assessment.outcome, subtask: curSubtask || undefined });
       // Segment resolver on BLOCKED / low confidence
-      const LOW_CONF = 0.5;
+      const LOW_CONF = 0.55; // 50%-confidence wrong clicks (willhaben Marktplatz flip) escape a strict <0.5 gate — let the resolver correct them
       if (parsed.type !== 'DONE' && parsed.operation !== 'KEYPRESS' &&
           (parsed.type === 'BLOCKED' || parsed.confidence < LOW_CONF) && keys.zaiKey) {
         const resolved = await resolveElementByText(state.goal, dom, await Storage.getSettings(), state.history, state.taskAnalysis, curSubtask);
@@ -5488,6 +5491,18 @@ async function autoExecuteLoop(state) {
       state.stateKeyHistory.push(stateKey);
       if (state.stateKeyHistory.length >= 3 &&
           state.stateKeyHistory[state.stateKeyHistory.length - 1] === state.stateKeyHistory[state.stateKeyHistory.length - 3]) {
+        // One recovery attempt (v0.2.116): re-decide on the same page with an
+        // oscillation warning — the model is told to go DEEPER (category,
+        // filter, listing) instead of re-clicking nav items. A second
+        // oscillation stops the run for real.
+        if (!state.oscRecovered) {
+          state.oscRecovered = true;
+          state.oscWarn = true;
+          stepLog.explanation = 'Oscillation — one recovery attempt: decision model warned to go deeper';
+          JevLog('AUTO', 'oscillation — recovery attempt (state flip-flop)', { step: state.step });
+          emitAutoProgress(state, { operation: 'NOTE', explanation: '↺ цикление — попытка выхода: модели дана подсказка идти вглубь' });
+          continue;
+        }
         console.log('[BG] Auto-execute: oscillation detected, stopping');
         stepLog.done = true;
         stepLog.explanation = 'Oscillating actions — the page keeps returning to the same state';
@@ -5501,6 +5516,14 @@ async function autoExecuteLoop(state) {
       if (state.urlHistory.length >= 3 &&
           state.urlHistory[state.urlHistory.length - 1] === state.urlHistory[state.urlHistory.length - 3] &&
           state.urlHistory[state.urlHistory.length - 1] !== state.urlHistory[state.urlHistory.length - 2]) {
+        if (!state.oscRecovered) {
+          state.oscRecovered = true;
+          state.oscWarn = true;
+          stepLog.explanation = 'URL oscillation — one recovery attempt: decision model warned to go deeper';
+          JevLog('AUTO', 'oscillation — recovery attempt (URL A,B,A)', { step: state.step });
+          emitAutoProgress(state, { operation: 'NOTE', explanation: '↺ прыжки между страницами — попытка выхода: модели дана подсказка идти вглубь' });
+          continue;
+        }
         console.log('[BG] Auto-execute: URL oscillation detected, stopping');
         stepLog.done = true;
         stepLog.explanation = 'Oscillating navigation — page keeps returning to the same URL';
