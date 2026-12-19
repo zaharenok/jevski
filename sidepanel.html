@@ -19,6 +19,7 @@
         <button id="btn-skills" title="Skills">SKILLS</button>
         <button id="btn-history" title="Session History">📋</button>
         <button id="btn-voice" title="Voice session (duplex)">🎙</button>
+        <button id="btn-logs" title="Execution log">📜</button>
         <button id="btn-settings" title="Settings">⚙</button>
       </div>
     </div>
@@ -369,6 +370,19 @@
       <button id="btn-voice-send">SEND</button>
     </div>
     <span class="hint">Duplex voice over WebRTC. Sessions run fine WITHOUT mic — type your prompts. Turning MIC on restarts the session with voice input (barge-in via provider VAD). Tab accepts typed-input predictions.</span>
+  </div>
+
+  <!-- Logs Overlay (structured execution log, v0.2.103) -->
+  <div id="logs-overlay">
+    <h2>/// LOGS</h2>
+    <div id="logs-meta" class="hint">idle</div>
+    <div id="logs-view"></div>
+    <div id="logs-controls">
+      <button id="btn-logs-copy">⧉ COPY ALL</button>
+      <button id="btn-logs-clear">CLEAR</button>
+      <button id="btn-logs-close">✕</button>
+    </div>
+    <span class="hint">Live execution log — decisions, clicks, API calls (latency + tokens), navigation and stop reasons. Copy it into bug reports.</span>
   </div>
 
   <script src="jev-skills-ui.js"></script>

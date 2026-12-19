@@ -456,7 +456,7 @@ async function callZaiAPI(messages, settings, options = {}) {
     // Model ids are plain ('glm-5.3-flash' — no provider prefix). Go chat
     // models REQUIRE x-opencode-session; pay-as-you-go tolerates it too.
     const model = settings.model || 'glm-5.3-flash';
-    console.log('[BG] OpenCode Go request:', model, 'messages:', messages.length);
+    const __t0 = performance.now(); JevLog('API', 'chat → opencode', { model, messages: messages.length });
     const response = await fetch(`${OC_BASE}/openai/v1/chat/completions`, {
       method: 'POST',
       headers: {
@@ -483,6 +483,7 @@ async function callZaiAPI(messages, settings, options = {}) {
       throw new Error(`OpenCode API error ${response.status}: ${errorBody}`);
     }
     const data = await response.json();
+    JevLog('API', 'chat ok', { ms: JevLogDuration(__t0), usage: data.usage?.total_tokens ?? null });
     if (data.choices && data.choices.length > 0) {
       return { content: data.choices[0].message.content, usage: data.usage || null };
     }
@@ -492,7 +493,7 @@ async function callZaiAPI(messages, settings, options = {}) {
     // Model ids are provider-scoped: z.ai names (glm-4-flash) are not valid on
     // Command Code — use the loaded CC model (contains '/') or the default.
     const model = (settings.model && settings.model.includes('/')) ? settings.model : (settings.cmdModel || 'z-ai/glm-5.3-flash');
-    console.log('[BG] Command Code request:', model, 'messages:', messages.length);
+    const __t0 = performance.now(); JevLog('API', 'chat → commandcode', { model, messages: messages.length });
     const response = await fetch(`${CMD_BASE}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -517,6 +518,7 @@ async function callZaiAPI(messages, settings, options = {}) {
       throw new Error(`Command Code API error ${response.status}: ${errorBody}`);
     }
     const data = await response.json();
+    JevLog('API', 'chat ok', { ms: JevLogDuration(__t0), usage: data.usage?.total_tokens ?? null });
     if (data.choices && data.choices.length > 0) {
       return { content: data.choices[0].message.content, usage: data.usage || null };
     }
@@ -529,7 +531,7 @@ async function callZaiAPI(messages, settings, options = {}) {
   const apiBaseUrl = (settings.apiBaseUrl || 'https://api.z.ai/api/coding/paas/v4').replace(/\/+$/, '');
   const model = settings.model || 'glm-4-flash';
 
-  console.log('[BG] z.ai request:', model, 'messages:', messages.length);
+  const __t0 = performance.now(); JevLog('API', 'chat → zai', { model, messages: messages.length });
 
   const response = await fetch(`${apiBaseUrl}/chat/completions`, {
     method: 'POST',
@@ -558,7 +560,7 @@ async function callZaiAPI(messages, settings, options = {}) {
   }
 
   const data = await response.json();
-  console.log('[BG] z.ai response:', data);
+  JevLog('API', 'chat ok', { ms: JevLogDuration(__t0), usage: data.usage?.total_tokens ?? null });
 
   if (data.choices && data.choices.length > 0) {
     return { content: data.choices[0].message.content, usage: data.usage || null };
@@ -576,7 +578,7 @@ async function callTypesafeAPI(payload) {
   if (keys.effectiveProvider === 'opencode') {
     // OpenCode Go mirrors the TypeSafe System One shape on /systemone/v1/systemone
     // (docs/console/go — model jev-1.16; decision calls need NO session header).
-    console.log('[BG] OpenCode Go systemone:', JSON.stringify(payload).length, 'bytes');
+    const __t0 = performance.now(); JevLog('API', 'decision → opencode', { bytes: JSON.stringify(payload).length });
     const response = await fetch(`${OC_BASE}/systemone/v1/systemone`, {
       method: 'POST',
       headers: {
@@ -592,12 +594,14 @@ async function callTypesafeAPI(payload) {
       if (response.status === 402) throw new Error('OpenCode: out of balance (402) — add credits at opencode.ai/console');
       throw new Error(`OpenCode systemone error ${response.status}: ${errorBody}`);
     }
-    return response.json();
+    const ocData = await response.json();
+    JevLog('API', 'decision ok', { ms: JevLogDuration(__t0) });
+    return ocData;
   }
   if (keys.effectiveProvider === 'commandcode') {
     // Command Code mirrors the TypeSafe System One shape on /systemone
     // (verified live: same state/questions request, same answers/usage reply).
-    console.log('[BG] Command Code systemone:', JSON.stringify(payload).length, 'bytes');
+    const __t0 = performance.now(); JevLog('API', 'decision → commandcode', { bytes: JSON.stringify(payload).length });
     const response = await fetch(`${CMD_BASE}/systemone`, {
       method: 'POST',
       headers: {
@@ -613,13 +617,15 @@ async function callTypesafeAPI(payload) {
       if (response.status === 402) throw new Error('Command Code: out of credits (402) — top up at commandcode.ai/studio');
       throw new Error(`Command Code systemone error ${response.status}: ${errorBody}`);
     }
-    return response.json();
+    const ccData = await response.json();
+    JevLog('API', 'decision ok', { ms: JevLogDuration(__t0) });
+    return ccData;
   }
   if (!keys.typesafeKey) {
     throw new Error('No TypeSafe API key configured. Open settings to add one.');
   }
 
-  console.log('[BG] TypeSafe request:', JSON.stringify(payload).length, 'bytes');
+  const __t0 = performance.now(); JevLog('API', 'decision → typesafe', { bytes: JSON.stringify(payload).length });
 
   const response = await fetch('https://api.typesafe.ai/v1/systemone', {
     method: 'POST',
@@ -637,7 +643,7 @@ async function callTypesafeAPI(payload) {
   }
 
   const data = await response.json();
-  console.log('[BG] TypeSafe response:', data);
+  JevLog('API', 'decision ok', { ms: JevLogDuration(__t0) });
   return data;
 }
 
@@ -745,7 +751,7 @@ function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = nu
   const sliced = sliceDomForGoal(domSnapshot, gToks);
   lastPayloadSlice = { ...sliced.stats, at: Date.now() };
   if (sliced.stats.textOut < sliced.stats.textIn || sliced.stats.actionsOut < sliced.stats.actionsIn) {
-    console.log('[BG] payload slice:', JSON.stringify(sliced.stats));
+    JevLog('SLICE', 'payload sliced', sliced.stats);
   }
   domSnapshot = { ...domSnapshot, text: sliced.text, actions: sliced.actions };
   // Two-stage support: if snapshot has groups, return lightweight request
@@ -1113,7 +1119,7 @@ async function getDOMSnapshot(tabId, { force = false, settle = true } = {}) {
   if (!force && result.dom && lastDomSnapshot && snapshotTabId === tabId) {
     const newFp = computeFingerprint(result.dom);
     if (newFp === lastFingerprint) {
-      console.log('[BG] Page unchanged (fingerprint match), reusing snapshot');
+      JevLog('SNAPSHOT', 'page unchanged — reusing cached snapshot');
       return lastDomSnapshot; // Return cached snapshot
     }
   }
@@ -3132,7 +3138,7 @@ async function handleChatMessage(userMessage, history = []) {
         ? (googleGoalQueryFor(userMessage, taskAnalysis) || userMessage)
         : userMessage;
       const gUrl = 'https://www.google.com/search?q=' + encodeURIComponent(searchQuery);
-      console.log('[BG] Site-less goal → Google-first:', gUrl);
+      JevLog('NAV', 'Google-first', { url: gUrl });
       await chrome.tabs.update(activeTab.id, { url: gUrl });
       await waitForPageLoad(activeTab.id, 8000);
       activeTab.url = gUrl;
@@ -3321,7 +3327,7 @@ async function handleChatMessage(userMessage, history = []) {
       if ((parsed.type === 'BLOCKED' || parsed.confidence < LOW_CONF) && keys.zaiKey) {
         const resolved = await resolveElementByText(userMessage, domSnapshot, settings, history, taskAnalysis);
         if (resolved) {
-          console.log('[BG] Segment resolver took over from', parsed.type, parsed.confidence);
+          JevLog('RESOLVE', `segment resolver took over from ${parsed.type} (${parsed.confidence})`);
           parsed.type = 'EXECUTE_ACTION';
           parsed.action = resolved.action;
           parsed.operation = resolved.operation;
@@ -3766,6 +3772,31 @@ async function unmarkControlledTab() {
 let lastFingerprint = null;
 let snapshotTabId = null;
 let lastDomSnapshot = null;
+
+// ── Structured execution log (v0.2.103) ──
+// Ring buffer of structured entries + console mirror. Everything that
+// matters during a run goes through JevLog: run lifecycle, per-step
+// decisions, API calls (latency + token usage), snapshots, navigation and
+// stop reasons. The side panel's LOGS overlay reads the buffer via
+// GET_LOGS and can copy the whole thing for bug reports.
+const LOG_BUFFER = [];
+const LOG_MAX = 800;
+function jevLogSafeJson(d) {
+  if (d === undefined || d === null) return '';
+  try { return JSON.stringify(d); } catch { return String(d); }
+}
+function JevLog(tag, msg, data, level = 'info') {
+  const entry = { t: Date.now(), tag, level, msg, data: jevLogSafeJson(data) || null };
+  LOG_BUFFER.push(entry);
+  if (LOG_BUFFER.length > LOG_MAX) LOG_BUFFER.splice(0, LOG_BUFFER.length - LOG_MAX);
+  const ts = new Date(entry.t).toISOString().slice(11, 23);
+  const line = `[BG][${ts}][${tag}] ${msg}${entry.data ? ' ' + entry.data : ''}`;
+  if (level === 'error') console.error(line);
+  else if (level === 'warn') console.warn(line);
+  else console.log(line);
+  return entry;
+}
+function JevLogDuration(startedAt) { return Math.round(performance.now() - startedAt); }
 
 // Compute a lightweight fingerprint from DOM snapshot
 function computeFingerprint(domSnapshot) {
@@ -4687,7 +4718,7 @@ async function waitForPageLoad(tabId, timeout = 5000) {
 }
 
 async function autoExecuteLoop(state) {
-  console.log('[BG] Auto-execute started:', state.goal);
+  JevLog('AUTO', 'run start', { goal: state.goal, tab: state.tabId, maxSteps: state.maxSteps, model: state.model || undefined });
   const runStart = Date.now();
 
   // Tab lock check
@@ -4873,7 +4904,7 @@ async function autoExecuteLoop(state) {
         ? (state.expectedQuery || googleGoalQueryFor(state.goal, state.taskAnalysis) || state.goal)
         : state.goal;
       const gUrl = 'https://www.google.com/search?q=' + encodeURIComponent(searchQuery);
-      console.log('[BG] Site-less goal → Google-first:', gUrl);
+      JevLog('NAV', 'Google-first', { url: gUrl });
       await chrome.tabs.update(state.tabId, { url: gUrl });
       await waitForPageLoad(state.tabId, 8000);
       state.url = gUrl;
@@ -4927,7 +4958,7 @@ async function autoExecuteLoop(state) {
       state.stopReason = 'max_steps';
       break;
     }
-    console.log(`[BG] Auto-execute step ${state.step}/${state.maxSteps}`);
+    JevLog('AUTO', `step ${state.step}/${state.maxSteps}`);
 
     try {
       // 0a. Check page is not restricted (navigation may have landed on chrome:// page)
@@ -5063,12 +5094,14 @@ async function autoExecuteLoop(state) {
         emitAutoProgress(state,{operation:'ANSWER',explanation:'Уточните противоречивые или недостающие условия задачи.'});
         break;
       }
+      JevLog('DECIDE', `${parsed.type}${parsed.operation ? ' ' + parsed.operation : ''} — ${String(parsed.explanation || '').slice(0, 90)}`,
+        { confidence: parsed.confidence ?? null, specificity: assessment.specificity, outcome: assessment.outcome, subtask: curSubtask || undefined });
       // Segment resolver on BLOCKED / low confidence
       const LOW_CONF = 0.5;
       if (parsed.type !== 'DONE' && (parsed.type === 'BLOCKED' || parsed.confidence < LOW_CONF) && keys.zaiKey) {
         const resolved = await resolveElementByText(state.goal, dom, await Storage.getSettings(), state.history, state.taskAnalysis, curSubtask);
         if (resolved) {
-          console.log('[BG] Segment resolver took over from', parsed.type, parsed.confidence);
+          JevLog('RESOLVE', `segment resolver took over from ${parsed.type} (${parsed.confidence})`);
           parsed = resolved;
         }
       }
@@ -5185,6 +5218,7 @@ async function autoExecuteLoop(state) {
       if (parsed.operation === 'TYPE_TEXT' && parsed.action) stepLog.value = parsed.action.value ?? null;
       state.prevFingerprint = lastFingerprint;
       state.history.push(stepLog);
+      JevLog('STEP', `step ${state.step} — ${stepLog.operation || 'decision'}`, { executed: !!stepLog.executed, changed: !!stepLog.pageChanged, ms: stepLog.durationMs || null, explanation: String(stepLog.explanation || '').slice(0, 100) || undefined });
 
       // 4a. Oscillation detection — A,B,A,B flip-flopping defeats the no-change loop check
       // Uses stateKey (no timeOrigin) so returning to a previously seen page state matches.
@@ -5323,7 +5357,8 @@ async function autoExecuteLoop(state) {
             }
           }
         }
-        console.log('[BG] Auto-execute:', parsed.operation, '→', execResult.success ? 'OK' : execResult.error, `(${stepLog.durationMs}ms)`);
+        JevLog('EXEC', `${parsed.operation} → ${execResult.success ? 'ok' : 'failed: ' + (execResult.error || '?')}`,
+          { ms: stepLog.durationMs, target: parsed.target ?? null, kind: parsed.action?.kind || null });
         if (gestureStopReason) {
           stepLog.done = true;
           stepLog.explanation = gestureVerification?.message || execResult.error || 'Gesture cancelled';
@@ -5389,7 +5424,7 @@ async function autoExecuteLoop(state) {
   const cancelledByUser = !state.running && !state.stopReason;
   state.running = false;
   state.stopReason = state.stopReason || (state.step >= state.maxSteps ? 'max_steps' : 'completed');
-  console.log('[BG] Auto-execute finished. Steps:', state.step, 'stopReason=' + state.stopReason, `total ${(Date.now() - runStart) / 1000}s`);
+  JevLog('AUTO', `run finished — steps ${state.step}, stop=${state.stopReason}, total ${((Date.now() - runStart) / 1000).toFixed(1)}s`);
 
   // Build the session record now; save it after answer generation so the
   // persisted session carries the concrete answer (MCP jev_chat waits on it).
@@ -5426,13 +5461,13 @@ async function autoExecuteLoop(state) {
   // If the goal was a question, generate a text answer from the final page state
   let answerText = null;
   if (isQuestionGoal(state.goal) && !state.searchFailure && !cancelledByUser) {
-    console.log('[BG] Question goal detected, generating text answer...');
+    JevLog('ANSWER', 'question goal — generating text answer');
     try {
       await waitForPageLoad(state.tabId, 5000);
       let freshDom = await getDOMSnapshot(state.tabId);
       // Content wait — the answer must see rendered content, not the shell (v0.2.63)
       if (freshDom?.dom) freshDom = { ...freshDom, dom: await waitForRenderedContent(state.tabId, freshDom.dom) };
-      console.log('[BG] Question re-snapshot:', freshDom?.dom?.text?.length || 0, 'chars');
+      JevLog('ANSWER', 're-snapshot for answer', { chars: freshDom?.dom?.text?.length || 0 });
       if (freshDom?.dom?.text) {
         const settings = await Storage.getSettings();
         const keys = await Storage.getEffectiveKeys();
@@ -5447,7 +5482,7 @@ async function autoExecuteLoop(state) {
               }
             }
             state.finalPage = { url: freshDom.dom.url || '', title: freshDom.dom.title || '', text: (freshDom.dom.text || '').slice(0, 2000) };
-            console.log('[BG] Question answer:', answer.content.slice(0, 100));
+            JevLog('ANSWER', 'answer ready', { preview: String(answer.content || '').slice(0, 120) });
             // Send the answer to sidepanel as a chat message
             chrome.runtime.sendMessage({
               type: 'AUTO_EXECUTE_STEP',
@@ -5482,7 +5517,7 @@ async function autoExecuteLoop(state) {
     sessionData.answer = answerText || null;
     if (state.finalPage) sessionData.finalPage = state.finalPage;
     await Storage.saveSession(sessionData);
-    console.log('[BG] Session saved:', sessionData.id, sessionData.steps.length, 'steps', sessionData.answer ? '+ answer' : '');
+    JevLog('AUTO', 'session saved', { id: sessionData.id, steps: sessionData.steps.length, answer: !!sessionData.answer });
   }
 }
 
@@ -5610,6 +5645,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         case 'PING': {
           sendResponse({ success: true, pong: true });
+          break;
+        }
+
+        case 'GET_LOGS': {
+          // Execution log buffer for the panel's LOGS overlay. Optional
+          // sinceTs filter → only newer entries (panel polling).
+          const sinceTs = typeof message.since === 'number' ? message.since : 0;
+          const entries = LOG_BUFFER.filter(e => e.t >= sinceTs);
+          sendResponse({ success: true, entries, total: LOG_BUFFER.length });
+          break;
+        }
+
+        case 'CLEAR_LOGS': {
+          LOG_BUFFER.length = 0;
+          JevLog('LOG', 'buffer cleared');
+          sendResponse({ success: true });
           break;
         }
 

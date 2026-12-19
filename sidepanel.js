@@ -1671,6 +1671,90 @@
   // chips refresh on focus + after page context updates
   userInput.addEventListener('focus', maybeSuggestChips);
 
+  // ── Logs overlay (v0.2.103) ── live view of the background's structured
+  // execution log: decisions, clicks, API latency/tokens, navigation, stops.
+  const btnLogs = document.getElementById('btn-logs');
+  const logsOverlay = document.getElementById('logs-overlay');
+  const logsView = document.getElementById('logs-view');
+  const logsMeta = document.getElementById('logs-meta');
+  let logsTimer = null;
+  let logsSince = 0;
+  let logsAll = [];
+
+  function logsToText() {
+    return logsAll.map(e =>
+      `[${new Date(e.t).toISOString().slice(11, 23)}][${e.tag}]${e.level !== 'info' ? '[' + e.level.toUpperCase() + ']' : ''} ${e.msg}${e.data ? ' ' + e.data : ''}`
+    ).join('\n');
+  }
+  function renderLogs() {
+    if (!logsView) return;
+    logsView.innerHTML = '';
+    for (const e of logsAll.slice(-400)) {
+      const div = document.createElement('div');
+      div.className = 'log-line ' + (e.level === 'error' ? 'error' : e.level === 'warn' ? 'warn' : '');
+      const t = document.createElement('span');
+      t.className = 'log-t';
+      t.textContent = new Date(e.t).toISOString().slice(11, 23) + ' ';
+      const tag = document.createElement('span');
+      tag.className = 'log-tag';
+      tag.textContent = `[${e.tag}] `;
+      div.appendChild(t);
+      div.appendChild(tag);
+      div.appendChild(document.createTextNode(e.msg + (e.data ? ' ' + e.data : '')));
+      logsView.appendChild(div);
+    }
+    if (!logsAll.length) logsView.textContent = 'no entries yet — run a task';
+    logsView.scrollTop = logsView.scrollHeight;
+    if (logsMeta) logsMeta.textContent = `${logsAll.length} entries${logsTimer ? ' · live (1s)' : ''}`;
+  }
+  async function pollLogs() {
+    try {
+      const resp = await sendMessage({ type: 'GET_LOGS', since: logsSince });
+      if (resp?.success && resp.entries?.length) {
+        logsAll = logsAll.concat(resp.entries).slice(-800);
+        logsSince = resp.entries[resp.entries.length - 1].t;
+        renderLogs();
+      } else if (!logsAll.length) {
+        renderLogs();
+      }
+    } catch (_) { /* buffer lives in the worker; panel retries */ }
+  }
+  function stopLogsPolling() {
+    if (logsTimer) { clearInterval(logsTimer); logsTimer = null; }
+    btnLogs?.classList.remove('on');
+  }
+  if (btnLogs) {
+    btnLogs.addEventListener('click', () => {
+      logsOverlay.classList.toggle('visible');
+      const open = logsOverlay.classList.contains('visible');
+      btnLogs.classList.toggle('on', open);
+      if (open) {
+        logsSince = 0; logsAll = [];
+        pollLogs();
+        logsTimer = setInterval(pollLogs, 1000);
+      } else {
+        stopLogsPolling();
+      }
+    });
+  }
+  document.getElementById('btn-logs-close')?.addEventListener('click', () => {
+    logsOverlay.classList.remove('visible');
+    stopLogsPolling();
+  });
+  document.getElementById('btn-logs-copy')?.addEventListener('click', async (e) => {
+    try {
+      await navigator.clipboard.writeText(logsToText());
+      e.target.textContent = '✓ COPIED';
+      setTimeout(() => { e.target.textContent = '⧉ COPY ALL'; }, 1500);
+    } catch (err) {
+      e.target.textContent = '✗ ' + err.message;
+    }
+  });
+  document.getElementById('btn-logs-clear')?.addEventListener('click', async () => {
+    try { await sendMessage({ type: 'CLEAR_LOGS' }); } catch (_) {}
+    logsAll = []; logsSince = Date.now(); renderLogs();
+  });
+
   // Provider switch rewrites the API base URL to that provider's default and
   // invalidates the model list until the key is re-validated (v0.2.59)
   inputLlmProvider.addEventListener('change', () => {
