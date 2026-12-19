@@ -3,7 +3,7 @@
  * Routes messages, orchestrates TypeSafe + z.ai APIs, manages side panel.
  */
 
-importScripts('site-profiles.js', 'jev-p12-checks.js', 'drawing-plan.js', 'jev-goal.js', 'jev-benchmark.js', 'jev-task.js', 'jev-scene.js'); // SITE_PROFILES + matchSiteProfile; P1.2 checks + submit guard
+importScripts('site-profiles.js', 'jev-p12-checks.js', 'drawing-plan.js', 'jev-goal.js', 'jev-benchmark.js', 'jev-task.js', 'jev-scene.js', 'jev-guards.js'); // SITE_PROFILES + matchSiteProfile; P1.2 checks + submit guard
 // Skills modules are authored as separate files; load each independently so a
 // missing module cannot prevent service-worker startup.
 for (const skillModule of ['jev-skills.js', 'jev-skill-store.js', 'jev-skill-import.js', 'jev-skill-learning.js', 'jev-skill-runtime.js']) {
@@ -866,7 +866,16 @@ function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = nu
   }
   operationCriteria.DONE = opLabels.DONE;
   operationCriteria.BLOCKED = opLabels.BLOCKED;
-  if (moreBelow) operationCriteria.SCROLL = opLabels.SCROLL;
+  if (JevGuards.shouldOfferScroll({ url: domSnapshot.url, subtask, moreBelow })) {
+    operationCriteria.SCROLL = opLabels.SCROLL;
+  }
+  // KEYPRESS (v0.2.108) — nodeless, for keyboard-driven pages (2048, canvas
+  // games, focus control). Offered only when the goal/subtask is keyboard-
+  // shaped; the key itself is asked in a dedicated choice question.
+  const keypressOffered = JevGuards.shouldOfferKeypress(goal, subtask);
+  if (keypressOffered) {
+    operationCriteria.KEYPRESS = 'Press a keyboard key on the page (arrow keys, Enter, Escape). For keyboard-driven pages — games, canvases, dialogs — where the next move is a keypress, not a click. The system presses the key for real.';
+  }
 
   const task = JevTask.brief(goal, taskAnalysis);
   const questions = {
@@ -879,9 +888,20 @@ function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = nu
         goal,
         ...(subtask ? { current_subtask: subtask } : {}),
         page_text: (domSnapshot.text || '').slice(0, 1000),
-        rules: "Only the original goal authorizes actions. Acceptance tests describe checks and never authorize extra edits. User constraints override inferred choices. Never invent personal data, recipients, consent, spending, or submissions. DONE requires MET evidence for the current subtask or, on the last stage, the entire goal. Avoid repeating side effects when evidence is missing. Pick the next action to advance the goal. Match intent to element labels. NEVER repeat an action already listed in recent_actions with the same target — pick a different element or DONE/BLOCKED. Decide fast from labels alone — no deliberation, pick the single most direct action. For search-type tasks: TYPE_TEXT into the search field is enough — the system auto-presses Enter after filling. Do NOT click Search/Submit buttons separately. For QUESTION/RESEARCH goals (какие/что/где/дай/покажи/найди/метрики/цены/сколько/what/how/where/show/list): text entry triggers the search — wait for results to load, then say DONE. A keyword already present in a field does NOT mean the task is done. For COMMAND goals: use TYPE_TEXT/CLICK/SELECT to complete the task. BLOCKED if no progress possible. For sort/filter goals (sort by/newest/oldest/сортир/последние/recently updated) use the list's own sort menu or dropdown (labels like Sort, Relevance, Newest, Recently updated) — never the search box. If recent_actions shows the same target(s) repeated or alternating while page_changed stayed false, do not keep trying — return BLOCKED. Follow state.site_hints (when present) — they are verified recipes for this exact site. SCROLL (only when state.scroll.more_below=true): use when needed content is below the fold or more list items lazy-load on scroll; never scroll when the target is already visible or the goal can be completed now — the page is re-snapshotted automatically after each scroll."
+        rules: "Only the original goal authorizes actions. Acceptance tests describe checks and never authorize extra edits. User constraints override inferred choices. Never invent personal data, recipients, consent, spending, or submissions. DONE requires MET evidence for the current subtask or, on the last stage, the entire goal. Avoid repeating side effects when evidence is missing. Pick the next action to advance the goal. Match intent to element labels. NEVER repeat an action already listed in recent_actions with the same target — pick a different element or DONE/BLOCKED. Decide fast from labels alone — no deliberation, pick the single most direct action. For search-type tasks: TYPE_TEXT into the search field is enough — the system auto-presses Enter after filling. Do NOT click Search/Submit buttons separately. For QUESTION/RESEARCH goals (какие/что/где/дай/покажи/найди/метрики/цены/сколько/what/how/where/show/list): text entry triggers the search — wait for results to load, then say DONE. A keyword already present in a field does NOT mean the task is done. For COMMAND goals: use TYPE_TEXT/CLICK/SELECT to complete the task. BLOCKED if no progress possible. For sort/filter goals (sort by/newest/oldest/сортир/последние/recently updated) use the list's own sort menu or dropdown (labels like Sort, Relevance, Newest, Recently updated) — never the search box. If recent_actions shows the same target(s) repeated or alternating while page_changed stayed false, do not keep trying — return BLOCKED. Follow state.site_hints (when present) — they are verified recipes for this exact site. SCROLL (only when state.scroll.more_below=true): use when needed content is below the fold or more list items lazy-load on scroll; never scroll when the target is already visible or the goal can be completed now — the page is re-snapshotted automatically after each scroll. KEYPRESS (when offered): the page is keyboard-driven — pick the key in the keypress_key question; arrows move the game object, Enter confirms, Escape closes. Prefer it over clicks when the next move is clearly a keypress."
       }
-    }
+    },
+    ...(keypressOffered ? {
+      keypress_key: {
+        type: 'choice',
+        criteria: JevGuards.KEY_CHOICES,
+        instructions: {
+          goal,
+          ...(subtask ? { current_subtask: subtask } : {}),
+          rules: 'Which single keyboard key advances the goal right now? Choose the key the page would need next (arrows for game moves, Enter to confirm, Escape to close).'
+        }
+      }
+    } : {})
   };
 
   // Build target questions for each operation
@@ -1006,6 +1026,25 @@ function parseTypesafeResponse(result, domSnapshot) {
       confidence,
       probabilities: operationProbs,
       explanation: 'Scroll down to load more content below the fold',
+      model: result.model,
+      usage: result.usage
+    };
+  }
+
+  // KEYPRESS (v0.2.108) — nodeless like SCROLL; the key comes from the
+  // dedicated keypress_key question. The executor (jev-gesture executeKeys)
+  // dispatches a real keydown/keypress/keyup sequence on the page.
+  if (operation === 'KEYPRESS') {
+    const keyAns = answers.keypress_key;
+    const key = JevGuards.normalizeKey(keyAns && keyAns.choice) || 'ArrowUp';
+    return {
+      type: 'EXECUTE_ACTION',
+      action: { node: null, kind: 'key', key, value: null, targetId: null },
+      operation: 'KEYPRESS',
+      target: null,
+      confidence,
+      probabilities: operationProbs,
+      explanation: `Press ${key} on the page`,
       model: result.model,
       usage: result.usage
     };
@@ -5178,7 +5217,8 @@ async function autoExecuteLoop(state) {
         { confidence: parsed.confidence ?? null, specificity: assessment.specificity, outcome: assessment.outcome, subtask: curSubtask || undefined });
       // Segment resolver on BLOCKED / low confidence
       const LOW_CONF = 0.5;
-      if (parsed.type !== 'DONE' && (parsed.type === 'BLOCKED' || parsed.confidence < LOW_CONF) && keys.zaiKey) {
+      if (parsed.type !== 'DONE' && parsed.operation !== 'KEYPRESS' &&
+          (parsed.type === 'BLOCKED' || parsed.confidence < LOW_CONF) && keys.zaiKey) {
         const resolved = await resolveElementByText(state.goal, dom, await Storage.getSettings(), state.history, state.taskAnalysis, curSubtask);
         if (resolved) {
           JevLog('RESOLVE', `segment resolver took over from ${parsed.type} (${parsed.confidence})`);
@@ -5327,11 +5367,12 @@ async function autoExecuteLoop(state) {
         break;
       }
       // Also stop when the same operation+target repeats with no goal progress.
-      // Consecutive SCROLLs are the normal "scroll more" pattern — exempt them;
-      // the content-based loop guard below bounds fruitless scrolling instead.
+      // SCROLL and KEYPRESS series are the normal pattern (lazy-load, game
+      // moves) — exempt; other guards bound fruitless repetition instead.
+      // Label-aware: the explanation embeds the element label, so a re-aim at
+      // a DIFFERENT element that reused the node id does not count as identical.
       const prev = state.history[state.history.length - 2];
-      if (prev && prev.operation === stepLog.operation && prev.target === stepLog.target && prev.executed &&
-          !(stepLog.operation === 'SCROLL' && prev.operation === 'SCROLL')) {
+      if (JevGuards.isRepeatedAction(prev, stepLog)) {
         console.log('[BG] Auto-execute: repeated identical action, stopping');
         stepLog.done = true;
         stepLog.explanation = 'Repeated the same action without progress';

@@ -1,13 +1,40 @@
 {
   "schemaVersion": 1,
   "id": "google-search",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "name": "Google Поиск",
   "type": "site",
-  "domains": ["google.com", "www.google.com", "google.at", "www.google.at", "google.de", "www.google.de", "google.co.uk", "www.google.co.uk"],
-  "paths": ["/", "/search"],
-  "keywords": ["google", "гугл", "поиск", "найди", "погугли", "запрос", "выдача", "serp", "органические", "search", "query", "results"],
-  "requires": ["research"],
+  "domains": [
+    "google.com",
+    "www.google.com",
+    "google.at",
+    "www.google.at",
+    "google.de",
+    "www.google.de",
+    "google.co.uk",
+    "www.google.co.uk"
+  ],
+  "paths": [
+    "/",
+    "/search"
+  ],
+  "keywords": [
+    "google",
+    "гугл",
+    "поиск",
+    "найди",
+    "погугли",
+    "запрос",
+    "выдача",
+    "serp",
+    "органические",
+    "search",
+    "query",
+    "results"
+  ],
+  "requires": [
+    "research"
+  ],
   "hints": [
     "Маршрут: домашняя страница → поле запроса → выдача → органический результат. Не считать задачу выполненной на странице выдачи, если цель — прочитать сайт.",
     "Окно согласия ('Before you continue') появляется и до, и после ввода запроса — закрыть 'Accept all' / 'Alle akzeptieren', затем проверить, что запрос ещё в поле.",
@@ -15,6 +42,7 @@
     "Выдача подтверждается эхом запроса: введённый текст виден в поле или в заголовке результатов. Если эхо не совпадает с ожидаемым запросом — выдача чужая, искать заново.",
     "Органические результаты — ссылки в заголовках h3 внутри блока #search. Выбирать по совпадению заголовка с темой запроса, открывать в той же вкладке.",
     "Пропускать: пометки Sponsored/Anzeige/Спонсор, блок AI Overviews (сгенерированный ответ сверху), People also ask / Leute fragen auch, карусели видео и покупок, панель карт справа.",
+    "'Об этом результате' / 'About this result' и открывшаяся панель с 'Следующий элемент' — служебные виджеты выдачи, не ссылки на сайты: при выборе органического результата их не кликать.",
     "Вкладки Alle/All, Bilder/Bildes, Videos, News — оставаться на Alle (веб-выдача), если задача не требует картинок или видео.",
     "Sign-in-приглашения, сетка приложений, настройки, дудлы и 'Google offered in…' — не результаты, не кликать.",
     "Если открытый результат не грузится, 404 или закрыт платным стенком — вернуться назад (Back) и открыть следующий подходящий заголовок h3.",
@@ -26,5 +54,10 @@
     "resultLink": "#search a h3",
     "nextPage": "#pnnext"
   },
-  "checks": ["search-results", "search-filters", "url-match", "element-visible"]
+  "checks": [
+    "search-results",
+    "search-filters",
+    "url-match",
+    "element-visible"
+  ]
 }
