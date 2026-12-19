@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "id": "google-slides",
+  "version": "1.0.0",
+  "name": "Google Slides",
+  "type": "site",
+  "domains": [
+    "docs.google.com",
+    "slides.google.com"
+  ],
+  "paths": [
+    "/presentation"
+  ],
+  "keywords": [
+    "slides",
+    "presentation",
+    "презентация",
+    "слайд",
+    "slide",
+    "deck",
+    "создать презентацию",
+    "google slides"
+  ],
+  "requires": [
+    "form-filling",
+    "keyboard"
+  ],
+  "hints": [
+    "Slide thumbnails live in a left filmstrip; the active slide renders in the center canvas. Click a thumbnail to switch slides before adding content.",
+    "Insert content through the Insert menu (text box, image, shape) — menu items open submenus; pick the item, then click on the canvas to place it.",
+    "Text boxes are contenteditable: TYPE_TEXT inserts at the cursor. Pressing Enter inside a text box adds a line, not a new slide.",
+    "Adding a new slide: use the '+' button above the filmstrip or the Slide menu — never press Enter on the canvas.",
+    "The speaker-notes area sits below the canvas and has its own click-to-edit field; verify focus before typing there."
+  ],
+  "selectors": {},
+  "checks": [
+    "field-values",
+    "element-visible"
+  ]
+}

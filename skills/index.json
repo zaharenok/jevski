@@ -17,6 +17,8 @@
     "skills/sites/amazon/skill.json",
     "skills/sites/booking/skill.json",
     "skills/sites/wordpress/skill.json",
-    "skills/sites/oebb/skill.json"
+    "skills/sites/oebb/skill.json",
+    "skills/sites/google-slides/skill.json",
+    "skills/sites/demoqa/skill.json"
   ]
 }

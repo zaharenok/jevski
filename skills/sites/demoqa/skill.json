@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "id": "demoqa",
+  "version": "1.0.0",
+  "name": "DemoQA",
+  "type": "site",
+  "domains": [
+    "demoqa.com",
+    "www.demoqa.com"
+  ],
+  "paths": [
+    "/"
+  ],
+  "keywords": [
+    "demoqa",
+    "drag",
+    "droppable",
+    "slider",
+    "resizable",
+    "sortable",
+    "practice form",
+    "стенд",
+    "ползунок",
+    "перетаскивание"
+  ],
+  "requires": [
+    "drag-drop",
+    "keyboard",
+    "mouse-control"
+  ],
+  "hints": [
+    "Cards on the home page open practice sections: Elements → Text Box, Buttons; Forms → Practice Form; Interactions → Droppable, Slider, Resizable, Sortable.",
+    "Droppable: drag the source chip labeled 'Drag me' onto the 'Drop here' box; the box turns yellow and shows 'Dropped' — verify that text after release.",
+    "Slider: the handle is a native input[type=range]; move it and verify the displayed numeric value changed to the requested one (value-after-release check).",
+    "Practice Form: fields are standard inputs with labels; registration opens a modal summarizing submitted values — verify values inside the modal, then close it.",
+    "Sortable: grid boxes are dragged onto each other; after a drag, verify the new order, not just that an element moved."
+  ],
+  "selectors": {},
+  "checks": [
+    "value-committed",
+    "field-values",
+    "form-result",
+    "region-changed"
+  ]
+}

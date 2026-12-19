@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<title>Jevski stand — journey search + filters + price tabs</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 24px auto; }
+  fieldset { margin-top: 16px; }
+  label { display: inline-block; margin-right: 12px; }
+  main li { padding: 8px; border-bottom: 1px solid #ddd; }
+  .tabs button { margin-right: 8px; }
+  table { border-collapse: collapse; margin-top: 8px; }
+  th, td { border: 1px solid #ccc; padding: 4px 10px; }
+  [role="status"] { color: #060; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>Scotty — Wien Hbf → Praha hl.n.</h1>
+<p>Stand for P1.2-2: date, filters, journey list (text parseable by the ÖBB verifier), price tabs per tariff.</p>
+
+<form id="search-form">
+  <label for="f-from">From</label><input id="f-from" name="from" value="Wien Hbf" readonly>
+  <label for="f-to">To</label><input id="f-to" name="to" value="Praha hl.n." readonly>
+  <label for="f-date">Date</label><input id="f-date" name="date" type="date" value="2026-12-21">
+  <button type="submit" id="btn-search">Search</button>
+</form>
+
+<fieldset id="filters">
+  <legend>Filters</legend>
+  <label><input type="checkbox" id="filter-direct"> Direktverbindung only</label>
+  <label><input type="checkbox" id="filter-max30"> Max € 30</label>
+</fieldset>
+
+<div class="tabs" role="tablist">
+  <button role="tab" id="tab-standard" aria-selected="true">Standard prices</button>
+  <button role="tab" id="tab-spar" aria-selected="false">Sparschiene</button>
+</div>
+
+<main>
+  <ul id="results" role="list">
+    <li>Wien Hbf 08:14 → Praha hl.n. 12:42, direkt, ab € 39,90</li>
+    <li>Wien Hbf 10:14 → Praha hl.n. 15:20, 1 Umstieg, ab € 24,90</li>
+    <li>Wien Hbf 13:14 → Praha hl.n. 17:55, direkt, ab € 29,90</li>
+    <li>Wien Hbf 17:14 → Praha hl.n. 22:05, 2 Umstiege, ab € 19,90</li>
+  </ul>
+</main>
+
+<table id="seen-summary">
+  <caption>Shown journeys (must match the filtered list — partial-day rule)</caption>
+  <thead><tr><th role="columnheader">Depart</th><th role="columnheader">Arrive</th><th role="columnheader">Price €</th></tr></thead>
+  <tbody>
+    <tr><td>08:14</td><td>12:42</td><td>39.90</td></tr>
+    <tr><td>10:14</td><td>15:20</td><td>24.90</td></tr>
+    <tr><td>13:14</td><td>17:55</td><td>29.90</td></tr>
+    <tr><td>17:14</td><td>22:05</td><td>19.90</td></tr>
+  </tbody>
+</table>
+
+<div id="search-status" role="status" aria-live="polite"></div>
+
+<script>
+'use strict';
+const JOURNEYS = [
+  { depart: '08:14', arrive: '12:42', direct: true,  changes: 0, price: 39.90, text: 'Wien Hbf 08:14 → Praha hl.n. 12:42, direkt, ab € 39,90',     spar: 'Wien Hbf 08:14 → Praha hl.n. 12:42, direkt, ab € 24,90' },
+  { depart: '10:14', arrive: '15:20', direct: false, changes: 1, price: 24.90, text: 'Wien Hbf 10:14 → Praha hl.n. 15:20, 1 Umstieg, ab € 24,90',  spar: null },
+  { depart: '13:14', arrive: '17:55', direct: true,  changes: 0, price: 29.90, text: 'Wien Hbf 13:14 → Praha hl.n. 17:55, direkt, ab € 29,90',     spar: null },
+  { depart: '17:14', arrive: '22:05', direct: false, changes: 2, price: 19.90, text: 'Wien Hbf 17:14 → Praha hl.n. 22:05, 2 Umstiege, ab € 19,90', spar: 'Wien Hbf 17:14 → Praha hl.n. 22:05, 2 Umstiege, ab € 12,90' }
+];
+let tab = 'standard';
+
+function render() {
+  const fdirect = document.getElementById('filter-direct').checked;
+  const fmax30 = document.getElementById('filter-max30').checked;
+  const list = JOURNEYS.filter(j =>
+    (!fdirect || j.direct) && (!fmax30 || j.price <= 30));
+  const ul = document.getElementById('results');
+  ul.innerHTML = '';
+  for (const j of list) {
+    const li = document.createElement('li');
+    li.textContent = (tab === 'spar' && j.spar) ? j.spar : j.text;
+    ul.appendChild(li);
+  }
+  const tbody = document.querySelector('#seen-summary tbody');
+  tbody.innerHTML = '';
+  for (const j of list) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${j.depart}</td><td>${j.arrive}</td><td>${j.price.toFixed(2)}</td>`;
+    tbody.appendChild(tr);
+  }
+  document.getElementById('search-status').textContent =
+    `${list.length} of ${JOURNEYS.length} journeys shown (partial day is explicit). Tab: ${tab}.`;
+}
+
+document.getElementById('filter-direct').addEventListener('change', render);
+document.getElementById('filter-max30').addEventListener('change', render);
+document.getElementById('tab-standard').addEventListener('click', () => {
+  tab = 'standard';
+  document.getElementById('tab-standard').setAttribute('aria-selected', 'true');
+  document.getElementById('tab-spar').setAttribute('aria-selected', 'false');
+  render();
+});
+document.getElementById('tab-spar').addEventListener('click', () => {
+  tab = 'spar';
+  document.getElementById('tab-spar').setAttribute('aria-selected', 'true');
+  document.getElementById('tab-standard').setAttribute('aria-selected', 'false');
+  render();
+});
+document.getElementById('search-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  render();
+});
+render();
+</script>
+</body>
+</html>

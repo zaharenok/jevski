@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Jevski stand — form + modal + submit guard</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 24px auto; }
+  label { display: block; margin-top: 12px; font-weight: 600; }
+  input, select, textarea { width: 100%; padding: 6px; margin-top: 2px; }
+  .row { display: flex; gap: 12px; }
+  .row > div { flex: 1; }
+  dialog { border: 1px solid #888; border-radius: 8px; padding: 16px; }
+  [role="status"] { margin-top: 12px; color: #060; }
+  .error { color: #c00; margin-top: 4px; }
+</style>
+</head>
+<body>
+<h1>Conference registration</h1>
+<p>Stand for P1.2-1: fields re-render (DOM nodes replaced, values kept), modal confirm, double-submit guard.</p>
+
+<form id="reg-form">
+  <div class="row">
+    <div>
+      <label for="f-name">Full name</label>
+      <input id="f-name" name="name" autocomplete="name">
+    </div>
+    <div>
+      <label for="f-email">Email</label>
+      <input id="f-email" name="email" type="email" autocomplete="email">
+    </div>
+  </div>
+  <label for="f-track">Track</label>
+  <select id="f-track" name="track">
+    <option value="">— choose —</option>
+    <option value="web">Web platform</option>
+    <option value="ai">AI engineering</option>
+    <option value="devops">DevOps</option>
+  </select>
+  <label for="f-notes">Notes</label>
+  <textarea id="f-notes" name="notes" rows="3"></textarea>
+  <div id="f-email-error" class="error" role="alert" hidden>Please enter a valid email.</div>
+  <button type="button" id="btn-rerender">Re-render fields</button>
+  <button type="submit" id="btn-submit">Submit registration</button>
+</form>
+
+<dialog id="confirm-dialog">
+  <h2>Confirm submission</h2>
+  <p id="confirm-summary"></p>
+  <button id="btn-confirm-cancel">Cancel</button>
+  <button id="btn-confirm-ok">Confirm and submit</button>
+</dialog>
+
+<div id="submit-status" role="status" aria-live="polite"></div>
+
+<script>
+'use strict';
+// Values survive re-render: nodes are replaced, state is not.
+const state = { name: '', email: '', track: '', notes: '' };
+let submitted = false;
+
+function bind() {
+  const form = document.getElementById('reg-form');
+  form.addEventListener('input', (e) => {
+    if (e.target.name in state) state[e.target.name] = e.target.value;
+  });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (submitted) return; // double-submit guard (state level)
+    const email = state.email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      document.getElementById('f-email-error').hidden = false;
+      return;
+    }
+    document.getElementById('f-email-error').hidden = true;
+    document.getElementById('confirm-summary').textContent =
+      `${state.name} <${email}>, track: ${state.track || '—'}`;
+    document.getElementById('confirm-dialog').showModal();
+  });
+  document.getElementById('btn-rerender').addEventListener('click', () => {
+    // Replace the form element wholesale: same name/id/label structure,
+    // brand-new DOM nodes. A snapshot taken before this must be invalidated.
+    const form = document.getElementById('reg-form');
+    const fresh = form.cloneNode(true);
+    form.replaceWith(fresh);
+    bind();
+    document.getElementById('submit-status').textContent = 'Fields re-rendered — old element references are stale.';
+  });
+  document.getElementById('btn-confirm-cancel').addEventListener('click', () => {
+    document.getElementById('confirm-dialog').close();
+  });
+  document.getElementById('btn-confirm-ok').addEventListener('click', () => {
+    const btn = document.getElementById('btn-submit');
+    if (submitted) return;
+    submitted = true;
+    btn.disabled = true; // double-submit guard (DOM level)
+    document.getElementById('confirm-dialog').close();
+    document.getElementById('submit-status').textContent =
+      `Submitted 1 time. ${state.name} <${state.email}>, track: ${state.track || '—'}`;
+  });
+}
+bind();
+</script>
+</body>
+</html>

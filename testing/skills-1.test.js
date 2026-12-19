@@ -15,8 +15,8 @@ const EXPECTED = {
   core: ['mouse-control', 'keyboard', 'drag-drop'],
   tasks: ['drawing', 'form-filling', 'data-extraction', 'research', 'price-comparison'],
   sites: [
-    'excalidraw', 'google-search', 'google-sheets', 'google-docs', 'google-maps',
-    'youtube', 'amazon', 'booking', 'wordpress', 'oebb'
+    'excalidraw', 'google-search', 'google-sheets', 'google-docs', 'google-slides', 'google-maps',
+    'youtube', 'amazon', 'booking', 'wordpress', 'oebb', 'demoqa'
   ]
 };
 
@@ -147,9 +147,9 @@ test('index.json lists every catalog skill and matches directory layout', () => 
   }
 });
 
-test('all 18 skill.json files pass the validation contract', () => {
+test('all 20 skill.json files pass the validation contract', () => {
   const loaded = loadSkills();
-  assert.equal(loaded.length, 18);
+  assert.equal(loaded.length, 20);
   const ids = new Set();
   for (const { rel, file, skill } of loaded) {
     const folder = path.relative(SKILLS_DIR, file).split(path.sep)[0];

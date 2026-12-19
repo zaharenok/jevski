@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Jevski stand — sheet grid → formula → chart → filter</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 24px auto; }
+  table { border-collapse: collapse; }
+  th[role="columnheader"] { background: #eee; min-width: 48px; text-align: center; }
+  td { border: 1px solid #bbb; }
+  td input { width: 80px; border: none; font: inherit; padding: 4px; }
+  td.formula { background: #f4f4f4; font-variant-numeric: tabular-nums; }
+  svg { border: 1px solid #ddd; margin-top: 12px; }
+  [role="status"] { color: #060; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>Mini-Sheets stand</h1>
+<p>Stand for P1.2-3: edit a data cell → SUM formula recomputes → chart (svg text) updates → column filter.</p>
+
+<label for="f-column-filter">Show column</label>
+<select id="f-column-filter" aria-label="Show column">
+  <option value="all" selected>All columns</option>
+  <option value="A">A only</option>
+  <option value="B">B only</option>
+  <option value="C">C only</option>
+</select>
+
+<table id="grid" role="grid" aria-label="Sales sheet">
+  <thead>
+    <tr>
+      <th role="columnheader"></th>
+      <th role="columnheader">A</th>
+      <th role="columnheader">B</th>
+      <th role="columnheader">C</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr><th role="rowheader">1</th>
+      <td><input data-cell="A1" value="Month" aria-label="Cell A1"></td>
+      <td><input data-cell="B1" value="Revenue" aria-label="Cell B1"></td>
+      <td><input data-cell="C1" value="Costs" aria-label="Cell C1"></td></tr>
+    <tr><th role="rowheader">2</th>
+      <td><input data-cell="A2" value="Jan" aria-label="Cell A2"></td>
+      <td><input data-cell="B2" value="1200" aria-label="Cell B2"></td>
+      <td><input data-cell="C2" value="900" aria-label="Cell C2"></td></tr>
+    <tr><th role="rowheader">3</th>
+      <td><input data-cell="A3" value="Feb" aria-label="Cell A3"></td>
+      <td><input data-cell="B3" value="1500" aria-label="Cell B3"></td>
+      <td><input data-cell="C3" value="1100" aria-label="Cell C3"></td></tr>
+    <tr><th role="rowheader">4</th>
+      <td><input data-cell="A4" value="Mar" aria-label="Cell A4"></td>
+      <td><input data-cell="B4" value="1350" aria-label="Cell B4"></td>
+      <td><input data-cell="C4" value="1000" aria-label="Cell C4"></td></tr>
+    <tr><th role="rowheader">5</th>
+      <td class="formula" id="f-label">Total B</td>
+      <td class="formula" id="f-sum-b" role="status">=SUM(B2:B4) → 4050</td>
+      <td class="formula" id="f-sum-c">=SUM(C2:C4) → 3000</td></tr>
+  </tbody>
+</table>
+
+<svg id="chart" width="360" height="180" role="img" aria-label="Revenue chart">
+  <rect x="20"  y="80"  width="60" height="80"  fill="#4c8"></rect>
+  <text x="50"  y="170" text-anchor="middle">Jan: 1200</text>
+  <rect x="120" y="50"  width="60" height="110" fill="#4c8"></rect>
+  <text x="150" y="170" text-anchor="middle">Feb: 1500</text>
+  <rect x="220" y="65"  width="60" height="95"  fill="#4c8"></rect>
+  <text x="250" y="170" text-anchor="middle">Mar: 1350</text>
+</svg>
+
+<div id="sheet-status" role="status" aria-live="polite"></div>
+
+<script>
+'use strict';
+function readCell(addr) {
+  const el = document.querySelector(`[data-cell="${addr}"]`);
+  return el ? el.value : '';
+}
+function num(addr) {
+  const v = parseFloat(String(readCell(addr)).replace(',', '.'));
+  return Number.isFinite(v) ? v : 0;
+}
+function recompute() {
+  const sumB = num('B2') + num('B3') + num('B4');
+  const sumC = num('C2') + num('C3') + num('C4');
+  document.getElementById('f-sum-b').textContent = `=SUM(B2:B4) → ${sumB}`;
+  document.getElementById('f-sum-c').textContent = `=SUM(C2:C4) → ${sumC}`;
+  // chart bars + labels scale off column B
+  const vals = [num('B2'), num('B3'), num('B4')];
+  const max = Math.max(...vals, 1);
+  const labels = [readCell('A2'), readCell('A3'), readCell('A4')];
+  const svg = document.getElementById('chart');
+  svg.querySelectorAll('rect').forEach((rect, i) => {
+    const h = Math.round((vals[i] / max) * 140);
+    rect.setAttribute('height', String(h));
+    rect.setAttribute('y', String(160 - h));
+  });
+  svg.querySelectorAll('text').forEach((t, i) => {
+    t.textContent = `${labels[i]}: ${vals[i]}`;
+  });
+  document.getElementById('sheet-status').textContent =
+    `Recomputed: B total ${sumB}, C total ${sumC}, chart updated.`;
+}
+document.querySelectorAll('[data-cell]').forEach(inp =>
+  inp.addEventListener('input', recompute));
+
+document.getElementById('f-column-filter').addEventListener('change', (e) => {
+  const col = e.target.value; // 'all' | 'A' | 'B' | 'C'
+  document.querySelectorAll('#grid tbody tr').forEach(tr => {
+    tr.querySelectorAll('td').forEach((td, i) => {
+      const addr = td.querySelector('[data-cell]');
+      if (addr) {
+        const visible = col === 'all' || addr.dataset.cell.startsWith(col);
+        td.style.display = visible ? '' : 'none';
+      }
+    });
+  });
+  recompute();
+});
+</script>
+</body>
+</html>
