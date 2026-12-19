@@ -39,6 +39,7 @@
   const inputTypesafeKey = document.getElementById('input-typesafe-key');
   const inputZaiKey = document.getElementById('input-zai-key');
   const inputCmdKey = document.getElementById('input-cmd-key');
+  const inputOcKey = document.getElementById('input-oc-key');
   const inputLlmProvider = document.getElementById('input-llm-provider');
   const inputModel = document.getElementById('input-model');
   const inputApiBaseUrl = document.getElementById('input-api-base-url');
@@ -48,15 +49,16 @@
   // Provider → default API base URL (v0.2.59: explicit provider, no auto;
   // switching the provider rewrites the URL field, VALIDATE + MODELS checks
   // the key against that provider and loads its models)
-  const PROVIDER_URLS = { zai: 'https://api.z.ai/api/coding/paas/v4', commandcode: 'https://api.commandcode.ai/provider/v1' };
+  const PROVIDER_URLS = { zai: 'https://api.z.ai/api/coding/paas/v4', commandcode: 'https://api.commandcode.ai/provider/v1', opencode: 'https://opencode.ai/inference/go' };
   const KEY_MASK = '••••••••';
   function providerUrlFor(provider, stored) {
     const known = Object.values(PROVIDER_URLS);
     if (stored && !known.includes(stored)) return stored; // custom URL — respect it
     return PROVIDER_URLS[provider] || PROVIDER_URLS.zai;
   }
-  function providerKeyInput(provider) { return provider === 'commandcode' ? inputCmdKey : inputZaiKey; }
-  function providerLabel(provider) { return provider === 'commandcode' ? 'Command Code' : 'z.ai'; }
+  function providerKeyInput(provider) { return provider === 'commandcode' ? inputCmdKey : (provider === 'opencode' ? inputOcKey : inputZaiKey); }
+  function providerLabel(provider) { return provider === 'commandcode' ? 'Command Code' : (provider === 'opencode' ? 'OpenCode Go' : 'z.ai'); }
+  function selectedProvider() { return ['zai', 'commandcode', 'opencode'].includes(inputLlmProvider.value) ? inputLlmProvider.value : 'zai'; }
 
   // ── Tabs Panel ──
   const tabsPanel = document.getElementById('tabs-panel');
@@ -411,13 +413,15 @@
         inputZaiKey.dataset.hasKey = response.keys.zaiKey ? 'true' : 'false';
         inputCmdKey.value = response.keys.cmdKey ? '••••••••' : '';
         inputCmdKey.dataset.hasKey = response.keys.cmdKey ? 'true' : 'false';
+        inputOcKey.value = response.keys.ocKey ? '••••••••' : '';
+        inputOcKey.dataset.hasKey = response.keys.ocKey ? 'true' : 'false';
       }
 
       const settingsResp = await sendMessage({ type: 'GET_SETTINGS' });
       if (settingsResp.success) {
         const s = settingsResp.settings;
         inputModel.value = s.model || 'glm-4-flash';
-        const prov = s.llmProvider === 'commandcode' ? 'commandcode' : 'zai'; // no auto (v0.2.59)
+        const prov = selectedProvider();
         inputLlmProvider.value = prov;
         inputApiBaseUrl.value = providerUrlFor(prov, s.apiBaseUrl || '');
         inputRelayUrl.value = s.relayUrl || '';
@@ -454,6 +458,9 @@
       if (inputCmdKey.value && inputCmdKey.value !== '••••••••') {
         keys.cmdKey = inputCmdKey.value.trim();
       }
+      if (inputOcKey.value && inputOcKey.value !== '••••••••') {
+        keys.ocKey = inputOcKey.value.trim();
+      }
 
       if (Object.keys(keys).length > 0) {
         await sendMessage({ type: 'SAVE_KEYS', keys });
@@ -466,16 +473,17 @@
           model: inputModel.value,
           apiBaseUrl: inputApiBaseUrl.value.trim(),
           relayUrl: inputRelayUrl.value.trim(),
-          llmProvider: inputLlmProvider.value === 'commandcode' ? 'commandcode' : 'zai' // no auto (v0.2.59)
+          llmProvider: selectedProvider() // no auto (v0.2.59)
         }
       });
 
       settingsStatus.textContent = '✓ Saved';
       settingsStatus.style.color = '#00ff41';
 
-      const anyKey = !!(keys.zaiKey || keys.cmdKey || keys.typesafeKey || keys.jevskiKey ||
+      const anyKey = !!(keys.zaiKey || keys.cmdKey || keys.ocKey || keys.typesafeKey || keys.jevskiKey ||
         inputZaiKey.dataset.hasKey === 'true' ||
         inputCmdKey.dataset.hasKey === 'true' ||
+        inputOcKey.dataset.hasKey === 'true' ||
         inputTypesafeKey.dataset.hasKey === 'true' ||
         inputJevskiKey.dataset.hasKey === 'true');
       if (anyKey) {
@@ -500,7 +508,7 @@
       }, 1000);
 
       // Auto-fetch models if an LLM key was saved
-      if (keys.zaiKey || inputZaiKey.value || keys.cmdKey || inputCmdKey.value) {
+      if (keys.zaiKey || inputZaiKey.value || keys.cmdKey || inputCmdKey.value || keys.ocKey || inputOcKey.value) {
         fetchModels();
       }
     } catch (err) {
@@ -511,7 +519,7 @@
 
   // ── Onboarding ──
   function hasAnyKey(keys) {
-    return !!(keys && (keys.cmdKey || keys.jevskiKey || keys.zaiKey || keys.typesafeKey));
+    return !!(keys && (keys.cmdKey || keys.ocKey || keys.jevskiKey || keys.zaiKey || keys.typesafeKey));
   }
 
   async function readOnboardingState() {
@@ -877,7 +885,7 @@
 
   // ── Validate the selected provider's key + load its models (v0.2.59) ──
   async function fetchModels() {
-    const prov = inputLlmProvider.value === 'commandcode' ? 'commandcode' : 'zai';
+    const prov = selectedProvider();
     const keyInput = providerKeyInput(prov);
     const typedKey = keyInput.value && keyInput.value !== KEY_MASK ? keyInput.value.trim() : '';
     try {
@@ -1173,7 +1181,7 @@
   // Provider switch rewrites the API base URL to that provider's default and
   // invalidates the model list until the key is re-validated (v0.2.59)
   inputLlmProvider.addEventListener('change', () => {
-    const prov = inputLlmProvider.value === 'commandcode' ? 'commandcode' : 'zai';
+    const prov = selectedProvider();
     inputApiBaseUrl.value = PROVIDER_URLS[prov];
     inputModel.innerHTML = '<option value="">— press VALIDATE + MODELS —</option>';
     settingsStatus.textContent = `${providerLabel(prov)} selected — URL updated, press VALIDATE + MODELS`;

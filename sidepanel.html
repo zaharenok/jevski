@@ -224,10 +224,17 @@
     </div>
 
     <div class="field">
+      <label>OPENCODE API KEY</label>
+      <input type="password" id="input-oc-key" placeholder="Enter your OpenCode Console API key">
+      <span class="hint">opencode.ai/console — one key for chat models AND decisions. Go subscription (opencode.ai/console/go) covers chat models; free-tier models work only inside OpenCode itself. Get key: Console → API keys</span>
+    </div>
+
+    <div class="field">
       <label>LLM PROVIDER</label>
       <select id="input-llm-provider">
         <option value="zai">z.ai</option>
         <option value="commandcode">Command Code</option>
+        <option value="opencode">OpenCode Go</option>
       </select>
       <span class="hint">Explicit choice — no auto. Selecting a provider rewrites the API BASE URL below; then press VALIDATE + MODELS to check the key. Jevski relay (if set) always takes priority.</span>
     </div>
@@ -246,7 +253,7 @@
     <div class="field">
       <label>API BASE URL (follows provider)</label>
       <input type="text" id="input-api-base-url" placeholder="https://api.z.ai/api/coding/paas/v4">
-      <span class="hint">z.ai: api.z.ai/api/coding/paas/v4 · Command Code: api.commandcode.ai/provider/v1 — switches automatically with the provider above</span>
+      <span class="hint">z.ai: api.z.ai/api/coding/paas/v4 · Command Code: api.commandcode.ai/provider/v1 · OpenCode: opencode.ai/inference/go — switches automatically with the provider above</span>
     </div>
 
     <div class="field">

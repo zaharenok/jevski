@@ -37,7 +37,7 @@ const Storage = {
       return keys;
     } catch (err) {
       console.error('[BG] getKeys error:', err);
-      return { zaiKey: '', typesafeKey: '', jevskiKey: '', cmdKey: '' };
+      return { zaiKey: '', typesafeKey: '', jevskiKey: '', cmdKey: '', ocKey: '' };
     }
   },
   async saveKeys(keys) {
@@ -68,6 +68,9 @@ const Storage = {
     }
     if (commandCodeActive(out, await this.getSettings())) {
       out = { ...out, zaiKey: out.cmdKey, typesafeKey: out.cmdKey, effectiveProvider: 'commandcode' };
+    }
+    if (out.effectiveProvider !== 'commandcode' && opencodeActive(out, await this.getSettings())) {
+      out = { ...out, zaiKey: out.ocKey, typesafeKey: out.ocKey, effectiveProvider: 'opencode' };
     }
     return out;
   },
@@ -375,22 +378,40 @@ async function callViaRelay(settings, jevskiKey, { provider, body, path }) {
   }
   return response.json();
 }
-// ── LLM provider routing (v0.2.57) ──
+// ── LLM provider routing (v0.2.57, OpenCode Go v0.2.92) ──
 // Command Code (commandcode.ai) is OpenAI-compatible for chat and mirrors the
 // TypeSafe System One shape on /systemone — one cmdKey covers both calls.
+// OpenCode Go (opencode.ai/console/go) — one ocKey (Console API key) covers
+// both roles too: chat on /openai/v1/chat/completions, System One decisions
+// on /systemone/v1/systemone (model jev-1.16). Go CHAT models additionally
+// require a stable x-opencode-session header; decision calls don't.
 // Provider endpoints — routing follows settings.llmProvider explicitly (no auto)
 const CMD_BASE = 'https://api.commandcode.ai/provider/v1';
 const ZAI_BASE = 'https://api.z.ai/api/coding/paas/v4';
+const OC_BASE = 'https://opencode.ai/inference/go';
+// Stable session id for OpenCode Go chat requests (SW-lifetime scope — good
+// enough for their routing/prompt-cache optimization; regenerated per SW start)
+let _ocSessionId = null;
+function opencodeSessionId() {
+  if (!_ocSessionId) _ocSessionId = 'jev_' + crypto.randomUUID().replace(/-/g, '').slice(0, 24);
+  return _ocSessionId;
+}
 // Explicit provider only — 'auto' was removed in v0.2.59: the settings select
 // is the single source of truth. Legacy stored 'auto'/absent migrates
-// deterministically: Command Code only when cmdKey is the sole LLM key.
+// deterministically: Command Code only when cmdKey is the sole LLM key,
+// OpenCode only when ocKey is the sole LLM key.
 function resolveLLMProvider(keys, settings) {
   const p = settings?.llmProvider;
-  if (p === 'commandcode' || p === 'zai') return p;
-  return (keys.cmdKey && !keys.zaiKey) ? 'commandcode' : 'zai';
+  if (p === 'commandcode' || p === 'zai' || p === 'opencode') return p;
+  if (keys.cmdKey && !keys.zaiKey) return 'commandcode';
+  if (keys.ocKey && !keys.zaiKey) return 'opencode';
+  return 'zai';
 }
 function commandCodeActive(keys, settings) {
   return resolveLLMProvider(keys, settings) === 'commandcode' && !!keys.cmdKey;
+}
+function opencodeActive(keys, settings) {
+  return resolveLLMProvider(keys, settings) === 'opencode' && !!keys.ocKey;
 }
 async function callZaiAPI(messages, settings, options = {}) {
   const keys = await Storage.getEffectiveKeys();
@@ -413,6 +434,43 @@ async function callZaiAPI(messages, settings, options = {}) {
       return { content: relay.choices[0].message.content, usage: relay.usage || null };
     }
     throw new Error('No choices in relay z.ai response');
+  }
+  if (keys.effectiveProvider === 'opencode') {
+    // OpenCode Go (v0.2.92): OpenAI-compatible chat on /openai/v1/chat/completions.
+    // Model ids are plain ('glm-5.3-flash' — no provider prefix). Go chat
+    // models REQUIRE x-opencode-session; pay-as-you-go tolerates it too.
+    const model = settings.model || 'glm-5.3-flash';
+    console.log('[BG] OpenCode Go request:', model, 'messages:', messages.length);
+    const response = await fetch(`${OC_BASE}/openai/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${keys.ocKey}`,
+        'x-opencode-session': opencodeSessionId()
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        max_tokens: settings.maxTokens || 1024,
+        temperature: settings.temperature || 0.7,
+        stream: false,
+        ...(options.json ? { response_format: { type: 'json_object' } } : {})
+      })
+    });
+    if (!response.ok) {
+      const errorBody = await response.text();
+      console.error('[BG] OpenCode Go error:', response.status, errorBody);
+      if (response.status === 401) throw new Error('OpenCode: invalid API key (401) — check the Console key in settings');
+      if (response.status === 402) throw new Error('OpenCode: out of balance (402) — add credits at opencode.ai/console');
+      if (response.status === 403) throw new Error('OpenCode: model not available (403) — needs an active Go subscription (opencode.ai/console/go); free-tier models work only inside OpenCode itself');
+      if (response.status === 429) throw new Error('OpenCode: rate limit (429) — try again later');
+      throw new Error(`OpenCode API error ${response.status}: ${errorBody}`);
+    }
+    const data = await response.json();
+    if (data.choices && data.choices.length > 0) {
+      return { content: data.choices[0].message.content, usage: data.usage || null };
+    }
+    throw new Error('No choices in OpenCode response');
   }
   if (keys.effectiveProvider === 'commandcode') {
     // Model ids are provider-scoped: z.ai names (glm-4-flash) are not valid on
@@ -449,7 +507,7 @@ async function callZaiAPI(messages, settings, options = {}) {
     throw new Error('No choices in Command Code response');
   }
   if (!keys.zaiKey) {
-    throw new Error('No LLM key configured. Open settings and add a Command Code key (recommended) or a z.ai API key.');
+    throw new Error('No LLM key configured. Open settings and add a Command Code key (recommended), an OpenCode key or a z.ai API key.');
   }
 
   const apiBaseUrl = (settings.apiBaseUrl || 'https://api.z.ai/api/coding/paas/v4').replace(/\/+$/, '');
@@ -498,6 +556,27 @@ async function callTypesafeAPI(payload) {
   const settings = await Storage.getSettings();
   if (settings.relayUrl && keys.jevskiKey) {
     return callViaRelay(settings, keys.jevskiKey, { provider: 'typesafe', body: payload });
+  }
+  if (keys.effectiveProvider === 'opencode') {
+    // OpenCode Go mirrors the TypeSafe System One shape on /systemone/v1/systemone
+    // (docs/console/go — model jev-1.16; decision calls need NO session header).
+    console.log('[BG] OpenCode Go systemone:', JSON.stringify(payload).length, 'bytes');
+    const response = await fetch(`${OC_BASE}/systemone/v1/systemone`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${keys.ocKey}`
+      },
+      body: JSON.stringify({ ...payload, model: 'jev-1.16' })
+    });
+    if (!response.ok) {
+      const errorBody = await response.text();
+      console.error('[BG] OpenCode Go systemone error:', response.status, errorBody);
+      if (response.status === 401) throw new Error('OpenCode: invalid API key (401) — check the Console key in settings');
+      if (response.status === 402) throw new Error('OpenCode: out of balance (402) — add credits at opencode.ai/console');
+      throw new Error(`OpenCode systemone error ${response.status}: ${errorBody}`);
+    }
+    return response.json();
   }
   if (keys.effectiveProvider === 'commandcode') {
     // Command Code mirrors the TypeSafe System One shape on /systemone
@@ -1214,10 +1293,12 @@ function diffSnapshotRegion(beforePng, afterPng, region, vpBefore, vpAfter, opts
 // Conservative image-input support check for the selected model. Unknown
 // models return supported:false so shape evaluation is left to the human.
 function modelSupportsImages(settings = {}, keys = {}) {
-  const provider = keys.effectiveProvider === 'commandcode' || settings.llmProvider === 'commandcode' ? 'commandcode' : 'zai';
+  const provider = keys.effectiveProvider === 'commandcode' ? 'commandcode'
+    : keys.effectiveProvider === 'opencode' ? 'opencode'
+    : (settings.llmProvider === 'commandcode' ? 'commandcode' : settings.llmProvider === 'opencode' ? 'opencode' : 'zai');
   const model = provider === 'commandcode'
     ? ((settings.model && String(settings.model).includes('/')) ? settings.model : (settings.cmdModel || 'z-ai/glm-5.3-flash'))
-    : (settings.model || 'glm-4-flash');
+    : (settings.model || (provider === 'opencode' ? 'glm-5.3-flash' : 'glm-4-flash'));
   return { provider, model, supported: GESTURE_VISION_MODEL_RE.test(model) };
 }
 
@@ -5506,13 +5587,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           // (input mask is never sent); stored RAW keys are the fallback —
           // never the cmdKey-synthesized ones from getEffectiveKeys().
           const rawKeys = await Storage.getKeys();
-          const provider = (message.provider === 'commandcode' || message.provider === 'zai')
+          const provider = (message.provider === 'commandcode' || message.provider === 'zai' || message.provider === 'opencode')
             ? message.provider
             : resolveLLMProvider(rawKeys, await Storage.getSettings());
           const isCC = provider === 'commandcode';
-          const providerLabel = isCC ? 'Command Code' : 'z.ai';
+          const isOC = provider === 'opencode';
+          const providerLabel = isCC ? 'Command Code' : (isOC ? 'OpenCode Go' : 'z.ai');
           const typed = typeof message.apiKey === 'string' ? message.apiKey.trim() : '';
-          const key = (typed && typed !== '••••••••') ? typed : (isCC ? rawKeys.cmdKey : rawKeys.zaiKey);
+          const key = (typed && typed !== '••••••••') ? typed : (isCC ? rawKeys.cmdKey : (isOC ? rawKeys.ocKey : rawKeys.zaiKey));
           if (!key) {
             sendResponse({ success: false, error: `No ${providerLabel} API key — paste the key, then press VALIDATE + MODELS` });
             break;
@@ -5520,10 +5602,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           // The form URL wins unless it is the OTHER provider's default (stale
           // field right after a provider switch) — then use this provider's default.
           const customBase = typeof message.baseUrl === 'string' ? message.baseUrl.trim().replace(/\/+$/, '') : '';
-          const otherDefault = isCC ? ZAI_BASE : CMD_BASE;
-          const base = (customBase && customBase !== otherDefault) ? customBase : (isCC ? CMD_BASE : ZAI_BASE);
+          const providerDefaults = { zai: ZAI_BASE, commandcode: CMD_BASE, opencode: OC_BASE };
+          const otherDefaults = Object.values(providerDefaults).filter(u => u !== providerDefaults[provider]);
+          const base = (customBase && !otherDefaults.includes(customBase)) ? customBase : providerDefaults[provider];
+          // OpenCode exposes the OpenAI-style /v1/models; CC and z.ai use /models
+          const modelsPath = isOC ? '/v1/models' : '/models';
           try {
-            const resp = await fetch(`${base}/models`, { headers: { 'Authorization': `Bearer ${key}` } });
+            const resp = await fetch(`${base}${modelsPath}`, { headers: { 'Authorization': `Bearer ${key}` } });
             if (!resp.ok) {
               const err = await resp.text().catch(() => '');
               sendResponse({ success: false, error: `${providerLabel}: key rejected (HTTP ${resp.status})${err ? ' — ' + err.slice(0, 120) : ''}` });
@@ -5545,7 +5630,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               })
               .map(m => ({ id: m.id || m.name || String(m), name: m.id || m.name || String(m), owned_by: m.owned_by || '' }))
               .filter(m => m.id);
-            if (!isCC) models = models.filter(m => m.id.toLowerCase().startsWith('glm')); // z.ai text models only
+            if (isOC) {
+              // OpenCode lists everything (embeddings, TTS, image, video,
+              // free-tier chat). Drop the ones this extension can't use:
+              // non-chat modalities, and '*-free' models (free-tier chat is
+              // OpenCode-clients-only — external keys get HTTP 403).
+              models = models.filter(m => {
+                const id = m.id.toLowerCase();
+                return !id.endsWith('-free')
+                  && !/(embedding|transcribe|whisper|tts|speech|image|video)/.test(id);
+              });
+            } else if (!isCC) models = models.filter(m => m.id.toLowerCase().startsWith('glm')); // z.ai text models only
             models.sort((a, b) => a.id.localeCompare(b.id));
             sendResponse({ success: true, provider, validated: true, models });
           } catch (err) {
@@ -6062,7 +6157,7 @@ async function mcpPoll() {
             goal: autoExecuteState?.goal || null,
             payloadSlice: lastPayloadSlice,
             skills: await skillStatusForMcp(),
-            keys: { zai: !!kS.zaiKey, typesafe: !!kS.typesafeKey, jevski: !!kS.jevskiKey, cmd: !!kS.cmdKey, provider: kS.effectiveProvider || resolveLLMProvider(kS, setS), relay: !!setS.relayUrl }
+            keys: { zai: !!kS.zaiKey, typesafe: !!kS.typesafeKey, jevski: !!kS.jevskiKey, cmd: !!kS.cmdKey, oc: !!kS.ocKey, provider: kS.effectiveProvider || resolveLLMProvider(kS, setS), relay: !!setS.relayUrl }
           };
           break;
         }
