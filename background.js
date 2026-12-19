@@ -2947,6 +2947,14 @@ function pushAutoDrawingStep(state, payload) {
 
 // Auto-mode branch: handles drawings before TypeSafe/Google-first.
 // Returns true when the goal was a drawing command on a drawing board (handled).
+// Find an open drawing board tab (excalidraw/jspaint) to run a drawing goal on
+async function findDrawingBoardTab(excludeTabId) {
+  try {
+    const tabs = await chrome.tabs.query({});
+    return tabs.find(t => t.id !== excludeTabId && t.url && isDrawingHostUrl(t.url)) || null;
+  } catch { return null; }
+}
+
 async function tryAutoDrawingCommand(state) {
   let parsed = JevScene.parse(state.goal);
   if (!parsed) return false;
@@ -2955,7 +2963,29 @@ async function tryAutoDrawingCommand(state) {
   let surface = null;
   try { surface = await getDrawingSurface(state.tabId); } catch {}
   const isBoard = isDrawingBoardSurface(surface, state.tabId) || isDrawingHostUrl(tabUrl);
-  if (!isBoard) return false;
+  if (!isBoard) {
+    // «сотри рисунок» / «нарисуй …» said while another tab is active —
+    // find an open drawing board and run there (v0.2.118).
+    let boardTab = await findDrawingBoardTab(state.tabId);
+    if (!boardTab && parsed.kind === 'scene') {
+      const created = await chrome.tabs.create({ url: 'https://excalidraw.com/' }).catch(() => null);
+      if (created) boardTab = { id: created.id, url: 'https://excalidraw.com/' };
+    }
+    if (!boardTab) {
+      if (parsed.kind === 'clear') {
+        state.stopReason = 'done';
+        const note = 'Открытых досок для рисования нет (excalidraw/jspaint) — стирать нечего.';
+        emitAutoProgress(state, { operation: 'ANSWER', explanation: note });
+        if (state.sessionId) await Storage.saveSession({ id: state.sessionId, goal: state.goal, stopReason: state.stopReason, answer: note, steps: state.history, finishedAt: Date.now() });
+        state.running = false;
+        return true;
+      }
+      return false;
+    }
+    state.tabId = boardTab.id;
+    state.url = boardTab.url || state.url;
+    try { await chrome.tabs.update(boardTab.id, { active: true }); } catch {}
+  }
 
   // Resolve site + task skills for the drawing board (e.g. excalidraw + drawing).
   // A missing/broken runtime returns an empty context and the drawing plan runs
@@ -3228,20 +3258,34 @@ async function handleChatMessage(userMessage, history = []) {
   if (activeTab?.id) {
     let drawingParsed = JevScene.parse(userMessage);
     if (drawingParsed) {
-      registerDrawingSurfaceSelector(activeTab.id, skillContext);
+      // Board may live in ANOTHER tab («сотри рисунок» said elsewhere) —
+      // redirect there; a scene goal without any board opens excalidraw.
       let drawingSurface = null;
       try { drawingSurface = await getDrawingSurface(activeTab.id); } catch {}
-      if (isDrawingBoardSurface(drawingSurface, activeTab.id) || isDrawingHostUrl(activeTab.url)) {
+      let boardTabId = isDrawingBoardSurface(drawingSurface, activeTab.id) || isDrawingHostUrl(activeTab.url) ? activeTab.id : null;
+      if (!boardTabId) {
+        const bt = await findDrawingBoardTab(activeTab.id);
+        if (bt) {
+          boardTabId = bt.id;
+          try { await chrome.tabs.update(bt.id, { active: true }); } catch {}
+        } else if (drawingParsed.kind === 'scene') {
+          const created = await chrome.tabs.create({ url: 'https://excalidraw.com/' }).catch(() => null);
+          if (created) boardTabId = created.id;
+        }
+      }
+      if (boardTabId) {
+        registerDrawingSurfaceSelector(boardTabId, skillContext);
+        try { drawingSurface = await getDrawingSurface(boardTabId); } catch {}
         const drawSkills = summarizeSkillContext(skillContext);
-        drawingParsed = await prepareDrawing(drawingParsed,activeTab.id);
+        drawingParsed = await prepareDrawing(drawingParsed, boardTabId);
         if (drawingParsed.clarify) return {success:false,stopReason:'needs_clarification',content:drawingParsed.reason || 'Уточните противоречивые требования к рисунку.'};
         const drawResult = await executeDrawingPlan({
-          tabId: activeTab.id,
+          tabId: boardTabId,
           parsed: drawingParsed,
           surface: drawingSurface,
           domSnapshot: domSnapshot || null
         });
-        await reviewDrawing(drawingParsed,drawResult,activeTab.id);
+        await reviewDrawing(drawingParsed,drawResult,boardTabId);
         if (drawResult.success) {
           return {
             success: true, content: drawResult.content, action: null, usage: null,

@@ -70,11 +70,11 @@
     <div id="input-area">
       <div id="predict-chips"></div>
       <div id="input-row">
-        <textarea id="user-input" placeholder="Type a message..." rows="1"></textarea>
-        <button id="send-btn">SEND</button>
-        <button id="stop-btn" style="display:none;background:#330000;color:#ff3333;border:1px solid #ff3333;padding:6px 12px;cursor:pointer;font-family:monospace;font-size:11px;">■ STOP</button>
+        <textarea id="user-input" placeholder="Напиши задачу…" rows="1"></textarea>
+        <button id="send-btn">ОТПРАВИТЬ</button>
+        <button id="stop-btn" style="display:none;background:#330000;color:#ff3333;border:1px solid #ff3333;padding:6px 12px;cursor:pointer;font-family:monospace;font-size:11px;">■ СТОП</button>
       </div>
-      <div id="input-hint">Enter to send · Shift+Enter for new line · Tab accepts prediction</div>
+      <div id="input-hint">Enter — отправить · Shift+Enter — новая строка · Tab — принять подсказку</div>
     </div>
   </div>
 
@@ -374,14 +374,14 @@
     <div id="voice-transcript"></div>
     <div id="voice-controls">
       <button id="btn-voice-mic" title="Toggle microphone (grants voice input, restarts session)">🎙 MIC OFF</button>
-      <button id="btn-voice-stop" title="End the voice session">■ STOP</button>
+      <button id="btn-voice-stop" title="Завершить голосовой сеанс">■ СТОП</button>
       <button id="btn-voice-close" title="Close panel (session keeps running)">✕</button>
     </div>
     <div id="voice-input-row">
       <input type="text" id="voice-text-input" placeholder="Type instead of speaking…">
       <button id="btn-voice-send">SEND</button>
     </div>
-    <span class="hint">Duplex voice over WebRTC. Sessions run fine WITHOUT mic — type your prompts. Turning MIC on restarts the session with voice input (barge-in via provider VAD). Tab accepts typed-input predictions.</span>
+    <span class="hint">Дуплексный голос через WebRTC. Работает и без микрофона — можно писать текст. Включение МИК перезапускает сеанс с голосовым вводом. Tab принимает подсказки для текста.</span>
   </div>
 
   <!-- Logs Overlay (structured execution log, v0.2.103) -->

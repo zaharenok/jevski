@@ -323,16 +323,16 @@
                 const last = status.lastAction;
                 let statusText;
                 if (userStopped) {
-                  statusText = '⏹ stopped';
+                  statusText = '⏹ остановлено';
                 } else if (status.stopReason && status.stopReason !== 'done') {
                   statusText = `⚠ ${status.stopReason}`;
                 } else if (last?.done) {
                   const isLoop = /Loop detected|Oscillat/i.test(last.explanation || '');
-                  statusText = isLoop ? '⚠ loop detected' : '✓ completed';
+                  statusText = isLoop ? '⚠ цикление' : '✓ готово';
                 } else if (last?.error) {
                   statusText = `✗ ${last.error}`;
                 } else {
-                  statusText = '✓ completed';
+                  statusText = '✓ готово';
                 }
                 const hadBlock = !!(autoProgressEl && autoProgressEl.isConnected);
                 finalizeProcessBlock(statusText);
@@ -340,14 +340,14 @@
                   resolve({ success: true, content: '', usage: null });
                 } else {
                   // Zero-step run — no process block was created; keep the old bubble
-                  resolve({ success: true, content: status.stopReason ? statusText : `Finished after ${status.step} steps.`, usage: null });
+                  resolve({ success: true, content: status.stopReason ? statusText : `Готово за ${status.step} шагов.`, usage: null });
                 }
               }
             }, 1000);
             // Safety timeout after 10 minutes — long runs are legitimate
             // (games, 20-step tasks, slow providers); the old 5-min cap put
             // «⏱ timeout» on runs that finished fine seconds later.
-            setTimeout(() => { clearInterval(poll); finalizeProcessBlock('⏱ timeout'); resolve({ success: true, content: 'Auto-execute timed out (10min limit).' }); }, 600000);
+            setTimeout(() => { clearInterval(poll); finalizeProcessBlock('⏱ таймаут'); resolve({ success: true, content: 'Автозапуск остановлен — лимит 10 минут.' }); }, 600000);
           });
         } else {
           response = { success: false, error: autoResult?.error || 'Auto-execute failed to start' };
@@ -1345,7 +1345,7 @@
     voiceStarting = true;
     try {
       btnVoiceMic.disabled = true;
-      setVoiceStatus('starting', 'minting session…');
+      setVoiceStatus('starting', 'создаю сеанс…');
       // Page context feeds the voice agent's system instruction
       let context = '';
       try {
@@ -1360,7 +1360,7 @@
       if (!prep.success) throw new Error(prep.error || 'Failed to prepare voice session');
 
       voiceSessionInfo.textContent = `${prep.provider} · ${prep.model} · voice "${prep.voice}" (${prep.language})`;
-      addVoiceLine('model', `Session ready — ${prep.model}. Say something or type a prompt${voiceMicWanted ? '' : ' (mic is off — press 🎙 MIC ON for voice input)'}.`);
+      addVoiceLine('model', `Сеанс готов — ${prep.model}. Говори или напиши текст${voiceMicWanted ? '' : ' (микрофон выключен — нажми 🎙 МИК ВКЛ для голоса)'}.`);
       setVoiceStatus('connecting', 'WebRTC…');
 
       voiceRun = await JevVoice.start(prep, {
@@ -1371,23 +1371,23 @@
         },
         onError: (err) => { addVoiceLine('error', err.message); setVoiceStatus('error', err.message); },
         onEnded: (reason) => {
-          setVoiceStatus(reason === 'error' ? 'error' : 'idle', `session ${reason}`);
+          setVoiceStatus(reason === 'error' ? 'error' : 'idle', `сеанс: ${reason}`);
           voiceRun = null;
           btnVoiceMic.disabled = false;
           btnVoiceMic.classList.remove('active');
-          btnVoiceMic.textContent = '🎙 MIC OFF';
+          btnVoiceMic.textContent = '🎙 МИК ВЫКЛ';
           btnVoice.classList.remove('on');
         }
       });
-      setVoiceStatus('connected', 'live — duplex ' + prep.provider);
+      setVoiceStatus('connected', 'в эфире — дуплекс ' + prep.provider);
       // Typed input unavailable on gemini-live-duplex-1 (no mid-session text turns)
       const textOk = voiceRun.supportsText;
       voiceTextInput.disabled = !textOk;
       btnVoiceSend.disabled = !textOk;
-      voiceTextInput.placeholder = textOk ? 'Type instead of speaking…' : 'Typed input not supported on duplex models — use mic';
+      voiceTextInput.placeholder = textOk ? 'Напиши вместо голоса…' : 'Эта модель не принимает текст — используй микрофон';
       if (voiceMicWanted) {
         const hasMic = voiceRun.setMic(true);
-        if (hasMic) { btnVoiceMic.classList.add('active'); btnVoiceMic.textContent = '🎙 MIC ON'; }
+        if (hasMic) { btnVoiceMic.classList.add('active'); btnVoiceMic.textContent = '🎙 МИК ВКЛ'; }
         else { voiceMicWanted = false; }
       }
     } catch (err) {
@@ -1406,7 +1406,7 @@
     voiceRun = null;
     voiceMicWanted = false;
     btnVoiceMic.classList.remove('active');
-    btnVoiceMic.textContent = '🎙 MIC OFF';
+    btnVoiceMic.textContent = '🎙 МИК ВЫКЛ';
     btnVoice.classList.remove('on');
   }
 
@@ -1467,7 +1467,7 @@
         // Soft-mute without renegotiating
         if (voiceRun) voiceRun.setMic(false);
         btnVoiceMic.classList.remove('active');
-        btnVoiceMic.textContent = '🎙 MIC OFF';
+        btnVoiceMic.textContent = '🎙 МИК ВЫКЛ';
       }
     });
   }
@@ -2117,8 +2117,8 @@
       if (msg.operation === 'ANSWER') {
         addMessage('assistant', msg.explanation);
         chatHistory.push({ role: 'assistant', content: msg.explanation });
-        finalizeProcessBlock('✓ answered');
-        setStatus('connected', 'answered');
+        finalizeProcessBlock('✓ ответ готов');
+        setStatus('connected', 'ответ готов');
         chatArea.scrollTop = chatArea.scrollHeight;
         return;
       }
@@ -2170,8 +2170,8 @@
       if (msg.operation === 'EXTRACT') {
         addDataMessage(msg.data, msg.explanation);
         if (msg.explanation) chatHistory.push({ role: 'assistant', content: msg.explanation });
-        finalizeProcessBlock(msg.executed ? '✓ extracted' : '✗ extract failed');
-        setStatus('connected', msg.executed ? `extracted ${msg.data?.count ?? '?'}` : 'extract failed');
+        finalizeProcessBlock(msg.executed ? '✓ извлечено' : '✗ ошибка извлечения');
+        setStatus('connected', msg.executed ? `извлечено: ${msg.data?.count ?? '?'}` : 'ошибка извлечения');
         chatArea.scrollTop = chatArea.scrollHeight;
         return;
       }
