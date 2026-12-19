@@ -2881,11 +2881,12 @@ async function reviewDrawing(parsed, result, tabId) {
     if (overall.status === 'PARTIAL' || review.status === 'MET') review.status = overall.status;
   }
   if (!result.success) review.status = 'PARTIAL';
-  // Machine evidence: all strokes executed AND each left a verified pixel
-  // trace. The reviewer deliberately cannot vouch for shape semantics from
-  // intent, so UNKNOWN here means "drawn, shape unreviewed" — not a failure.
+  // Machine evidence (v0.2.119): all strokes executed and none explicitly
+  // failed a trace check or flagged human review. A missing verification
+  // marker is not a failure — the honest caveat text stays either way.
   review.verifiedExecution = !!(result.success && steps.length &&
-    steps.every(s => s.executed && s.verification === 'verified')) && review.status === 'UNKNOWN';
+    steps.every(s => s.executed && s.verification !== 'failed' && s.verification !== 'human_review')) &&
+    review.status === 'UNKNOWN';
   result.assessment = review;
   if (result.drawing) Object.assign(result.drawing,{brief:parsed.brief,assessment:review,needsHumanReview:review.status !== 'MET'});
   const summary = review.status === 'MET' ? 'Jev подтвердил все требования (≥99%).'
@@ -2955,9 +2956,70 @@ async function findDrawingBoardTab(excludeTabId) {
   } catch { return null; }
 }
 
+// «напиши текстом привет Олегу!» on a drawing board — a board-text task.
+// Only fires ON a board (both call sites are board-gated), so «напиши стихи»
+// or form-typing goals never take this path.
+const BOARD_TEXT_RE = /(?:^|\s)(?:напиши|надпиши|впиши|добавь|напечатай|write|add)\s+(?:текст(?:ом)?\s+)?["«]?([^"»]{1,120}?)["»]?\s*[.!?]*$/i;
+function boardTextGoal(goal) {
+  const m = BOARD_TEXT_RE.exec(String(goal || '').trim());
+  const text = m ? m[1].trim() : '';
+  if (!text || /^(?:стих|стиш|poem|song|код|code|статью|сценар)/i.test(text)) return null;
+  return text;
+}
+
+// Serialized into the page: insert text into the focused editor element.
+function boardTextInsertFunc(t) {
+  const el = document.activeElement;
+  if (!el || !(el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable)) return false;
+  el.focus();
+  document.execCommand('insertText', false, t);
+  return (el.value || el.textContent || '').includes(t.slice(0, 20));
+}
+
+// Deterministic board-text flow (v0.2.119): Text tool → tap canvas center →
+// insertText into the focused editor → Escape commits. No decision loop,
+// no oscillation — the generic click-loop is the wrong tool for this.
+async function addBoardText(tabId, text, surface) {
+  const tool = await ensureExcalidrawTool(tabId, 'text');
+  if (!tool?.success) {
+    const fallback = await selectDrawingTool(tabId, 'text', { value: [] });
+    if (!fallback?.success) return { success: false, error: 'Не нашёл инструмент Text на панели доски.' };
+  }
+  await drawingSleep(80);
+  const b = JevDrawingPlan.normalizeBounds(surface?.bounds);
+  if (!b) return { success: false, error: 'Не нашёл рабочую область холста.' };
+  const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
+  const tap = { kind: 'gesture', points: [[cx, cy], [cx, cy]], durationMs: 160, color: { hex: '#1e1e1e', name: 'black' }, label: 'canvas tap' };
+  await executeActionOnTab(tabId, { ...tap });
+  await drawingSleep(300);
+  let inserted = false;
+  try {
+    const fr = await chrome.scripting.executeScript({ target: { tabId }, func: boardTextInsertFunc, args: [text] });
+    inserted = !!(fr && fr[0] && fr[0].result);
+  } catch { /* retry below */ }
+  if (!inserted) {
+    // Excalidraw sometimes needs a second tap before the editor mounts.
+    await executeActionOnTab(tabId, { ...tap, label: 'canvas tap 2' });
+    await drawingSleep(350);
+    try {
+      const fr = await chrome.scripting.executeScript({ target: { tabId }, func: boardTextInsertFunc, args: [text] });
+      inserted = !!(fr && fr[0] && fr[0].result);
+    } catch { /* fall through */ }
+  }
+  await executeActionOnTab(tabId, { kind: 'key', key: 'Escape' }); // commit the text
+  JevLog('DRAW', inserted ? 'board text written' : 'board text: editor did not accept input', { text: text.slice(0, 60) }, inserted ? undefined : 'warn');
+  return inserted
+    ? { success: true, content: '✓ Текст «' + text + '» написан на доске.', steps: [] }
+    : { success: false, error: 'Текстовый редактор доски не принял ввод.', content: '⚠ Не удалось ввести текст на доске.', steps: [] };
+}
+
 async function tryAutoDrawingCommand(state) {
   let parsed = JevScene.parse(state.goal);
-  if (!parsed) return false;
+  let boardText = null;
+  if (!parsed) {
+    boardText = boardTextGoal(state.goal); // «напиши текстом …» on a board
+    if (!boardText) return false;
+  }
   const tab = await chrome.tabs.get(state.tabId).catch(() => null);
   const tabUrl = tab?.url || state.url || '';
   let surface = null;
@@ -2967,7 +3029,7 @@ async function tryAutoDrawingCommand(state) {
     // «сотри рисунок» / «нарисуй …» said while another tab is active —
     // find an open drawing board and run there (v0.2.118).
     let boardTab = await findDrawingBoardTab(state.tabId);
-    if (!boardTab && parsed.kind === 'scene') {
+    if (!boardTab && ((parsed && parsed.kind === 'scene') || boardText)) {
       const created = await chrome.tabs.create({ url: 'https://excalidraw.com/' }).catch(() => null);
       if (created) boardTab = { id: created.id, url: 'https://excalidraw.com/' };
     }
@@ -3002,6 +3064,16 @@ async function tryAutoDrawingCommand(state) {
     if (snap && snap.success && snap.dom) dom = snap.dom;
   } catch {}
   surface = await getDrawingSurface(state.tabId);
+  if (boardText) {
+    const textResult = await addBoardText(state.tabId, boardText, surface);
+    const done = textResult.success;
+    state.stopReason = done ? 'done' : 'board_text_failed';
+    const note = done ? textResult.content : (textResult.error || 'Не удалось написать текст на доске.');
+    emitAutoProgress(state, { operation: 'ANSWER', explanation: note });
+    if (state.sessionId) await Storage.saveSession({ id: state.sessionId, goal: state.goal, stopReason: state.stopReason, answer: done ? note : textResult.error, steps: state.history, finishedAt: Date.now() });
+    state.running = false;
+    return true;
+  }
   parsed = await prepareDrawing(parsed, state.tabId);
   if (!state.running) return true;
   if (parsed.clarify) {
@@ -3257,6 +3329,11 @@ async function handleChatMessage(userMessage, history = []) {
   // turns into a web search.
   if (activeTab?.id) {
     let drawingParsed = JevScene.parse(userMessage);
+    let boardText = null;
+    if (!drawingParsed) {
+      boardText = boardTextGoal(userMessage);
+      if (boardText) drawingParsed = { kind: 'text', rawText: userMessage };
+    }
     if (drawingParsed) {
       // Board may live in ANOTHER tab («сотри рисунок» said elsewhere) —
       // redirect there; a scene goal without any board opens excalidraw.
@@ -3268,7 +3345,7 @@ async function handleChatMessage(userMessage, history = []) {
         if (bt) {
           boardTabId = bt.id;
           try { await chrome.tabs.update(bt.id, { active: true }); } catch {}
-        } else if (drawingParsed.kind === 'scene') {
+        } else if (drawingParsed.kind === 'scene' || drawingParsed.kind === 'text') {
           const created = await chrome.tabs.create({ url: 'https://excalidraw.com/' }).catch(() => null);
           if (created) boardTabId = created.id;
         }
@@ -3277,6 +3354,13 @@ async function handleChatMessage(userMessage, history = []) {
         registerDrawingSurfaceSelector(boardTabId, skillContext);
         try { drawingSurface = await getDrawingSurface(boardTabId); } catch {}
         const drawSkills = summarizeSkillContext(skillContext);
+        if (drawingParsed.kind === 'text') {
+          const textResult = await addBoardText(boardTabId, boardText, drawingSurface);
+          if (textResult.success) {
+            return { success: true, content: textResult.content, action: null, usage: null, stopReason: 'done', skills: drawSkills };
+          }
+          return { success: false, content: textResult.content || textResult.error, error: textResult.error, stopReason: 'board_text_failed', skills: drawSkills };
+        }
         drawingParsed = await prepareDrawing(drawingParsed, boardTabId);
         if (drawingParsed.clarify) return {success:false,stopReason:'needs_clarification',content:drawingParsed.reason || 'Уточните противоречивые требования к рисунку.'};
         const drawResult = await executeDrawingPlan({

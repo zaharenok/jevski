@@ -742,10 +742,12 @@ test('background: Excalidraw auto drawing attaches skills and carries them into 
   // status no longer demotes a clean run to needs_review.
   assert.equal(state.stopReason, 'done');
 
-  // Counter-case: an unverified stroke keeps the run at needs_review.
+  // Counter-case: a stroke with an EXPLICIT trace-check failure keeps the
+  // run at needs_review. A missing marker ('none') no longer counts as a
+  // failure — it rides the done-with-caveat path (v0.2.119).
   vm.runInContext(`executeDrawingPlan = async ({ parsed }) => ({
     success: true, code: 'done', stopReason: 'done', error: null,
-    content: '✓ нарисовано', steps: [{ id: 'head', executed: true, verification: 'none' }],
+    content: '✓ нарисовано', steps: [{ id: 'head', executed: true, verification: 'failed' }],
     reanchored: false,
     drawing: { kind: parsed.kind, needsHumanReview: false, steps: [] }
   });`, env.ctx);

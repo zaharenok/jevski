@@ -132,6 +132,14 @@ test('parse detects clear-the-board intent and strips it from the scene task', (
   assert.equal(neg.rawText, 'не удали рисунок, дорисуй цветок');
 });
 
+test('parse never hijacks board-text goals (they belong to the text flow)', () => {
+  for (const g of ['напиши текстом привет Олегу!', 'добавь текст Важное объявление', 'напиши «привет»', 'напечатай текст готово']) {
+    assert.equal(JevScene.parse(g), null, JSON.stringify(g) + ' must go to the board-text flow');
+  }
+  // drawing goals still parse
+  assert.ok(JevScene.parse('нарисуй домик'));
+});
+
 test('coerce returns null for junk input', () => {
   assert.equal(JevScene.coerce(null), null);
   assert.equal(JevScene.coerce('дерево'), null);

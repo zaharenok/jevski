@@ -5,6 +5,9 @@
     const rawText = String(text || '').trim();
     const g = rawText.toLowerCase().replace(/ё/g,'е');
     if (!g || root.JevTask.brief(g).guide || /(?:^|\s)(не рисуй|не нарисуй|не добавляй|как нарисовать|how to draw|do not draw|don't draw)|подсказкам игры/.test(g)) return null;
+    // Board-TEXT tasks («напиши текстом …», «добавь текст …») belong to the
+    // board-text flow — a scene cannot contain text (its prompt forbids it).
+    if (/(?:напиши|надпиши|впиши|напечатай|добавь)\s+текст/i.test(g) || /напиши\s+текстом/i.test(g)) return null;
     const followup = /^(?:добавь|надень|дорисуй) (?:к )?(?:этому )?лицу .*очк/.test(g);
     const template = root.JevDrawingPlan.parseCommand(followup ? g.replace('лицу','ему') : rawText);
     if (template) template.rawText = rawText;
