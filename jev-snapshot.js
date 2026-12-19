@@ -364,7 +364,7 @@
   function __jevAnimateArc(el, from, ctrl, to, done) {
     __jevCancelScan(); // a real operation takes over from the reading scan
     if (el._anim) cancelAnimationFrame(el._anim);
-    if (el._drift) { cancelAnimationFrame(el._drift); el._drift = null; el.style.marginLeft = el.style.marginTop = '0px'; }
+    __jevStopDrift(el);
     const t0 = performance.now(), D = 520;
     const step = now => {
       const t = Math.min(1, (now - t0) / D), e = __jevEaseInOut(t), u = 1 - e;
@@ -391,27 +391,53 @@
       __jevCursorEl.style.cssText =
         `position:absolute;width:${__jevCursorSize}px;height:${__jevCursorSize}px;z-index:2147483647;` +
         'filter:drop-shadow(0 0 6px rgba(0,255,65,.75)) drop-shadow(0 1px 2px rgba(0,0,0,.5));' +
-        'transition:transform .12s ease-out;will-change:left,top;';
+        'transition:transform .12s ease-out, opacity .5s ease;will-change:left,top;';
       __jevCursorEl.innerHTML =
         `<svg width="${__jevCursorSize}" height="${__jevCursorSize}" viewBox="0 0 20 20">` +
         '<path d="M3 1l13 8.5-5.8 1 3.3 6-2.6 1.4-3.3-6L3 17z" ' +
         'fill="#00ff41" stroke="#000" stroke-width="1"/></svg>';
       ov.appendChild(__jevCursorEl);
     }
+    // a past idle fade may have hidden it — any new operation brings it back
+    __jevCursorEl.style.display = '';
+    __jevCursorEl.style.opacity = '1';
     return __jevCursorEl;
   }
 
   // Gentle idle drift — fallback when there is nothing to read on screen.
-  // Cancelled by the next flight.
+  // v0.2.102: cancelled centrally by every flight (it used to keep running
+  // alongside arcs — margin vs left/top fighting = jittery wobble), slowed
+  // down, and given a lifetime: after ~4s idle the cursor fades out entirely.
+  // The next operation re-shows it via __jevEnsureCursor.
+  function __jevStopDrift(el) {
+    try {
+      if (!el) return;
+      if (el._drift) { cancelAnimationFrame(el._drift); el._drift = null; }
+      if (el._driftFade) { clearTimeout(el._driftFade); el._driftFade = null; }
+      el.style.marginLeft = '0px';
+      el.style.marginTop = '0px';
+    } catch { /* cosmetic */ }
+  }
+
   function __jevStartDrift(el) {
     try {
       if (!el || __jevReducedMotion()) return;
-      if (el._drift) cancelAnimationFrame(el._drift);
+      __jevStopDrift(el);
       const t0 = performance.now();
+      const DRIFT_MS = 4000;
       const step = now => {
         const t = (now - t0) / 1000;
-        el.style.marginLeft = (Math.sin(t * 1.7) * 3).toFixed(2) + 'px';
-        el.style.marginTop = (Math.cos(t * 1.3) * 3).toFixed(2) + 'px';
+        el.style.marginLeft = (Math.sin(t * 1.1) * 2).toFixed(2) + 'px';
+        el.style.marginTop = (Math.cos(t * 0.85) * 2).toFixed(2) + 'px';
+        if (now - t0 > DRIFT_MS) {
+          el.style.opacity = '0'; // fade, then hide — no eternal idle drifting
+          el._drift = null;
+          el._driftFade = setTimeout(() => {
+            try { el.style.display = 'none'; } catch {}
+            el._driftFade = null;
+          }, 650);
+          return;
+        }
         el._drift = requestAnimationFrame(step);
       };
       el._drift = requestAnimationFrame(step);

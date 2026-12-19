@@ -4390,7 +4390,20 @@ function sameSiteContinuation(context) {
   const pg = String(context.priorGoal).toLowerCase();
   return pg.includes(host) || pg.includes(reg);
 }
+// Explicit engine mention («открой гугл», «найди в гугле», "search google")
+// overrides question-type and same-site continuation: the user NAMED the
+// engine, so honor it. Workspace apps ("google docs/sheets/карты") are sites,
+// not the engine — they keep their own routing.
+// \b is ASCII-only in JS — Cyrillic «гугл» has no word boundaries. Match
+// «гугл*» anywhere; latin "google" only as a standalone word.
+const EXPLICIT_GOOGLE_RE = /гугл|(^|[^a-z])google([^a-z]|$)/i;
+const GOOGLE_APP_RE = /(?:google|гугл)\s*(?:docs|докс|sheets|таблиц\w*|slides|слайд\w*|презентац\w*|drive|диск\w*|maps|карт\w*|meet|gmail|почт\w*|form\w*|форм\w*)/i;
+function explicitGoogleSearch(goal) {
+  const g = String(goal || '');
+  return EXPLICIT_GOOGLE_RE.test(g) && !GOOGLE_APP_RE.test(g);
+}
 function wantsGoogleFirst(goal, taskAnalysis, playbook, context = {}) {
+  if (!playbook && !isExtractionGoal(goal) && explicitGoogleSearch(goal)) return true;
   return !playbook
     && !isExtractionGoal(goal)
     && !INFO_Q_RE.test(goal)
