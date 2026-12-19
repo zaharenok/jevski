@@ -1187,11 +1187,11 @@ function isRestrictedUrl(url) {
 }
 
 // ── Get DOM snapshot from content script ──
-async function getDOMSnapshot(tabId, { force = false, settle = true } = {}) {
+async function getDOMSnapshot(tabId, { force = false, settle = true, visual = true } = {}) {
   markControlledTab(tabId).catch(() => {}); // green "working here" marker (v0.2.61)
   const sendSnapshot = () => chrome.tabs.sendMessage(tabId, {
     type: 'SERIALIZE_DOM',
-    options: { settle, quiet: 400, maxSettle: 3000 }
+    options: { settle, quiet: 400, maxSettle: 3000, visual }
   });
 
   let result;
@@ -3573,6 +3573,10 @@ async function handleChatMessage(userMessage, history = []) {
   }
   try {
     const textResult = await callZaiForText(userMessage, history, settings, domSnapshot, taskAnalysis);
+    // Glide the cursor onto the element the answer describes (fire-and-forget)
+    if (textResult?.content && activeTab?.id) {
+      pointAtAnswerElement(activeTab.id, domSnapshot, textResult.content).catch(() => {});
+    }
     return { ...textResult, skills: summarizeSkillContext(skillContext) };
   } catch (err) {
     console.error('[BG] z.ai fallback error:', err);
@@ -4070,7 +4074,9 @@ async function waitForRenderedContent(tabId, dom, { timeoutMs = CONTENT_WAIT_MS 
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     await new Promise(r => setTimeout(r, CONTENT_POLL_MS));
-    const fresh = await getDOMSnapshot(tabId, { force: true });
+    // visual:false — a render poll would re-park the agent cursor every
+    // 700ms; the page is being READ, not acted on.
+    const fresh = await getDOMSnapshot(tabId, { force: true, visual: false });
     if (!fresh?.success || !fresh.dom) continue;
     const score = domRichness(fresh.dom);
     if (score > bestScore) { best = fresh.dom; bestScore = score; }
@@ -4912,6 +4918,54 @@ async function waitForPageLoad(tabId, timeout = 5000) {
   }
 }
 
+// Point the cursor at the element the answer is about («какой первый товар?»
+// → glide onto the first listing card). One cheap element-pick call after the
+// answer; silent best-effort — pointing is garnish, never a failure.
+async function pointAtAnswerElement(tabId, domSnapshot, answerText) {
+  try {
+    if (!tabId || !domSnapshot || !answerText) return;
+    const actions = domActions(domSnapshot).slice(0, 40);
+    if (!actions.length) return;
+    const keys = await Storage.getEffectiveKeys();
+    if (!keys.zaiKey) return;
+    const settings = await Storage.getSettings();
+    const list = actions.map(a => `${a.id}: ${String(a.label || '').slice(0, 80)}`).join('\n');
+    const result = await goalModel(() => callZaiAPI([
+      { role: 'system', content: 'You point at page elements. Return ONLY JSON {"id":"<element id from the list>"} for the element the ANSWER is mainly about (the specific item, product or thing described), or {"id":null} if none matches. No explanations.' },
+      { role: 'user', content: `ANSWER:\n${String(answerText).slice(0, 800)}\n\nELEMENTS:\n${list}` }
+    ], { ...settings, maxTokens: 60, temperature: 0.2 }, { json: true }), 9000);
+    const parsed = JSON.parse(stripJsonFences(result?.content || '{}'));
+    const id = String(parsed?.id ?? '').replace(/^e(?=\d+$)/i, '');
+    if (!id) return;
+    const act = actions.find(a => String(a.id).replace(/^e(?=\d+$)/i, '') === id || a.node === Number(id));
+    if (!act || act.node == null) return;
+    const rect = await new Promise((resolve) => {
+      chrome.scripting.executeScript({
+        target: { tabId },
+        func: (nodeId) => {
+          try {
+            const c = window.__jevFast;
+            const n = c && c.nodes.get(nodeId);
+            if (!n || !n.isConnected) return null;
+            const r = n.getBoundingClientRect();
+            if (r.width < 4 || r.height < 4) return null;
+            return { x: r.x + r.width / 2, y: r.y + Math.min(r.height / 2, 60) };
+          } catch { return null; }
+        },
+        args: [act.node]
+      }).then(fr => resolve(fr?.result || null)).catch(() => resolve(null));
+    });
+    if (!rect) return;
+    await injectMainWorldScript(tabId);
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (x, y) => { try { window.__jevPointAt && window.__jevPointAt(x, y); } catch { /* cosmetic */ } },
+      args: [rect.x, rect.y]
+    });
+    JevLog('ANSWER', 'cursor pointed at element', { id: act.id, label: String(act.label || '').slice(0, 60) });
+  } catch { /* cosmetic — silent */ }
+}
+
 async function autoExecuteLoop(state) {
   JevLog('AUTO', 'run start', { goal: state.goal, tab: state.tabId, maxSteps: state.maxSteps, model: state.model || undefined });
   const runStart = Date.now();
@@ -5673,7 +5727,7 @@ async function autoExecuteLoop(state) {
     JevLog('ANSWER', 'question goal — generating text answer');
     try {
       await waitForPageLoad(state.tabId, 5000);
-      let freshDom = await getDOMSnapshot(state.tabId);
+      let freshDom = await getDOMSnapshot(state.tabId, { visual: false }); // reading, not acting — no cursor parking
       // Content wait — the answer must see rendered content, not the shell (v0.2.63)
       if (freshDom?.dom) freshDom = { ...freshDom, dom: await waitForRenderedContent(state.tabId, freshDom.dom) };
       JevLog('ANSWER', 're-snapshot for answer', { chars: freshDom?.dom?.text?.length || 0 });
@@ -5720,6 +5774,8 @@ async function autoExecuteLoop(state) {
                 body: JSON.stringify({ id: 0, result: { type: 'answer', sessionId: state.sessionId, content: answer.content } })
               }).catch(() => {});
             } catch {}
+            // Glide the cursor onto the element the answer describes (fire-and-forget)
+            pointAtAnswerElement(state.tabId, freshDom.dom, answer.content).catch(() => {});
           }
         }
       }
@@ -5942,7 +5998,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               pageText = String(d.text || '').slice(0, 600);
             }
             const sys = mode === 'complete'
-              ? 'You predict what a user is about to ask their browser agent. Complete their unfinished message. Use chat history and the page context to guess intent. Rules: output ONLY JSON {"suggestions":["..."]} with 1-3 completions, each under 90 characters, in the user\'s language, first-person voice, ending where the user\'s thought would naturally end. No explanations.'
+              ? 'You continue what a user is typing to their browser agent. The user typed a prefix; output ONLY the natural CONTINUATION — never repeat the typed text, no quotes around it. Use chat history and the page context to guess intent. Rules: output ONLY JSON {"suggestions":["..."]} with 1-3 continuations, each under 60 characters, in the user\'s language, first-person voice. Appending a continuation to the typed prefix must read as a complete natural sentence. No explanations.'
               : 'You predict what a user might want to ask their browser agent about the CURRENT page. Rules: output ONLY JSON {"suggestions":["..."]} with exactly 3 short task prompts (under 80 characters each) in the user\'s language, first-person voice, concrete and actionable on this page (e.g. "сравни цены...", "найди на странице..."). No explanations.';
             const userMsg = [
               mode === 'complete' ? `Unfinished message: "${input}"` : 'The input is empty — suggest what to do on this page.',

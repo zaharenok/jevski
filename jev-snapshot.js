@@ -73,7 +73,7 @@
 
   // ── Core snapshot function (returns DOM state) ──
   async function runSnapshot(options = {}) {
-    __jevShowCursorAt(innerWidth / 2, innerHeight / 2); // green cursor on every snapshot (v0.2.61)
+    if (options.visual !== false) __jevShowCursorAt(innerWidth / 2, innerHeight / 2); // green cursor on every snapshot (v0.2.61); quiet polls skip it (v0.2.113)
     // Settle before snapshotting if requested
     if (options.settle !== false) await settle({ quiet: options.quiet || 400, max: options.maxSettle || 3000 });
     if (!document.body) return null;
@@ -540,6 +540,33 @@
   }
 
   // Idle behavior: walk the scan path like someone reading the page.
+  // Point (v0.2.113): glide the cursor onto a specific spot and PARK it — no
+  // reading scan, no drift. Used when an answer references an element: the
+  // cursor becomes the answer's visual pointer.
+  function __jevPointAt(x, y) {
+    try {
+      const ov = __jevOverlay();
+      const el = __jevEnsureCursor(ov);
+      const tx = Math.max(10, Math.min(x, innerWidth - 10));
+      const ty = Math.max(10, Math.min(y, innerHeight - 10));
+      const start = el._pos || { x: innerWidth / 2, y: innerHeight / 2 };
+      const land = () => { el._pos = { x: tx, y: ty }; el.style.opacity = '1'; };
+      if (__jevReducedMotion()) {
+        if (el._anim) cancelAnimationFrame(el._anim);
+        el.style.transform = 'none';
+        el.style.left = tx - __jevCursorSize / 2 + 'px';
+        el.style.top = ty - __jevCursorSize / 2 + 'px';
+        land();
+        return;
+      }
+      const dx = tx - start.x, dy = ty - start.y, dist = Math.hypot(dx, dy);
+      const k = dist < 24 ? 0 : Math.min(0.3, 90 / dist);
+      const ctrl = { x: (start.x + tx) / 2 - dy * k, y: (start.y + ty) / 2 + dx * k };
+      __jevAnimateArc(el, start, ctrl, { x: tx, y: ty }, land);
+    } catch { /* cursor is cosmetic — never block the operation */ }
+  }
+  window.__jevPointAt = __jevPointAt;
+
   function __jevStartScan(el) {
     try {
       if (!el || __jevReducedMotion()) return;

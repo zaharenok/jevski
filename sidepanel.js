@@ -1521,7 +1521,19 @@
 
     let suggestions = [];
     let idx = 0;
+    let currentCont = '';
     let debounceTimer = null;
+
+    // Continuation contract (v0.2.113): the model returns the text AFTER the
+    // typed prefix. If it echoes the prefix anyway (case differences etc.),
+    // strip it case-insensitively — a ghost must always be an append.
+    function continuationOf(s) {
+      const typed = target.value;
+      let t = String(s || '');
+      if (!t) return '';
+      if (typed && t.toLowerCase().startsWith(typed.toLowerCase())) t = t.slice(typed.length);
+      return t;
+    }
 
     function syncGhostBox() {
       const pr = target.parentElement.getBoundingClientRect();
@@ -1535,10 +1547,9 @@
     function renderGhost() {
       syncGhostBox();
       typedSpan.textContent = target.value;
-      const s = suggestions[idx];
-      const rest = (s && target.value && s.startsWith(target.value)) ? s.slice(target.value.length) : '';
-      remSpan.textContent = rest;
-      ghost.style.display = rest ? 'block' : 'none';
+      currentCont = continuationOf(suggestions[idx]);
+      remSpan.textContent = currentCont;
+      ghost.style.display = currentCont ? 'block' : 'none';
     }
     function hideGhost() {
       suggestions = [];
@@ -1547,11 +1558,12 @@
       ghost.style.display = 'none';
     }
     function accept() {
-      const s = suggestions[idx];
-      if (!s) return false;
-      target.value = s;
+      const cont = continuationOf(suggestions[idx]);
+      if (!cont) return false;
+      target.value = target.value + cont;
+      const v = target.value;
       target.dispatchEvent(new Event('input', { bubbles: true }));
-      target.setSelectionRange(s.length, s.length);
+      target.setSelectionRange(v.length, v.length);
       hideGhost();
       if (!isVoice) updateChipsVisibility();
       return true;
@@ -1579,8 +1591,8 @@
       if (e.key === 'Tab') {
         if (!suggestions.length) return false;
         e.preventDefault();
-        // value already equals the accepted ghost? → cycle to the next one
-        if (target.value && target.value === suggestions[idx] && idx < suggestions.length - 1) {
+        // the accepted ghost is fully merged into the input? → cycle to the next
+        if (suggestions[idx] && continuationOf(suggestions[idx]) === '' && idx < suggestions.length - 1) {
           idx++;
           renderGhost();
           return true;
@@ -1590,7 +1602,7 @@
       }
       if (e.key === 'ArrowRight') {
         const atEnd = target.selectionStart === target.value.length && target.selectionEnd === target.value.length;
-        if (atEnd && suggestions.length && suggestions[idx] && suggestions[idx].startsWith(target.value) && target.value) {
+        if (atEnd && suggestions.length && currentCont) {
           e.preventDefault();
           accept();
           return true;
