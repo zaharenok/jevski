@@ -1689,7 +1689,10 @@ async function collectP12Observation(tabId) {
 // ── Execute action on remote tab ──
 function isControlInput(action) {
   return ['key', 'keys', 'drag', 'slider'].includes(action?.kind) ||
-    (action?.kind === 'gesture' && action.expectValue != null);
+    (action?.kind === 'gesture' && action.expectValue != null) ||
+    // Area selection (rect/from+to, nodeless) rides the gesture channel;
+    // the dropdown select stays on the normal node-action path.
+    (action?.kind === 'select' && (action?.rect || action?.from || action?.to || action?.fromNode || action?.toNode));
 }
 
 async function executeActionOnTab(tabId, action, prepareStroke) {
