@@ -456,7 +456,7 @@ async function callZaiAPI(messages, settings, options = {}) {
     // Model ids are plain ('glm-5.3-flash' — no provider prefix). Go chat
     // models REQUIRE x-opencode-session; pay-as-you-go tolerates it too.
     const model = settings.model || 'glm-5.3-flash';
-    const __t0 = performance.now(); JevLog('API', 'chat → opencode', { model, messages: messages.length });
+    const __t0 = Date.now(); JevLog('API', 'chat → opencode', { model, messages: messages.length });
     const response = await fetch(`${OC_BASE}/openai/v1/chat/completions`, {
       method: 'POST',
       headers: {
@@ -493,7 +493,7 @@ async function callZaiAPI(messages, settings, options = {}) {
     // Model ids are provider-scoped: z.ai names (glm-4-flash) are not valid on
     // Command Code — use the loaded CC model (contains '/') or the default.
     const model = (settings.model && settings.model.includes('/')) ? settings.model : (settings.cmdModel || 'z-ai/glm-5.3-flash');
-    const __t0 = performance.now(); JevLog('API', 'chat → commandcode', { model, messages: messages.length });
+    const __t0 = Date.now(); JevLog('API', 'chat → commandcode', { model, messages: messages.length });
     const response = await fetch(`${CMD_BASE}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -531,7 +531,7 @@ async function callZaiAPI(messages, settings, options = {}) {
   const apiBaseUrl = (settings.apiBaseUrl || 'https://api.z.ai/api/coding/paas/v4').replace(/\/+$/, '');
   const model = settings.model || 'glm-4-flash';
 
-  const __t0 = performance.now(); JevLog('API', 'chat → zai', { model, messages: messages.length });
+  const __t0 = Date.now(); JevLog('API', 'chat → zai', { model, messages: messages.length });
 
   const response = await fetch(`${apiBaseUrl}/chat/completions`, {
     method: 'POST',
@@ -578,7 +578,7 @@ async function callTypesafeAPI(payload) {
   if (keys.effectiveProvider === 'opencode') {
     // OpenCode Go mirrors the TypeSafe System One shape on /systemone/v1/systemone
     // (docs/console/go — model jev-1.16; decision calls need NO session header).
-    const __t0 = performance.now(); JevLog('API', 'decision → opencode', { bytes: JSON.stringify(payload).length });
+    const __t0 = Date.now(); JevLog('API', 'decision → opencode', { bytes: JSON.stringify(payload).length });
     const response = await fetch(`${OC_BASE}/systemone/v1/systemone`, {
       method: 'POST',
       headers: {
@@ -601,7 +601,7 @@ async function callTypesafeAPI(payload) {
   if (keys.effectiveProvider === 'commandcode') {
     // Command Code mirrors the TypeSafe System One shape on /systemone
     // (verified live: same state/questions request, same answers/usage reply).
-    const __t0 = performance.now(); JevLog('API', 'decision → commandcode', { bytes: JSON.stringify(payload).length });
+    const __t0 = Date.now(); JevLog('API', 'decision → commandcode', { bytes: JSON.stringify(payload).length });
     const response = await fetch(`${CMD_BASE}/systemone`, {
       method: 'POST',
       headers: {
@@ -625,7 +625,7 @@ async function callTypesafeAPI(payload) {
     throw new Error('No TypeSafe API key configured. Open settings to add one.');
   }
 
-  const __t0 = performance.now(); JevLog('API', 'decision → typesafe', { bytes: JSON.stringify(payload).length });
+  const __t0 = Date.now(); JevLog('API', 'decision → typesafe', { bytes: JSON.stringify(payload).length });
 
   const response = await fetch('https://api.typesafe.ai/v1/systemone', {
     method: 'POST',
@@ -3796,7 +3796,7 @@ function JevLog(tag, msg, data, level = 'info') {
   else console.log(line);
   return entry;
 }
-function JevLogDuration(startedAt) { return Math.round(performance.now() - startedAt); }
+function JevLogDuration(startedAt) { return Math.round(Date.now() - startedAt); }
 
 // Compute a lightweight fingerprint from DOM snapshot
 function computeFingerprint(domSnapshot) {
