@@ -1412,11 +1412,46 @@
 
   if (btnVoice) {
     btnVoice.addEventListener('click', async () => {
+      // Voice needs its own realtime key — chat keys (OpenCode/CC/z.ai) don't
+      // carry audio. Missing key → straight to Settings, VOICE section, with a
+      // hint, instead of opening a session that can only fail.
+      try {
+        const [sResp, kResp] = await Promise.all([
+          sendMessage({ type: 'GET_SETTINGS' }),
+          sendMessage({ type: 'GET_KEYS' })
+        ]);
+        const provider = sResp?.settings?.voiceProvider === 'openai' ? 'openai' : 'google';
+        const k = kResp?.keys || {};
+        const keyOk = provider === 'openai' ? !!k.openaiKey : !!k.geminiKey;
+        if (!keyOk) {
+          openSettingsForVoice(provider);
+          return;
+        }
+      } catch (_) { /* pre-check is best-effort — the session errors with details */ }
       voiceOverlay.classList.toggle('visible');
       if (voiceOverlay.classList.contains('visible') && !JevVoice.isActive() && !voiceStarting) {
         await startVoiceSession();
       }
     });
+  }
+
+  // Open Settings on the VOICE section with a transient highlight and a hint
+  function openSettingsForVoice(provider) {
+    loadSettingsForm();
+    settingsOverlay.classList.add('visible');
+    btnSettings.classList.add('active');
+    const field = document.getElementById(provider === 'openai' ? 'field-openai-key' : 'field-gemini-key');
+    if (field) {
+      field.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      field.classList.add('voice-flash');
+      setTimeout(() => field.classList.remove('voice-flash'), 4000);
+    }
+    settingsStatus.textContent = provider === 'openai'
+      ? '🎙 Voice needs an OpenAI key (Realtime) — paste it in the highlighted VOICE field, then press 🎙 again.'
+      : '🎙 Voice needs a Gemini key (Live) — paste it in the highlighted VOICE field, then press 🎙 again.';
+    settingsStatus.style.color = '#ffb347';
+    clearTimeout(openSettingsForVoice._t);
+    openSettingsForVoice._t = setTimeout(() => { settingsStatus.textContent = ''; }, 8000);
   }
   if (btnVoiceStop) btnVoiceStop.addEventListener('click', stopVoiceSession);
   if (btnVoiceClose) btnVoiceClose.addEventListener('click', () => voiceOverlay.classList.remove('visible'));

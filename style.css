@@ -312,6 +312,8 @@ html, body {
   flex: none;
 }
 #btn-settings-close:hover { color: #ff5555; border-color: #ff5555; }
+/* transient highlight when the panel walks you to the VOICE section */
+.field.voice-flash { outline: 1px solid var(--accent); outline-offset: 6px; }
 
 .field {
   display: flex;
