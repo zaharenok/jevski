@@ -532,7 +532,7 @@
             completedAt: Date.now()
           });
         }
-        if (welcomeHint) welcomeHint.textContent = 'Ready. Open a tab and type a task — AUTO is on.';
+        if (welcomeHint) welcomeHint.textContent = 'Ready. Type a task.';
       }
 
       setTimeout(() => {
@@ -644,7 +644,7 @@
     hideOnboarding();
     settingsOverlay.classList.remove('visible');
     btnSettings.classList.remove('active');
-    if (welcomeHint) welcomeHint.textContent = 'Ready. Open a tab and type a task — AUTO is on.';
+    if (welcomeHint) welcomeHint.textContent = 'Ready. Type a task.';
     userInput.focus();
   }
 
@@ -667,7 +667,9 @@
   function preferredOnboardingModel(provider, models) {
     const preferred = provider === 'commandcode'
       ? ['z-ai/glm-5.3-flash']
-      : ['glm-4.7-flash', 'glm-4-flash', 'glm-5.3-flash'];
+      : provider === 'opencode'
+        ? ['glm-5.3-flash', 'glm-5.3']
+        : ['glm-4.7-flash', 'glm-4-flash', 'glm-5.3-flash'];
     for (const id of preferred) {
       if (models.some(m => m.id === id)) return id;
     }
@@ -695,6 +697,7 @@
           opt.textContent = m.id;
           selectEl.appendChild(opt);
         }
+        selectEl.style.display = ''; // reveal the model list only after validation
         if (previous && response.models.some(m => m.id === previous)) {
           selectEl.value = previous;
         } else {
@@ -796,6 +799,35 @@
     }
   }
 
+  async function saveObOpenCode() {
+    const keyInput = document.getElementById('ob-oc-key');
+    const modelSelect = document.getElementById('ob-oc-model');
+    const key = keyInput.value.trim();
+    if (!key) {
+      setOnboardingStatus('Paste your OpenCode Console key first.', 'error');
+      return;
+    }
+    if (modelSelect.dataset.validatedKey !== key) {
+      const ok = await obCheckKey('opencode', key, modelSelect, document.getElementById('btn-ob-validate-oc'));
+      if (!ok) return;
+    }
+    const model = modelSelect.value;
+    if (!model) {
+      setOnboardingStatus('Choose a model first.', 'error');
+      return;
+    }
+    try {
+      await obSaveCredentials({ ocKey: key }, {
+        llmProvider: 'opencode',
+        apiBaseUrl: PROVIDER_URLS.opencode,
+        model
+      });
+      await completeOnboarding('byok-opencode');
+    } catch (err) {
+      setOnboardingStatus(`Save failed: ${err.message}`, 'error');
+    }
+  }
+
   async function saveObJevski() {
     const key = document.getElementById('ob-jevski-key').value.trim();
     const relay = document.getElementById('ob-relay-url').value.trim() || 'https://relay.jevski.com';
@@ -839,6 +871,11 @@
   }
 
   // Onboarding event listeners
+  document.getElementById('btn-ob-close')?.addEventListener('click', async () => {
+    // ✕ dismisses setup entirely — same as finishing, reopenable via GUIDE
+    await completeOnboarding('dismissed');
+  });
+
   document.getElementById('btn-ob-start')?.addEventListener('click', () => showOnboardingStep('choose'));
   document.getElementById('btn-ob-settings')?.addEventListener('click', () => {
     hideOnboarding();
@@ -861,6 +898,13 @@
     obCheckKey('commandcode', key, document.getElementById('ob-cmd-model'), document.getElementById('btn-ob-validate-cmd'));
   });
   document.getElementById('btn-ob-save-cmd')?.addEventListener('click', saveObCommandCode);
+
+  document.getElementById('btn-ob-validate-oc')?.addEventListener('click', () => {
+    const key = document.getElementById('ob-oc-key').value.trim();
+    if (!key) { setOnboardingStatus('Paste your OpenCode Console key first.', 'error'); return; }
+    obCheckKey('opencode', key, document.getElementById('ob-oc-model'), document.getElementById('btn-ob-validate-oc'));
+  });
+  document.getElementById('btn-ob-save-oc')?.addEventListener('click', saveObOpenCode);
   document.getElementById('ob-cmd-key')?.addEventListener('input', () => {
     const select = document.getElementById('ob-cmd-model');
     if (select.dataset.validatedKey) {
@@ -948,12 +992,14 @@
         if (currentVal && inputModel.querySelector(`option[value="${currentVal}"]`)) {
           inputModel.value = currentVal;
         }
+        inputModel.style.display = ''; // reveal the list after a valid key
         btnLoadModels.textContent = `✓ ${response.models.length} MODELS`;
         settingsStatus.textContent = `✓ ${providerLabel(prov)} key valid — ${response.models.length} models`;
         settingsStatus.style.color = '#00ff41';
         setTimeout(() => { settingsStatus.textContent = ''; }, 2000);
       } else {
         inputModel.innerHTML = '<option value="">— no models found —</option>';
+        inputModel.style.display = 'none';
         btnLoadModels.textContent = 'NO MODELS';
         settingsStatus.textContent = `✗ ${response.error || response.content || 'No models returned'}`;
         settingsStatus.style.color = '#ff3333';
@@ -1129,7 +1175,7 @@
     const initKeys = await sendMessage({ type: 'GET_KEYS' });
     if (initKeys.success && (initKeys.keys?.zaiKey || initKeys.keys?.jevskiKey || initKeys.keys?.cmdKey)) {
       fetchModels();
-      if (welcomeHint) welcomeHint.textContent = 'Ready. Open a tab and type a task — AUTO is on.';
+      if (welcomeHint) welcomeHint.textContent = 'Ready. Type a task.';
     }
 
     await maybeShowOnboarding(initKeys);
@@ -1630,8 +1676,9 @@
   inputLlmProvider.addEventListener('change', () => {
     const prov = selectedProvider();
     inputApiBaseUrl.value = PROVIDER_URLS[prov];
-    inputModel.innerHTML = '<option value="">— press VALIDATE + MODELS —</option>';
-    settingsStatus.textContent = `${providerLabel(prov)} selected — URL updated, press VALIDATE + MODELS`;
+    inputModel.innerHTML = '<option value="">— validate the key to load models —</option>';
+    inputModel.style.display = 'none';
+    settingsStatus.textContent = `${providerLabel(prov)} selected — URL updated, press VALIDATE KEY`;
     settingsStatus.style.color = '#00ff41';
   });
 

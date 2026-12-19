@@ -60,7 +60,7 @@
     <div id="chat-area">
       <div id="welcome">
         <div class="logo" aria-hidden="true"><img src="icons/logo-neon.jpg" alt="" width="96" height="96"></div>
-        <p>AI agent in your browser. Type a task or click DOM to inspect the page.</p>
+        <p>Jevski reads the page and clicks for you. Type a task.</p>
         <p id="welcome-hint">Choose how to power Jevski to begin.</p>
       </div>
     </div>
@@ -82,7 +82,10 @@
     <div class="ob-shell">
       <div class="ob-top">
         <div id="ob-step-label">01 · RULES</div>
-        <button id="btn-ob-settings" type="button">ADVANCED SETTINGS ⚙</button>
+        <div class="ob-top-actions">
+          <button id="btn-ob-settings" type="button">ADVANCED SETTINGS ⚙</button>
+          <button id="btn-ob-close" type="button" title="Close setup">✕</button>
+        </div>
       </div>
       <div id="ob-progress"><span></span><span></span><span></span></div>
 
@@ -100,7 +103,7 @@
           <div class="ob-rule"><b>02 · Page data goes to your AI provider</b><span>Only the part of the page needed for the task is sent. Password fields stay hidden. Login and captcha walls pause and wait for you.</span></div>
           <div class="ob-rule"><b>03 · Keys stay in your browser</b><span>Keys and history are stored locally in Chrome. No Jevski account is needed.</span></div>
         </div>
-        <div class="ob-note">Open source and free to use. You choose how to power the AI: a free trial when it opens, your own provider key, or a Jevski access key.</div>
+        <div class="ob-note ob-note-big">Open source and free to use. Code and roadmap live on <a href="https://github.com/zaharenok/jevski" target="_blank" rel="noopener">GitHub</a> — bring your own key or grab a Jevski one.</div>
         <div class="ob-actions">
           <button class="ob-btn primary" id="btn-ob-start" type="button">CHOOSE HOW TO START →</button>
         </div>
@@ -123,17 +126,21 @@
         </button>
         <button class="ob-choice" data-ob-path="mcp" type="button">
           <div class="ob-choice-head"><span class="ob-badge">FOR AGENTS</span><span class="ob-choice-title">Connect an MCP client</span></div>
-          <span class="ob-choice-desc">Let Claude Desktop, Cursor or Windsurf think while Jevski drives the tab.</span>
+          <span class="ob-choice-desc">Let Codex, Claude, Cursor or Gemini CLI think while Jevski drives the tab.</span>
         </button>
         <div class="ob-actions"><button class="ob-btn ghost ob-back" data-back="welcome" type="button">← BACK</button></div>
       </section>
 
       <section class="ob-step" data-ob-step="byok">
         <h2>USE YOUR OWN AI KEY</h2>
-        <p class="ob-sub">Two ways to bring your own key. Command Code is easier: one key covers chat and page decisions.</p>
+        <p class="ob-sub">Three one-key providers. Pick the one you already have.</p>
         <button class="ob-choice highlight" data-ob-provider="commandcode" type="button">
           <div class="ob-choice-head"><span class="ob-badge live">RECOMMENDED</span><span class="ob-choice-title">Command Code</span></div>
           <span class="ob-choice-desc">One key for chat models and TypeSafe / System One decisions. Get it at commandcode.ai/studio.</span>
+        </button>
+        <button class="ob-choice" data-ob-provider="opencode" type="button">
+          <div class="ob-choice-head"><span class="ob-badge live">ONE KEY</span><span class="ob-choice-title">OpenCode Go</span></div>
+          <span class="ob-choice-desc">One Console key for chat and decisions. Get it at opencode.ai/console.</span>
         </button>
         <button class="ob-choice" data-ob-provider="zai" type="button">
           <div class="ob-choice-head"><span class="ob-badge">ADVANCED</span><span class="ob-choice-title">z.ai + TypeSafe</span></div>
@@ -142,11 +149,20 @@
         <div class="ob-actions"><button class="ob-btn ghost ob-back" data-back="choose" type="button">← BACK</button></div>
       </section>
 
+      <section class="ob-step" data-ob-step="opencode">
+        <h2>OPENCODE CONSOLE KEY</h2>
+        <p class="ob-sub">1. Get a key at <a href="https://opencode.ai/console" target="_blank" rel="noopener">opencode.ai/console</a> (API keys).<br>2. Paste it here. Chat models need a Go subscription; decisions work on any key.</p>
+        <div class="field"><label>OPENCODE API KEY</label><input type="password" id="ob-oc-key" placeholder="Paste your OpenCode Console key"></div>
+        <div class="field"><label>MODEL</label><select id="ob-oc-model" class="model-select-empty"><option value="">— CHECK YOUR KEY —</option></select></div>
+        <div class="ob-actions compact"><button class="ob-btn ghost" id="btn-ob-validate-oc" type="button">CHECK KEY</button><button class="ob-btn primary" id="btn-ob-save-oc" type="button">SAVE & START</button></div>
+        <div class="ob-actions"><button class="ob-btn ghost ob-back" data-back="byok" type="button">← BACK</button></div>
+      </section>
+
       <section class="ob-step" data-ob-step="commandcode">
         <h2>COMMAND CODE KEY</h2>
         <p class="ob-sub">1. Get a key at <a href="https://commandcode.ai/studio" target="_blank" rel="noopener">commandcode.ai/studio</a>.<br>2. Paste it here. Jevski will check the key and load available models.</p>
         <div class="field"><label>COMMAND CODE API KEY</label><input type="password" id="ob-cmd-key" placeholder="Paste your Command Code key"></div>
-        <div class="field"><label>MODEL (TEXT HELPER)</label><select id="ob-cmd-model"><option value="">— CHECK YOUR KEY —</option></select></div>
+        <div class="field"><label>MODEL</label><select id="ob-cmd-model" style="display:none;"><option value="">— CHECK YOUR KEY —</option></select></div>
         <div class="ob-actions compact"><button class="ob-btn ghost" id="btn-ob-validate-cmd" type="button">CHECK KEY</button><button class="ob-btn primary" id="btn-ob-save-cmd" type="button">SAVE & START</button></div>
         <div class="ob-actions"><button class="ob-btn ghost ob-back" data-back="byok" type="button">← BACK</button></div>
       </section>
@@ -156,7 +172,7 @@
         <p class="ob-sub">Get z.ai at <a href="https://open.bigmodel.cn" target="_blank" rel="noopener">open.bigmodel.cn</a> or <a href="https://api.z.ai" target="_blank" rel="noopener">api.z.ai</a>, and TypeSafe Jev at <a href="https://typesafe.ai" target="_blank" rel="noopener">typesafe.ai</a>.</p>
         <div class="field"><label>z.ai API KEY</label><input type="password" id="ob-zai-key" placeholder="Paste your z.ai API key"></div>
         <div class="field"><label>TYPESAFE API KEY</label><input type="password" id="ob-typesafe-key" placeholder="Paste your TypeSafe Jev key"></div>
-        <div class="field"><label>MODEL (TEXT HELPER)</label><select id="ob-zai-model"><option value="">— CHECK YOUR KEY —</option></select></div>
+        <div class="field"><label>MODEL</label><select id="ob-zai-model" style="display:none;"><option value="">— CHECK YOUR KEY —</option></select></div>
         <div class="ob-actions compact"><button class="ob-btn ghost" id="btn-ob-validate-zai" type="button">CHECK z.ai KEY</button><button class="ob-btn primary" id="btn-ob-save-zai" type="button">SAVE & START</button></div>
         <div class="ob-actions"><button class="ob-btn ghost ob-back" data-back="byok" type="button">← BACK</button></div>
       </section>
@@ -187,7 +203,7 @@
 
       <section class="ob-step" data-ob-step="mcp">
         <h2>CONNECT AN MCP CLIENT</h2>
-        <p class="ob-sub">Use Claude Desktop, Cursor, Windsurf or another MCP client as the planner. Jevski provides the browser tools; the client uses its own AI subscription.</p>
+        <p class="ob-sub">Use Codex, Claude, Cursor, Gemini CLI or another MCP client as the planner. Jevski provides the browser tools; the client uses its own AI subscription.</p>
         <div class="mcp-cmd-row"><code id="ob-mcp-prompt">Configure the Jevski MCP server so you can control my browser tabs. Transport: stdio. Command: npx -y jevski-mcp. Once connected, list your tools and confirm the jev_* browser commands are available.</code><button id="btn-ob-copy-mcp" type="button">COPY</button></div>
         <div class="ob-note">Run the local bridge if your client does not start it: <code>npx -y jevski-mcp</code>. Then open the MCP connection panel in this extension's settings.</div>
         <div class="ob-actions compact"><button class="ob-btn primary" id="btn-ob-mcp-done" type="button">DONE</button><button class="ob-btn ghost ob-back" data-back="choose" type="button">← BACK</button></div>
@@ -200,6 +216,7 @@
   <!-- Settings Overlay -->
   <div id="settings-overlay">
     <h2>/// SETTINGS</h2>
+    <div class="oss-line">Open source and free — code and roadmap on <a href="https://github.com/zaharenok/jevski" target="_blank" rel="noopener">github.com/zaharenok/jevski</a></div>
 
     <div class="field">
       <label>JEVSKI API KEY</label>
@@ -284,12 +301,12 @@
     </div>
 
     <div class="field">
-      <label>MODEL (text helper)</label>
-      <select id="input-model">
-        <option value="">— press VALIDATE + MODELS —</option>
+      <label>MODEL</label>
+      <select id="input-model" style="display:none;">
+        <option value="">— validate the key to load models —</option>
       </select>
-      <button id="btn-load-models" style="margin-top:4px;padding:2px 8px;font-size:11px;background:#1a1a1a;color:#00ff41;border:1px solid #333;cursor:pointer;">VALIDATE + MODELS</button>
-      <span class="hint">Checks the selected provider's API key and loads its models.</span>
+      <button id="btn-load-models" style="margin-top:4px;padding:2px 8px;font-size:11px;background:#1a1a1a;color:#00ff41;border:1px solid #333;cursor:pointer;">VALIDATE KEY</button>
+      <span class="hint">Checks the selected provider's key, then shows the model list.</span>
     </div>
 
 
