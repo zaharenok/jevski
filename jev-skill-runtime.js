@@ -896,7 +896,10 @@
         return { skipped: 'ttl', fetchedAt: remoteFetchedAt };
       }
       const indexUrl = String(options.remoteIndexUrl || REMOTE_INDEX_URL_DEFAULT);
-      const base = indexUrl.replace(/index\.json$/, '');
+      // Index paths are repo-root relative ("skills/sites/…/skill.json") while
+      // the index itself lives under skills/ — strip that segment so
+      // base + path doesn't double the "skills/" directory (all 404s).
+      const base = indexUrl.replace(/skills\/index\.json(?:[?#].*)?$/i, '');
       remoteErrors = [];
       try {
         const rawIndex = await fetchJson(indexUrl);

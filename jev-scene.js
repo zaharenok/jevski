@@ -18,7 +18,11 @@
       root.JevDrawingPlan.COLORS.some(c=>c.exact.includes(word)||c.stems.some(stem=>word.startsWith(stem))));
     if (template && simple && !(template.kind==='face' && /очк|glasses/.test(subject))) return template;
     if (!draw || /добавь (?:в |товар|одну|ссылк|запись|строк)|(?:в корзину|в избранное)/.test(g)) return null;
-    return {kind:'scene',rawText};
+    // Composite goal «открой excalidraw и нарисуй деревцо»: the scene task is
+    // the part AFTER the navigation clause — the model must never see "open
+    // excalidraw" as drawing content.
+    const stripped = rawText.replace(NAV_CLAUSE_RE, '').trim() || rawText;
+    return {kind:'scene',rawText:stripped};
   }
   const prompt = 'Plan any requested drawing as JSON only {"steps":[{"label":"roof","tool":"draw","color":"#1971c2","points":[[12,50],[30,22],[48,50],[12,50]]}]}. Square coordinates 0..100, y down. No other keys. Use 1-16 strokes, <=512 points total. line, rectangle and ellipse use exactly two corners/endpoints. draw uses 4-128 points as a continuous polyline, close outlines by repeating the first point. Use hex RGB. No text, fill or external actions. Honor all explicit counts, colors, positions, proportions. Compose all subjects with padding. Vary only unspecified design details. If impossible output {"steps":[]}.';
   function primitive(raw) {
@@ -57,6 +61,75 @@
     const plan={steps,bounds:b,boardKey,summary:steps.map(s=>s.label).join(', '),nextContext:{boardKey,bounds:b},reanchored:false};
     return root.JevDrawingPlan.validatePlan(plan).ok ? {ok:true,plan} : bad;
   }
-  root.JevScene={parse,compile,primitive,prompt};
+  const NAV_CLAUSE_RE = /^(?:открой|открыть|зайди|зайти|перейди|перейти|open|go\s+to|visit)\s+(?:на\s+)?[^\s,;!?]+\s*(?:,\s*)?(?:и\s+потом|затем|потом|и)\s+/i;
+  // Repairs common model deviations so a slightly-off scene still renders
+  // instead of dying in clarify: nested wrappers, tool synonyms, named colors,
+  // {x,y} points, wrong stroke arity, over-limit counts. Returns a clean
+  // {steps:[…]} scene or null.
+  function coerce(raw) {
+    let steps = null;
+    if (raw && typeof raw === 'object') {
+      if (Array.isArray(raw.steps)) steps = raw.steps;
+      else if (Array.isArray(raw.scene && raw.scene.steps)) steps = raw.scene.steps;
+      else if (Array.isArray(raw.drawing && raw.drawing.steps)) steps = raw.drawing.steps;
+      else if (Array.isArray(raw.plan && raw.plan.steps)) steps = raw.plan.steps;
+    }
+    if (!steps) return null;
+    const toolMap = { draw:'draw', polyline:'draw', path:'draw', pencil:'draw', pen:'draw', curve:'draw', freehand:'draw',
+      circle:'ellipse', oval:'ellipse', ellipse:'ellipse', rect:'rectangle', box:'rectangle', square:'rectangle',
+      rectangle:'rectangle', line:'line', stroke:'line' };
+    const colorOf = v => {
+      if (typeof v !== 'string') return null;
+      const s = v.trim().toLowerCase();
+      let m = s.match(/^#([0-9a-f]{6})$/);
+      if (m) return '#' + m[1];
+      m = s.match(/^#([0-9a-f]{3})$/);
+      if (m) return '#' + m[1].split('').map(ch => ch + ch).join('');
+      const word = s.replace(/[^a-zа-яё]/gi, '');
+      const c = root.JevDrawingPlan.COLORS.find(c => c.exact.includes(word) || c.stems.some(st => word.startsWith(st)));
+      return c ? c.hex : null;
+    };
+    const clampPoint = p => {
+      let x, y;
+      if (Array.isArray(p) && p.length === 2) { x = p[0]; y = p[1]; }
+      else if (p && typeof p === 'object') { x = p.x; y = p.y; }
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      // Square coordinates are 0..100 — clamp outliers from an overeager model.
+      return [Math.min(100, Math.max(0, Math.round(x * 10) / 10)), Math.min(100, Math.max(0, Math.round(y * 10) / 10))];
+    };
+    const out = [];
+    let total = 0;
+    for (const s of steps.slice(0, 16)) {
+      if (!s || typeof s !== 'object') continue;
+      let tool = toolMap[String(s.tool || s.type || '').toLowerCase()] || null;
+      let pts = Array.isArray(s.points) ? s.points.map(clampPoint).filter(Boolean) : [];
+      if (!tool || !pts.length) continue;
+      if (tool === 'ellipse' || tool === 'rectangle') {
+        if (pts.length === 1) {
+          // a lone center point → a small shape around it, not a drop
+          const [cx, cy] = pts[0];
+          pts = [[Math.max(0, cx - 8), Math.max(0, cy - 8)], [Math.min(100, cx + 8), Math.min(100, cy + 8)]];
+        } else {
+          const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+          pts = [[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]];
+        }
+      } else if (tool === 'line') {
+        if (pts.length < 2) continue;
+        pts = [pts[0], pts[pts.length - 1]];
+      } else if (pts.length < 4) { // 'draw' needs a polyline — 2-3 points are a line
+        tool = 'line'; pts = [pts[0], pts[pts.length - 1]];
+      }
+      // points budget: a stroke that cannot fit its minimum arity is dropped
+      const minPts = tool === 'draw' ? 4 : 2;
+      if (total + pts.length > 512) pts = pts.slice(0, 512 - total);
+      if (pts.length < minPts) continue;
+      total += pts.length;
+      let label = String(s.label || '').replace(/[<>\x00-\x1f]/g, '').trim().slice(0, 80) || tool;
+      const color = colorOf(s.color) || '#1e1e1e';
+      out.push({ tool, label, color, points: pts });
+    }
+    return out.length ? { steps: out } : null;
+  }
+  root.JevScene={parse,compile,primitive,prompt,coerce};
   if(typeof module!=='undefined') module.exports=root.JevScene;
 })(globalThis);

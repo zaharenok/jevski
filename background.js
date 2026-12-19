@@ -466,6 +466,20 @@ function opencodeActive(keys, settings) {
   return resolveLLMProvider(keys, settings) === 'opencode' && !!keys.ocKey;
 }
 async function callZaiAPI(messages, settings, options = {}) {
+  try {
+    return await callZaiAPINative(messages, settings, options);
+  } catch (err) {
+    // Some OpenAI-compatible endpoints reject response_format:{json_object}
+    // with a 400 (observed on relay-style Go endpoints). JSON-shaped prompts
+    // usually still yield pure JSON without the flag — retry once without it.
+    // Auth/balance errors will fail the retry too — don't double-charge them.
+    const msg = String(err && err.message || err);
+    if (!options.json || options._jsonRetry || /\(40[123]\)|No LLM key/.test(msg)) throw err;
+    JevLog('API', 'json mode rejected — retrying without response_format', { error: msg.slice(0, 160) }, 'warn');
+    return callZaiAPINative(messages, settings, { ...options, json: false, _jsonRetry: true });
+  }
+}
+async function callZaiAPINative(messages, settings, options = {}) {
   const keys = await Storage.getEffectiveKeys();
   if (settings.relayUrl && keys.jevskiKey) {
     const model = settings.model || 'glm-4-flash';
@@ -490,8 +504,10 @@ async function callZaiAPI(messages, settings, options = {}) {
   if (keys.effectiveProvider === 'opencode') {
     // OpenCode Go (v0.2.92): OpenAI-compatible chat on /openai/v1/chat/completions.
     // Model ids are plain ('glm-5.3-flash' — no provider prefix). Go chat
-    // models REQUIRE x-opencode-session; pay-as-you-go tolerates it too.
-    const model = settings.model || 'glm-5.3-flash';
+    // models REQUIRE x-opencode-session; decision calls don't.
+    // A stored model id from ANOTHER provider (e.g. CC's 'z-ai/glm-5.3-flash')
+    // is invalid here — provider-scoped ids contain '/'. Fall back to default.
+    const model = (settings.model && !settings.model.includes('/')) ? settings.model : 'glm-5.3-flash';
     const __t0 = Date.now(); JevLog('API', 'chat → opencode', { model, messages: messages.length });
     const response = await fetch(`${OC_BASE}/openai/v1/chat/completions`, {
       method: 'POST',
@@ -2642,16 +2658,37 @@ async function prepareScene(parsed,tabId) {
       const reply = await callZaiAPI([
         {role:'system',content:JevScene.prompt},
         {role:'user',content:JSON.stringify({task,mode,previous:mode==='STRICT'?undefined:previous})}
-      ],{...settings,maxTokens:3000},{json:true});
-      return JSON.parse(stripJsonFences(reply.content));
+      ],{...settings,maxTokens:4000},{json:true});
+      // Models wrap or slightly malform scene JSON — coerce repairs common
+      // deviations (nested wrappers, tool synonyms, named colors, {x,y} points)
+      // before geometry validation, so a near-miss still renders.
+      const raw = stripJsonFences(reply && reply.content);
+      let parsedJson = null;
+      try { parsedJson = JSON.parse(raw); }
+      catch {
+        const m = String(raw).match(/\{[\s\S]*\}/);
+        if (m) { try { parsedJson = JSON.parse(m[0]); } catch { /* fall through */ } }
+      }
+      const fixed = JevScene.coerce(parsedJson);
+      if (!fixed) {
+        JevLog('DRAW', 'scene model output unusable', { excerpt: String(reply && reply.content || '').slice(0, 300) }, 'warn');
+        return null;
+      }
+      return fixed;
     },20000);
   }
   if (!scene && primitive) scene = primitive;
   const local = scene === primitive;
   const validated = trial(scene);
-  if (!validated.ok) return {...parsed,clarify:true,reason:keys.zaiKey || relay
-    ? 'Не удалось построить допустимый рисунок. Упростите композицию или разделите её на части.'
-    : 'Для произвольной композиции подключите LLM в настройках. Локально доступны базовые фигуры.'};
+  if (!validated.ok) {
+    JevLog('DRAW', 'scene failed validation', {
+      hasScene: !!scene, steps: scene && scene.steps ? scene.steps.length : 0,
+      reason: validated.error || validated.code || 'unknown'
+    }, 'warn');
+    return {...parsed,clarify:true,reason:keys.zaiKey || relay
+      ? 'Не удалось построить допустимый рисунок. Упростите композицию или разделите её на части.'
+      : 'Для произвольной композиции подключите LLM в настройках. Локально доступны базовые фигуры.'};
+  }
   if (!local && (keys.typesafeKey || relay)) {
     const preflight = await goalModel(()=>callTypesafeAPI({
       model:'jev-latest',state:{task,scene},questions:{coverage:{
@@ -4418,7 +4455,7 @@ async function playbookApply(tabId, url, goal) {
 // goal as query before any decision. Info-questions (сколько/какая/what is…)
 // keep answering from the current page — note QUESTION_RE is too loose for
 // this gate (it matches «найди»), hence a dedicated narrow regex.
-const NAMED_SITES_RE = /\b(amazon|ebay|ozon|wildberries|aliexpress|alibaba|youtube|youtu\.be|instagram|facebook|tiktok|reddit|wikipedia|gmail|booking|airbnb|oebb|öbb|flixbus|trainline|omio|raileurope|skyscanner|idealo|aviasales|google|yandex|twitter|linkedin|pinterest|etsy|stackoverflow|github|gitlab|habr|vc\.ru|drom|auto\.ru|avito)\b/i;
+const NAMED_SITES_RE = /\b(amazon|ebay|ozon|wildberries|aliexpress|alibaba|youtube|youtu\.be|instagram|facebook|tiktok|reddit|wikipedia|gmail|booking|airbnb|oebb|öbb|flixbus|trainline|omio|raileurope|skyscanner|idealo|aviasales|google|yandex|twitter|linkedin|pinterest|etsy|stackoverflow|github|gitlab|habr|vc\.ru|drom|auto\.ru|avito|excalidraw|jspaint)\b/i;
 const DOMAIN_RE = /\b[a-z][a-z0-9-]{1,}\.(com|at|de|org|net|io|ru|hu|cz|sk|ch|fr|es|it|pl|nl|co\.uk|edu|gov|info|shop|store|online|site|app|dev)\b/i;
 const INFO_Q_RE = /(сколько|какая|какой|какое|какие|что\s+за|что\s+такое|кто\s+такой|what\s+is|what\s+are|how\s+much|how\s+many)/i;
 function siteHasNamedDomain(goal) {
@@ -4436,8 +4473,15 @@ function navTargetFromGoal(goal) {
   const g = String(goal || '');
   if (!NAV_INTENT_RE.test(g)) return null;
   const m = g.match(FULL_DOMAIN_RE);
-  if (!m) return null;
-  return { url: 'https://' + m[0].toLowerCase(), newTab: NEW_TAB_RE.test(g) };
+  if (m) return { url: 'https://' + m[0].toLowerCase(), newTab: NEW_TAB_RE.test(g) };
+  // Bare drawing-board names resolve deterministically too — «открой excalidraw
+  // и нарисуй …» never needs the (LLM) classifier, even without ".com".
+  const dm = g.match(/\b(excalidraw|jspaint)\b/i);
+  if (dm) {
+    const url = dm[1].toLowerCase() === 'excalidraw' ? 'https://excalidraw.com/' : 'https://jspaint.app/';
+    return { url, newTab: NEW_TAB_RE.test(g) };
+  }
+  return null;
 }
 // Registrable-ish host for "same site" comparisons: strip www, keep the last
 // two labels (hpanel.hostinger.com → hostinger.com).
@@ -5787,7 +5831,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             }
             sendResponse({ success: true, suggestions });
           } catch (err) {
-            // Predictions are best-effort: never surface errors to the chat
+            // Predictions are best-effort: never surface errors to the chat,
+            // but leave a trace in the 📜 logs so silence is explainable.
+            JevLog('PREDICT', 'prediction failed', { error: (err && err.message) || String(err) }, 'warn');
             console.log('[BG] PREDICT_INPUT: provider call failed —', err.message);
             sendResponse({ success: true, suggestions: [] });
           }

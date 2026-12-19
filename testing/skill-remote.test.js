@@ -22,10 +22,16 @@ function readBundled(p) {
 function makeFetch({ remoteVersion = null, remoteFail = false, calls = null } = {}) {
   return async (url, p) => {
     if (calls) calls.push(String(p || url));
-    if (String(url).startsWith('https://remote/')) {
+    const urlStr = String(url);
+    if (urlStr.startsWith('https://remote/')) {
+      // Remote contract: index paths are repo-root relative — the base must
+      // NOT double the skills/ directory (v0.2.107 regression guard).
+      if (calls && /skills\/skills\//.test(urlStr)) {
+        throw new Error('malformed remote URL: ' + urlStr);
+      }
       if (remoteFail) throw new Error('network down');
-      if (String(url).endsWith('index.json')) return { skills: BUNDLED_INDEX.skills };
-      const idMatch = String(url).match(/skills\/sites\/([a-z0-9-]+)\/skill\.json$/);
+      if (urlStr.endsWith('index.json')) return { skills: BUNDLED_INDEX.skills };
+      const idMatch = urlStr.match(/skills\/sites\/([a-z0-9-]+)\/skill\.json$/);
       if (idMatch && idMatch[1] === 'google-search' && remoteVersion) {
         const base = readBundled('skills/sites/google-search/skill.json');
         return { ...base, version: remoteVersion, hints: [...base.hints, 'REMOTE MARKER HINT'] };
