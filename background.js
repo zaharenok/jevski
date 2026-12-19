@@ -5068,9 +5068,15 @@ async function autoExecuteLoop(state) {
       extractErr = err.message;
     }
     const brief = JevTask.brief(state.goal);
-    const assessment = await evaluateOutput(brief,JevTask.extraction(brief,out));
+    const extracted = JevTask.extraction(brief,out);
+    const assessment = await evaluateOutput(brief,extracted);
     if (!state.running) return;
-    state.stopReason = assessment.status === 'MET' ? 'extract' : assessment.status === 'PARTIAL' ? 'partial' : 'needs_review';
+    // Delivered data IS the result (v0.2.117): rows on the table keep the
+    // 'extract' badge even when the strict reviewer answers UNKNOWN — the
+    // machine evidence (observed/failed) outranks it. PARTIAL review or
+    // genuinely missing rows still demote.
+    state.stopReason = extracted.failed || assessment.status === 'PARTIAL' ? 'partial'
+      : extracted.observed || assessment.status === 'MET' ? 'extract' : 'needs_review';
     await Storage.saveSession({
       id: state.sessionId, brief, assessment, stopReason: state.stopReason,
       goal: state.goal,
@@ -5763,10 +5769,11 @@ async function autoExecuteLoop(state) {
           if (answer?.content) {
             answerText = answer.content;
             if (sessionData && answer.assessment) {
+              // Review stays as session metadata (v0.2.117): a delivered
+              // answer IS the deliverable — the user already read it, so a
+              // conservative «не подтвердил» verdict never demotes 'done'
+              // to needs_review after the fact.
               sessionData.assessment = answer.assessment;
-              if (state.stopReason === 'done' && answer.assessment.status !== 'MET') {
-                sessionData.stopReason = state.stopReason = answer.assessment.status === 'PARTIAL' ? 'partial' : 'needs_review';
-              }
             }
             // A page-grounded answer for a fact goal outranks the reviewer's
             // «couldn't verify»: the user asked to READ, and the answer reads.
