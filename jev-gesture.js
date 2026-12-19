@@ -6,6 +6,8 @@
   // P1.1 — precise mouse gestures, keyboard keys/chords and non-blocking hints.
   // MAIN-world module. Public surface:
   //   window.__jevExecuteGesture(action) -> Promise<{success,error?,value?}>
+  //   window.__jevExecuteDrag(action)    -> Promise<{success,error?,value?,verification?}>
+  //   window.__jevExecuteSelect(action)  -> Promise<{success,error?,value?,verification?}>
   //   window.__jevExecuteKeys(action)    -> Promise<{success,error?}>
   //   window.__jevCancelInput()        -> boolean (aborts gesture + held keys)
   //   window.__jevHint.show(conf) / clear() / waitForAction(conf) / getState()
@@ -281,6 +283,301 @@
       if (activeGesture === state) activeGesture = null;
     }
   }
+
+  // ───────────────── Drag & drop / area selection (P1.1) ─────────────────
+  // Synthetic mouse events do NOT trigger native HTML5 drag-and-drop, so
+  // kind:'drag' implements the standard synthetic DnD protocol for
+  // draggable=true sources (dragstart with a DataTransfer → dragenter/dragover
+  // along the path → drop → dragend) and falls back to the mouse-gesture
+  // pipeline for canvas/pointer-based drags (Excalidraw shapes, sliders, …).
+  // kind:'select' is area selection: press at the start point, sweep the
+  // rectangle corners, release, and report the resulting selection bounds.
+
+  const DRAG_STEP_PX = 40;
+  const DRAG_SETTLE_MS = 16;
+
+  // Pure: intermediate points along a straight drag path. The start point is
+  // excluded (dragstart already happened there); the end point is always
+  // included; at least one point is returned even for a zero-length drag.
+  function dragoverPathPoints(from, to, stepPx = DRAG_STEP_PX) {
+    const dx = to.x - from.x, dy = to.y - from.y;
+    const dist = Math.hypot(dx, dy);
+    if (!(dist > 0)) return [{ x: to.x, y: to.y }];
+    const step = Number.isFinite(stepPx) && stepPx > 0 ? stepPx : DRAG_STEP_PX;
+    const count = Math.max(1, Math.min(256, Math.ceil(dist / step)));
+    const pts = [];
+    for (let i = 1; i <= count; i++) {
+      const f = i / count;
+      pts.push({ x: from.x + dx * f, y: from.y + dy * f });
+    }
+    return pts;
+  }
+
+  // Pure: element descriptor → decision of synthetic HTML5 DnD vs mouse drag.
+  // mode 'html5'/'mouse' override; 'auto' (default/absent) decides by whether
+  // the source element is HTML5-draggable.
+  function shouldUseHtml5DnD(desc, mode) {
+    if (mode === 'html5') return true;
+    if (mode === 'mouse') return false;
+    return !!(desc && desc.draggable === true);
+  }
+
+  // Pure: normalized from/to points for a drag action, or an error string.
+  function normalizeDragPoints(action) {
+    const from = action?.from, to = action?.to;
+    if (!from || !to) return { error: 'Drag requires from:{x,y} and to:{x,y} (or fromNode/toNode)' };
+    for (const [name, p] of [['from', from], ['to', to]]) {
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return { error: `Drag ${name} point is invalid` };
+    }
+    return { from: { x: from.x, y: from.y }, to: { x: to.x, y: to.y } };
+  }
+
+  // Pure: rectangle corner path for area selection (press → corner → release).
+  function rectPathPoints(from, to) {
+    return [{ x: from.x, y: from.y }, { x: to.x, y: from.y }, { x: to.x, y: to.y }];
+  }
+
+  function elementDragDescriptor(el) {
+    if (!el || el.nodeType !== 1) return { draggable: false, tag: null };
+    let draggable = false;
+    try { draggable = el.closest('[draggable="true"]') != null; } catch { draggable = false; }
+    return { draggable, tag: el.tagName ? el.tagName.toLowerCase() : null };
+  }
+
+  function makeDataTransfer() {
+    try { return new DataTransfer(); } catch { return null; }
+  }
+
+  function makeDragEvent(type, p, dt, dropEffect) {
+    const init = {
+      bubbles: true, cancelable: type !== 'dragend', composed: true, view: window,
+      clientX: p.x, clientY: p.y, screenX: p.x, screenY: p.y, button: 0, buttons: type === 'dragend' ? 0 : 1, detail: 0
+    };
+    let ev;
+    try { ev = new DragEvent(type, dt ? { ...init, dataTransfer: dt } : init); } catch { ev = new MouseEvent(type, init); }
+    // Older engines / synthetic fallbacks leave dataTransfer null — monkey-patch it.
+    if (dt && ev.dataTransfer !== dt) {
+      try { Object.defineProperty(ev, 'dataTransfer', { value: dt, configurable: true }); } catch { /* best effort */ }
+    }
+    if (dropEffect && dt) {
+      try { dt.dropEffect = dropEffect; } catch { /* best effort */ }
+    }
+    return ev;
+  }
+
+  function describeActiveElement() {
+    const el = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!el || el === (typeof document !== 'undefined' ? document.body : null)) return null;
+    return {
+      tag: el.tagName ? el.tagName.toLowerCase() : null,
+      id: el.id || null,
+      value: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable ? String(el.value ?? '') : undefined
+    };
+  }
+
+  // Post-release verification shared by both drag modes: caller-provided
+  // expectSelector (poll until present) plus observable side effects
+  // (activeElement, whether the drop target accepted the drop).
+  async function verifyDragOutcome(action, observed, isCancelled) {
+    const verification = {
+      status: 'unverified',
+      droppedOn: observed.droppedOn || null,
+      accepted: !!observed.accepted,
+      activeElement: describeActiveElement()
+    };
+    let ok = true;
+    let error = null;
+    if (typeof action.expectSelector === 'string' && action.expectSelector) {
+      let found = null;
+      const t0 = now();
+      while (!found && !isCancelled()) {
+        try { found = document.querySelector(action.expectSelector); } catch { return { ok: false, error: `Invalid expectSelector: ${action.expectSelector}`, verification }; }
+        if (found) break;
+        if (now() - t0 >= EXPECT_POLL_MS) break;
+        await sleepUncancellable(20);
+      }
+      if (isCancelled()) return { ok: false, error: 'cancelled', verification };
+      verification.selectorFound = !!found;
+      if (!found) {
+        return { ok: false, error: `expectSelector not found after drop: ${action.expectSelector}`, verification };
+      }
+    }
+    verification.status = ok ? 'verified' : 'unverified';
+    return { ok, error, verification };
+  }
+
+  // HTML5 drag-and-drop protocol for draggable=true sources.
+  async function executeHtml5Drag(from, to, action, state) {
+    const source = targetAt(from);
+    if (!source) return { ok: false, error: `No element at drag start point (${from.x},${from.y})` };
+    const dt = makeDataTransfer();
+    if (action.data && dt) {
+      try { dt.setData('text/plain', String(action.data)); } catch { /* best effort */ }
+    }
+
+    const p0 = { x: from.x, y: from.y };
+    const dragstart = makeDragEvent('dragstart', p0, dt);
+    try { source.dispatchEvent(dragstart); } catch { /* listeners may throw */ }
+    if (state.cancelled) return { cancelled: true };
+    if (dragstart.defaultPrevented) return { ok: false, error: 'dragstart was prevented by the page' };
+
+    let lastTarget = source;
+    let accepted = false;
+    let droppedOn = null;
+    const step = async p => {
+      if (state.cancelled) return;
+      const t = targetAt(p) || lastTarget;
+      if (t !== lastTarget) {
+        try { lastTarget.dispatchEvent(makeDragEvent('dragleave', p, dt)); } catch { /* best effort */ }
+        try { t.dispatchEvent(makeDragEvent('dragenter', p, dt)); } catch { /* best effort */ }
+        lastTarget = t;
+      }
+      const over = makeDragEvent('dragover', p, dt);
+      try { t.dispatchEvent(over); } catch { /* best effort */ }
+      if (over.defaultPrevented) accepted = true;
+      state.lastPoint = { x: p.x, y: p.y };
+      if (DRAG_SETTLE_MS > 0) await sleepUncancellable(DRAG_SETTLE_MS);
+    };
+
+    try {
+      for (const p of dragoverPathPoints(from, to)) {
+        await step(p);
+        if (state.cancelled) break;
+      }
+      if (state.cancelled) return { cancelled: true };
+
+      const endTarget = targetAt(to) || lastTarget;
+      if (accepted) {
+        const drop = makeDragEvent('drop', to, dt, 'move');
+        try { endTarget.dispatchEvent(drop); } catch { /* best effort */ }
+        accepted = !drop.defaultPrevented;
+        droppedOn = endTarget.tagName ? endTarget.tagName.toLowerCase() : null;
+      }
+      if (state.cancelled) return { cancelled: true };
+      try { source.dispatchEvent(makeDragEvent('dragend', to, dt, accepted ? 'move' : 'none')); } catch { /* best effort */ }
+      return { ok: true, droppedOn, accepted, value: dt && dt.getData ? safeGetData(dt) : undefined };
+    } finally {
+      // Cancel safety: dragend on the source is ALWAYS dispatched (mirrors the
+      // browser, which fires dragend even for cancelled drags).
+      try { if (state.cancelled) source.dispatchEvent(makeDragEvent('dragend', state.lastPoint || to, dt, 'none')); } catch { /* best effort */ }
+      try { if (lastTarget && lastTarget !== source) lastTarget.dispatchEvent(makeDragEvent('dragleave', state.lastPoint || to, dt)); } catch { /* best effort */ }
+    }
+  }
+
+  function safeGetData(dt) {
+    try { return dt.getData('text/plain') || undefined; } catch { return undefined; }
+  }
+
+  async function executeDrag(action) {
+    const norm = normalizeDragPoints(action);
+    if (norm.error) return fail(norm.error);
+    const { from, to } = norm;
+    const durationMs = action.durationMs === undefined ? DEFAULT_DURATION_MS : Number(action.durationMs);
+    if (!Number.isFinite(durationMs) || durationMs < 0 || durationMs > MAX_DURATION_MS) {
+      return fail('durationMs must be a non-negative number');
+    }
+
+    if (activeGesture) cancelGestureState();
+    const state = {
+      cancelled: false, pressed: false, released: true, timer: null, wake: null,
+      lastPoint: { ...from }, startTarget: null, lastTarget: null, release: null
+    };
+    activeGesture = state;
+
+    try {
+      const desc = elementDragDescriptor(targetAt(from));
+      const useHtml5 = shouldUseHtml5DnD(desc, action.mode);
+      let inner;
+      if (useHtml5) {
+        inner = await executeHtml5Drag(from, to, action, state);
+        if (inner.cancelled) return fail('cancelled');
+        if (!inner.ok) return fail(inner.error);
+      } else {
+        // Mouse-based drag (canvas objects, Excalidraw shapes, sliders):
+        // reuse the gesture pipeline along the straight path.
+        const res = await executeGesture({
+          points: [from, ...dragoverPathPoints(from, to, 80), to],
+          durationMs,
+          expectValue: action.expectValue
+        });
+        if (!res.success) return res;
+        inner = { ok: true, value: res.value, droppedOn: elementDragDescriptor(targetAt(to)).tag, accepted: true };
+      }
+
+      const { ok, error, verification } = await verifyDragOutcome(
+        action,
+        { droppedOn: inner.droppedOn, accepted: inner.accepted },
+        () => state.cancelled
+      );
+      if (state.cancelled) return fail('cancelled');
+      if (!ok) {
+        const res = fail(error || 'Drag verification failed');
+        res.verification = verification;
+        return res;
+      }
+      const out = { success: true, verification };
+      if (inner.value !== undefined) out.value = inner.value;
+      return out;
+    } catch (err) {
+      return fail(err?.message || String(err));
+    } finally {
+      if (activeGesture === state) activeGesture = null;
+    }
+  }
+
+  async function executeSelectArea(action) {
+    let from, to;
+    if (action.rect) {
+      const r = action.rect;
+      if (![r.x, r.y, r.width, r.height].every(Number.isFinite) || r.width <= 0 || r.height <= 0) {
+        return fail('rect must be {x,y,width,height} with positive width/height');
+      }
+      from = { x: r.x, y: r.y };
+      to = { x: r.x + r.width, y: r.y + r.height };
+    } else {
+      const norm = normalizeDragPoints(action);
+      if (norm.error) return fail(norm.error.replace('Drag', 'Area selection'));
+      ({ from, to } = norm);
+    }
+    const durationMs = action.durationMs === undefined ? DEFAULT_DURATION_MS : Number(action.durationMs);
+    if (!Number.isFinite(durationMs) || durationMs < 0 || durationMs > MAX_DURATION_MS) {
+      return fail('durationMs must be a non-negative number');
+    }
+
+    // Selection bounds are clipped to the viewport like any gesture point.
+    const { w, h } = viewport();
+    if (from.x < 0 || from.y < 0 || to.x >= w || to.y >= h) {
+      return fail(`Selection rect outside viewport ${w}x${h}`);
+    }
+
+    const points = rectPathPoints(from, to);
+    const res = await executeGesture({ points, durationMs, expectValue: action.expectValue });
+    if (!res.success) return res;
+
+    const selection = {
+      x: Math.min(from.x, to.x), y: Math.min(from.y, to.y),
+      width: Math.abs(to.x - from.x), height: Math.abs(to.y - from.y)
+    };
+    const { ok, error, verification } = await verifyDragOutcome(
+      action,
+      { droppedOn: elementDragDescriptor(targetAt(to)).tag, accepted: false },
+      () => false
+    );
+    verification.selection = selection;
+    if (!ok) {
+      const out = fail(error || 'Selection verification failed');
+      out.verification = verification;
+      return out;
+    }
+    return { success: true, value: selection, verification };
+  }
+
+  window.__jevExecuteDrag = executeDrag;
+  window.__jevExecuteSelect = executeSelectArea;
+  window.__jevDragInternals = {
+    dragoverPathPoints, shouldUseHtml5DnD, normalizeDragPoints, rectPathPoints,
+    elementDragDescriptor, DRAG_STEP_PX
+  };
 
   // ─────────────────────────────── Keys ───────────────────────────────
 
@@ -1149,6 +1446,8 @@
   window.__jevCancelHint = cancelHint;
   window.__jevActionExt = {
     executeGesture,
+    executeDrag,
+    executeSelectArea,
     executeKeys,
     showHint: action => showHint(action)
   };
