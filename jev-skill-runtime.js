@@ -16,6 +16,9 @@
   const INDEX_PATH = 'skills/index.json';
   const CACHE_TTL_MS = 30 * 1000;
   const FETCH_TIMEOUT_MS = 2000;
+  const REMOTE_INDEX_URL_DEFAULT = 'https://raw.githubusercontent.com/zaharenok/jevski/main/skills/index.json';
+  const REMOTE_TTL_MS = 24 * 60 * 60 * 1000;
+  const REMOTE_MAX_SKILLS = 50;
   const MAX_INDEX_ENTRIES = 200;
   const MAX_SKILLS = 50;
   const SAFE_SKILL_PATH_RE = /^skills\/[a-z0-9-]+\/[a-z0-9-]+\/skill\.json$/;
@@ -301,6 +304,10 @@
     let builtinErrors = [];
     let storeRecords = [];
     let storeError = null;
+    let remoteRecords = [];
+    let remoteState = 'idle'; // idle | fresh | ok | failed | off | cached
+    let remoteFetchedAt = 0;
+    let remoteErrors = [];
     let recordsGeneration = 0;
     let contextCache = new Map();
     let lastGoodByKey = new Map();
@@ -349,6 +356,7 @@
     }
 
     function resolveUrl(path) {
+      if (/^https?:\/\//i.test(String(path))) return path; // absolute remote URLs pass through
       if (typeof options.resolveUrl === 'function') return options.resolveUrl(path);
       if (typeof chrome !== 'undefined' && chrome && chrome.runtime && typeof chrome.runtime.getURL === 'function') {
         try { return chrome.runtime.getURL(path); } catch {}
@@ -508,6 +516,27 @@
         if (rec.source === 'builtin') rec.source = 'community'; // store cannot mint built-ins
         map.set(id, rec);
       }
+      // Remote catalog: override a BUNDLED skill only on a strictly higher
+      // semver; user toggles (enabled/pinned) carry over. User/community
+      // records in the store always win over remote.
+      for (const rem of remoteRecords) {
+        const id = rem.skill.id;
+        const existing = map.get(id);
+        if (!existing) {
+          const rec = cloneRecord(rem);
+          if (rec) { if (rec.source === 'builtin') rec.source = 'community'; map.set(id, rec); }
+          continue;
+        }
+        if (existing.source !== 'builtin') continue;
+        if (!semverGreater(rem.skill.version, existing.skill.version)) continue;
+        const rec = cloneRecord(rem);
+        if (!rec) continue;
+        rec.source = 'community';
+        rec.enabled = existing.enabled;
+        rec.pinned = existing.pinned;
+        rec.updatedAt = Math.max(rec.updatedAt, existing.updatedAt);
+        map.set(id, rec);
+      }
       return [...map.values()];
     }
 
@@ -555,6 +584,7 @@
             storeError = err && err.message ? err.message : String(err);
           }
           await refreshStore();
+          await loadRemoteCache();
         } catch (err) {
           initError = err && err.message ? err.message : String(err);
         }
@@ -799,6 +829,12 @@
         builtinErrors: builtinErrors.slice(0, 10),
         storedCount: storeRecords.length,
         storeError: storeError || null,
+        remote: {
+          state: remoteState,
+          count: remoteRecords.length,
+          fetchedAt: remoteFetchedAt || null,
+          errors: remoteErrors.slice(0, 5)
+        },
         generation: recordsGeneration,
         cache: {
           size: contextCache.size,
@@ -810,11 +846,115 @@
       };
     }
 
+    // ── Remote catalog (v0.2.106, hybrid) ──
+    // GitHub raw index is the update channel; the BUNDLED catalog stays the
+    // always-present base. Remote records override a bundled skill only on a
+    // strictly higher semver; user toggles (enabled/pinned) survive. Fetch
+    // failures keep the last good cache — runs never block on the network.
+    function remoteAdapter() {
+      return typeof options.remoteCache === 'object' && options.remoteCache ? options.remoteCache : null;
+    }
+    function semverGreater(a, b) {
+      const pa = String(a || '').split('.'), pb = String(b || '').split('.');
+      if (pa.length !== 3 || pb.length !== 3) return false;
+      for (let i = 0; i < 3; i++) {
+        const x = parseInt(pa[i], 10), y = parseInt(pb[i], 10);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+        if (x !== y) return x > y;
+      }
+      return false;
+    }
+    async function loadRemoteCache() {
+      const adapter = remoteAdapter();
+      if (!adapter || typeof adapter.load !== 'function') return;
+      try {
+        const cached = await adapter.load();
+        if (!cached || typeof cached !== 'object') return;
+        remoteFetchedAt = Number(cached.fetchedAt) || 0;
+        const list = Array.isArray(cached.records) ? cached.records : [];
+        const next = [];
+        for (const raw of list.slice(0, REMOTE_MAX_SKILLS)) {
+          const rec = normalizeStoredRecord(raw);
+          if (rec) next.push(rec);
+        }
+        remoteRecords = next;
+        if (remoteRecords.length) {
+          remoteState = 'cached';
+          recordsGeneration++;
+          invalidateCache();
+        }
+      } catch { /* cache is an optimization — ignore */ }
+    }
+    async function refreshRemoteSkills(force = false) {
+      const adapter = remoteAdapter();
+      if (!adapter || typeof adapter.save !== 'function') {
+        remoteState = 'off';
+        return { skipped: 'no-adapter' };
+      }
+      if (!force && remoteFetchedAt && now() - remoteFetchedAt < REMOTE_TTL_MS) {
+        remoteState = 'fresh';
+        return { skipped: 'ttl', fetchedAt: remoteFetchedAt };
+      }
+      const indexUrl = String(options.remoteIndexUrl || REMOTE_INDEX_URL_DEFAULT);
+      const base = indexUrl.replace(/index\.json$/, '');
+      remoteErrors = [];
+      try {
+        const rawIndex = await fetchJson(indexUrl);
+        if (!isPlainObject(rawIndex) || !Array.isArray(rawIndex.skills)) {
+          throw new Error('index: expected {"skills":[...]}');
+        }
+        const paths = rawIndex.skills
+          .filter(p => safeSkillPath(p))
+          .slice(0, REMOTE_MAX_SKILLS);
+        const m = modules();
+        const core = m.JevSkills;
+        const results = await Promise.all(paths.map(async p => {
+          try {
+            const skill = await fetchJson(base + p);
+            const verdict = core.validate(skill);
+            if (!verdict || verdict.ok !== true) return null;
+            const rec = core.createRecord(skill, 'community');
+            if (!rec || !rec.skill || !safeId(rec.skill.id)) return null;
+            const skillSafe = sanitizeSkill(skill);
+            if (!skillSafe) return null;
+            return {
+              ...cloneRecord(rec),
+              skill: skillSafe,
+              source: 'community',
+              status: 'verified',
+              enabled: true,
+              updatedAt: now()
+            };
+          } catch (err) {
+            remoteErrors.push(p + ': ' + (err && err.message ? err.message : String(err)));
+            return null;
+          }
+        }));
+        remoteRecords = results.filter(Boolean);
+        remoteFetchedAt = now();
+        remoteState = 'ok';
+        try {
+          await adapter.save({ fetchedAt: remoteFetchedAt, records: remoteRecords });
+        } catch (err) {
+          remoteErrors.push('cache save: ' + (err && err.message ? err.message : String(err)));
+        }
+        recordsGeneration++;
+        invalidateCache();
+        return { ok: true, count: remoteRecords.length, errors: remoteErrors.length };
+      } catch (err) {
+        remoteState = 'failed';
+        remoteErrors.push('index: ' + (err && err.message ? err.message : String(err)));
+        return { ok: false, error: remoteErrors[0] || 'remote fetch failed' };
+      }
+    }
+
     return {
       init,
       contextFor,
       panelRequest,
       status,
+      refreshRemoteSkills,
+      loadRemoteCache,
       classifyTask,
       invalidateCache,
       summarizeContext,

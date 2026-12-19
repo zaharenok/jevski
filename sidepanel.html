@@ -319,6 +319,15 @@
     </div>
 
     <div class="field">
+      <label>SKILL UPDATES</label>
+      <select id="input-skill-updates">
+        <option value="online">Online — refresh catalog from GitHub (24h)</option>
+        <option value="bundled">Bundled only — offline</option>
+      </select>
+      <span class="hint">Site skills refresh from the public catalog (github.com/zaharenok/jevski) without extension updates. Bundled skills always stay as the fallback — offline still works.</span>
+    </div>
+
+    <div class="field">
       <label>JEVSKI RELAY (paid)</label>
       <input type="text" id="input-relay-url" placeholder="https://relay.jevski.com">
       <span class="hint">Paid users: route z.ai/TypeSafe through the Jevski relay — real API keys stay on the server, only the Jevski key is used. Leave empty to call APIs directly.</span>

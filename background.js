@@ -93,6 +93,7 @@ const Storage = {
         voiceLanguage: 'ru-RU',
         voiceInstruction: '',
         predictEnabled: true,
+        skillUpdates: 'online',
         ...(result.jev_settings || {})
       };
     } catch (err) {
@@ -174,12 +175,47 @@ function getSkillRuntime() {
   if (_skillRuntime) return _skillRuntime;
   if (typeof JevSkillRuntime === 'undefined' || !JevSkillRuntime || typeof JevSkillRuntime.createRuntime !== 'function') return null;
   try {
-    _skillRuntime = JevSkillRuntime.createRuntime();
+    _skillRuntime = JevSkillRuntime.createRuntime({
+      // Remote catalog cache (v0.2.106): GitHub raw index → chrome.storage.
+      // Bundled skills remain the always-present base; remote only upgrades.
+      remoteCache: {
+        load: async () => {
+          try {
+            const r = await chrome.storage.local.get('jev_skill_remote');
+            return r?.jev_skill_remote || null;
+          } catch { return null; }
+        },
+        save: async (obj) => {
+          try { await chrome.storage.local.set({ jev_skill_remote: obj }); } catch { /* cache only */ }
+        }
+      }
+    });
   } catch (err) {
     console.warn('[BG] Skills runtime init failed:', err?.message || err);
     _skillRuntime = null;
   }
   return _skillRuntime;
+}
+
+// Remote skill catalog refresh — fire-and-forget after SW start; gated by the
+// skillUpdates setting ('bundled' = offline mode, remote layer off).
+async function refreshRemoteSkillCatalog(force = false) {
+  try {
+    const rt = getSkillRuntime();
+    if (!rt || typeof rt.refreshRemoteSkills !== 'function') return null;
+    const s = await Storage.getSettings();
+    if (s.skillUpdates === 'bundled') {
+      JevLog('SKILLS', 'remote skill updates off — bundled catalog only');
+      return { skipped: 'off' };
+    }
+    const res = await rt.refreshRemoteSkills(force);
+    JevLog('SKILLS', `remote catalog: ${res.ok ? 'updated ' + res.count : res.skipped ? 'skipped (' + res.skipped + ')' : 'failed — last good kept'}`,
+      { errors: res.errors || undefined, fetchedAt: res.fetchedAt || undefined });
+    return res;
+  } catch (err) {
+    JevLog('SKILLS', 'remote refresh error', { error: err.message }, 'warn');
+    return null;
+  }
 }
 
 function emptySkillContext(reason = 'unavailable') {
@@ -5664,6 +5700,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
 
+        case 'SKILLS_REFRESH_REMOTE': {
+          // Panel forced refresh (settings toggle switched to online / user
+          // pressed refresh): runs with force, bypassing the 24h TTL.
+          refreshRemoteSkillCatalog(true).then(res => {
+            sendResponse({ success: !!res, result: res || null });
+          }).catch(err => {
+            sendResponse({ success: false, error: err.message });
+          });
+          break;
+        }
+
         case 'PREDICT_INPUT': {
           // v0.2.94: prompt prediction (Skydive-style). mode 'complete' — the
           // user is mid-typing, ghost-finish their sentence; mode 'suggest' —
@@ -6780,3 +6827,6 @@ chrome.tabs.onActivated?.addListener?.(({ tabId }) => {
 });
 
 console.log('[BG] Jevski service worker loaded');
+// Remote skill catalog refresh — deferred so it never delays first paint or
+// an immediate task; failures are silent (bundled catalog keeps working).
+setTimeout(() => { refreshRemoteSkillCatalog(false).catch(() => {}); }, 4000);

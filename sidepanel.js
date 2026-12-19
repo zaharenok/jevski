@@ -47,6 +47,7 @@
   const inputVoiceName = document.getElementById('input-voice-name');
   const inputVoiceLanguage = document.getElementById('input-voice-language');
   const inputVoiceInstruction = document.getElementById('input-voice-instruction');
+  const inputSkillUpdates = document.getElementById('input-skill-updates');
   const inputLlmProvider = document.getElementById('input-llm-provider');
   const inputModel = document.getElementById('input-model');
   const inputApiBaseUrl = document.getElementById('input-api-base-url');
@@ -447,6 +448,10 @@
           inputVoiceLanguage.value = s.voiceLanguage || '';
           inputVoiceInstruction.value = s.voiceInstruction || '';
         }
+        // Skill update mode (v0.2.106)
+        if (inputSkillUpdates) {
+          inputSkillUpdates.value = s.skillUpdates === 'bundled' ? 'bundled' : 'online';
+        }
       }
 
       // Load MCP URL
@@ -508,7 +513,8 @@
             voiceName: inputVoiceName.value.trim(),
             voiceLanguage: inputVoiceLanguage.value.trim(),
             voiceInstruction: inputVoiceInstruction.value.trim()
-          } : {})
+          } : {}),
+          ...(inputSkillUpdates ? { skillUpdates: inputSkillUpdates.value === 'bundled' ? 'bundled' : 'online' } : {})
         }
       });
 
@@ -1448,6 +1454,27 @@
       if (!inputVoiceName.value.trim()) inputVoiceName.value = d.voice;
     });
   }
+
+  // Switching skill updates to online triggers an immediate forced refresh
+  inputSkillUpdates?.addEventListener('change', () => {
+    if (inputSkillUpdates.value === 'online') {
+      settingsStatus.textContent = 'Refreshing the skill catalog…';
+      settingsStatus.style.color = '#00ff41';
+      sendMessage({ type: 'SKILLS_REFRESH_REMOTE' })
+        .then(res => {
+          if (res?.success && res.result?.ok) {
+            settingsStatus.textContent = `✓ Catalog updated — ${res.result.count} remote skills`;
+          } else if (res?.success) {
+            settingsStatus.textContent = `Catalog not updated (${res.result?.skipped || res.result?.error || 'unknown'})`;
+          } else {
+            settingsStatus.textContent = `✗ ${res?.error || 'Refresh failed'}`;
+          }
+          settingsStatus.style.color = '#00ff41';
+          setTimeout(() => { settingsStatus.textContent = ''; }, 3000);
+        })
+        .catch(() => {});
+    }
+  });
 
   // ── Prompt prediction (v0.2.94, Skydive-style) ───────────────────────
   // While typing: ghost-finish the sentence inline (Tab / → at end accepts,
