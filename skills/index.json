@@ -1,0 +1,22 @@
+{
+  "skills": [
+    "skills/core/mouse-control/skill.json",
+    "skills/core/keyboard/skill.json",
+    "skills/core/drag-drop/skill.json",
+    "skills/tasks/drawing/skill.json",
+    "skills/tasks/form-filling/skill.json",
+    "skills/tasks/data-extraction/skill.json",
+    "skills/tasks/research/skill.json",
+    "skills/tasks/price-comparison/skill.json",
+    "skills/sites/excalidraw/skill.json",
+    "skills/sites/google-search/skill.json",
+    "skills/sites/google-sheets/skill.json",
+    "skills/sites/google-docs/skill.json",
+    "skills/sites/google-maps/skill.json",
+    "skills/sites/youtube/skill.json",
+    "skills/sites/amazon/skill.json",
+    "skills/sites/booking/skill.json",
+    "skills/sites/wordpress/skill.json",
+    "skills/sites/oebb/skill.json"
+  ]
+}

@@ -1,0 +1,1278 @@
+(() => {
+  'use strict';
+  if (window.__jevSnapshotReady) return;
+  window.__jevSnapshotReady = true;
+
+  // ── Settling: wait for network + DOM quiet before snapshotting ──
+  // Inspired by jev-browser: reduces unnecessary snapshots and API calls
+  window.__jevSettleState = { inflight: new Map(), lastMutation: Date.now() };
+  let __jevBoundsCache = null;
+
+  // Track network requests
+  const origFetch = window.fetch;
+  window.fetch = function(...args) {
+    const id = Symbol('req');
+    window.__jevSettleState.inflight.set(id, Date.now());
+    return origFetch.apply(this, args).finally(() => window.__jevSettleState.inflight.delete(id));
+  };
+
+  // Track DOM mutations
+  const mo = new MutationObserver(recs => {
+    if (recs.some(r => r.attributeName !== 'data-jev-i' && !r.target.closest?.('#__jev-overlay, #__jev-hint-host'))) {
+      window.__jevSettleState.lastMutation = Date.now();
+      __jevBoundsCache = null;
+    }
+  });
+  if (document.body) mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+
+  // Wait for network + DOM to be quiet
+  async function settle({ quiet = 400, max = 8000 } = {}) {
+    await Promise.resolve(); // Let pending mutation records update the quiet interval.
+    const t0 = Date.now();
+    while (Date.now() - t0 < max) {
+      const now = Date.now();
+      const net = [...window.__jevSettleState.inflight.values()].filter(t => now - t < 5000).length;
+      const idle = now - window.__jevSettleState.lastMutation;
+      if (net === 0 && idle >= quiet) return Date.now() - t0;
+      await new Promise(r => setTimeout(r, 100));
+    }
+    return Date.now() - t0;
+  }
+
+  // ── Page diff: track changes between snapshots ──
+  window.__jevLastSnapshot = null;
+
+  function pageDiff(oldSnap, newSnap) {
+    if (!oldSnap) return null;
+    const diff = { added: [], removed: [], changed: [], url: null, metrics: {} };
+
+    // URL change
+    if (oldSnap.url !== newSnap.url) diff.url = `${oldSnap.url} -> ${newSnap.url}`;
+
+    // Element changes
+    const oldActions = new Map((oldSnap.actions || []).map(a => [a.id, a]));
+    const newActions = new Map((newSnap.actions || []).map(a => [a.id, a]));
+
+    for (const [id, newA] of newActions) {
+      const oldA = oldActions.get(id);
+      if (!oldA) { diff.added.push({ id, label: newA.label, kind: newA.kind }); continue; }
+      if (oldA.value !== newA.value || oldA.checked !== newA.checked) {
+        diff.changed.push({ id, label: newA.label, from: { value: oldA.value, checked: oldA.checked }, to: { value: newA.value, checked: newA.checked } });
+      }
+    }
+
+    for (const [id, oldA] of oldActions) {
+      if (!newActions.has(id)) diff.removed.push({ id, label: oldA.label, kind: oldA.kind });
+    }
+
+    // Metrics
+    diff.metrics = { textLength: { from: (oldSnap.text || '').length, to: (newSnap.text || '').length } };
+
+    return diff;
+  }
+
+  // ── Core snapshot function (returns DOM state) ──
+  async function runSnapshot(options = {}) {
+    __jevShowCursorAt(innerWidth / 2, innerHeight / 2); // green cursor on every snapshot (v0.2.61)
+    // Settle before snapshotting if requested
+    if (options.settle !== false) await settle({ quiet: options.quiet || 400, max: options.maxSettle || 3000 });
+    if (!document.body) return null;
+    const cache = window.__jevFast ||= {ids:new WeakMap(), nodes:new Map(), next:1};
+    const identity = e => {
+      if (!cache.ids.has(e)) cache.ids.set(e,cache.next++);
+      const id=cache.ids.get(e); cache.nodes.set(id,e); return id;
+    };
+    for (const [id,e] of cache.nodes) if (!e.isConnected) cache.nodes.delete(id);
+    cache.formIds ||= new WeakMap();
+    const formNode = e => {
+      if (!cache.formIds.has(e)) cache.formIds.set(e, cache.next++);
+      return cache.formIds.get(e);
+    };
+    const safe = e => !['password','file','hidden'].includes(e.type);
+    const visible = e => !e.closest('[aria-hidden="true"],[inert]') &&
+      e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});
+    const clean = (s, n = 80) => (s || "").replace(/\s+/g, " ").trim().slice(0, n);
+    const googleHost = /^(?:www\.)?google\.(?:com|at|de)$/i.test(location.hostname);
+    const googleSerp = googleHost && /^\/search\/?$/.test(location.pathname);
+    const AD_SEL = '[data-text-ad],[data-ad],[data-ad-slot],#tads,#tadsb,#bottomads,#tvcap,.ads-ad';
+    const isSearchField = (e, rname, label) => {
+      if (!['INPUT','TEXTAREA'].includes(e.tagName) || !['textbox','searchbox','combobox'].includes(rname)) return false;
+      if (e.readOnly || e.getAttribute('aria-readonly') === 'true') return false;
+      if (e.type === 'search' || rname === 'searchbox') return true;
+      if (e.getAttribute('name') === 'q') {
+        const f = e.form;
+        if (googleHost || (f && (f.getAttribute('role') === 'search' ||
+          /search/i.test(f.getAttribute('action') || '') ||
+          !!f.querySelector('input[type="search"],[role="searchbox"]')))) return true;
+      }
+      return /(?:^|[\s_.:/-])(?:search|поиск|искать|найти|suchen|suche)(?:$|[\s_.:/-])/i.test(label || '');
+    };
+    const isOrganicResultLink = e => {
+      const raw = e.getAttribute('href') || '';
+      if (!raw || raw === '#' || e.closest(AD_SEL) ||
+          e.closest('nav,[role="navigation"],header,footer')) return false;
+      let u;
+      try { u = new URL(e.href, location.href); } catch { return false; }
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+      if (/(?:^|\.)googleadservices\.com$/i.test(u.hostname)) return false;
+      if (/^(?:www\.)?google\.(?:com|at|de)$/i.test(u.hostname) && u.pathname !== '/url') return false;
+      const heading = e.querySelector('h3,[role="heading"]') || e.closest('h3,[role="heading"]');
+      if (!heading || !visible(heading)) return false;
+      const hr = heading.getBoundingClientRect();
+      return hr.width > 0 && hr.height > 0;
+    };
+    const name = (e,seen=new Set()) => {
+      if (!e || seen.has(e)) return '';
+      seen.add(e);
+      // 1. aria-labelledby
+      const referenced=(e.getAttribute('aria-labelledby')||'').split(/\s+/)
+        .map(id=>name(document.getElementById(id),seen)).filter(Boolean).join(' ');
+      if (referenced) return clean(referenced);
+      // 2. aria-label
+      const ariaLabel = e.getAttribute('aria-label');
+      if (ariaLabel) return clean(ariaLabel);
+      // 3. <label for=""> references
+      const labels = [...(e.labels||[])];
+      if (labels.length) return clean(labels.map(l=>name(l,seen)).filter(Boolean).join(' '));
+      // 4. Button values
+      if (['button','submit','reset'].includes(e.type) && e.value) return clean(e.value);
+      // 5. Image alt, title attributes
+      if (e.getAttribute('alt')) return clean(e.getAttribute('alt'));
+      // 6. Inner text for non-input elements
+      if (e.tagName !== 'INPUT') {
+        const text = [...e.childNodes].map(n=>n.nodeType===3 ? n.textContent :
+          n.nodeType===1 && n.getAttribute('aria-hidden')!=='true' ? name(n,seen) : '').join(' ').trim();
+        if (text) return clean(text);
+      }
+      // 7. Title, placeholder, name
+      return clean(e.getAttribute('title') || e.getAttribute('placeholder') || e.getAttribute('name') || '');
+    };
+    const roles=['button','link','checkbox','radio','switch','tab','menuitem','menuitemradio',
+      'option','gridcell','combobox','textbox','searchbox','spinbutton',
+      'slider','combobox','listbox','treeitem','tree','treegrid',
+      'menuitemcheckbox','menuitemradio','scrollbar','progress','meter'];
+    // Enhanced selector - more element types including cursor:pointer divs and table headers
+    const selector='a[href],button,input:not([type=hidden]),textarea,select,summary,[contenteditable="true"],'+
+      '[role="button"],[role="link"],[role="menuitem"],[role="menuitemcheckbox"],[role="tab"],'+
+      '[role="checkbox"],[role="radio"],[role="switch"],[role="option"],[role="combobox"],'+
+      '[role="textbox"],[role="searchbox"],[role="slider"],[role="scrollbar"],'+
+      '[onclick],[oncontextmenu],[ondblclick],[draggable="true"],[tabindex]:not([tabindex="-1"])';
+    const role = e => {
+      const explicit=e.getAttribute('role');
+      if (roles.includes(explicit)) return explicit;
+      if (e.tagName==='BUTTON' || e.tagName==='SUMMARY') return 'button';
+      if (e.tagName==='A') return 'link';
+      if (e.tagName==='SELECT') return 'combobox';
+      if (e.tagName==='TEXTAREA' || e.isContentEditable) return 'textbox';
+      if (e.tagName==='INPUT') {
+        if (['checkbox','radio'].includes(e.type)) return e.type;
+        if (['button','submit','reset','image'].includes(e.type)) return 'button';
+        if (e.type==='search') return 'searchbox';
+        if (e.type==='number') return 'spinbutton';
+        if (['text','email','url','tel'].includes(e.type)) return 'textbox';
+      }
+      return null;
+    };
+    cache.pageKey=()=>[performance.timeOrigin,location.href,scrollX,scrollY,innerWidth,innerHeight,
+      [...document.querySelectorAll('input,textarea,select')].filter(safe)
+        .map(e=>[identity(e),e.value,e.checked,e.selectedIndex,e.disabled,e.readOnly])];
+    cache.guard=e=>{
+      if (!e?.isConnected || !visible(e)) return null;
+      const scope=e.closest('form,dialog,[role="dialog"],article,li,tr,[role="row"]') || e.parentElement;
+      return [identity(e),role(e),name(e),e.value??null,e.checked??null,e.selectedIndex??null,
+        e.readOnly??null,e.matches(':disabled'),e.getAttribute('aria-disabled'),
+        e.getAttribute('aria-expanded'),e.getAttribute('aria-checked'),e.getAttribute('aria-selected'),
+        e.getAttribute('href'),scope?.innerText?.slice(0,6000)||''];
+    };
+    const actions=[];
+    // Collect all elements including cursor:pointer divs and table headers
+    const allElements = [];
+    const walk = root => { for (const el of root.querySelectorAll("*")) { allElements.push(el); if (el.shadowRoot) walk(el.shadowRoot); } };
+    walk(document);
+
+    for (const e of allElements) {
+      // Check if element matches our selector or is a cursor:pointer div/table header
+      let matchesSelector = false;
+      try { matchesSelector = e.matches(selector); } catch {}
+
+      // Also detect cursor:pointer divs/spans (JS-bound clickables)
+      if (!matchesSelector) {
+        const tag = e.tagName?.toLowerCase();
+        if (tag && !['html','body','label','svg','path'].includes(tag) && e.parentElement) {
+          const cur = getComputedStyle(e).cursor;
+          const parentCur = getComputedStyle(e.parentElement).cursor;
+          if (cur === 'pointer' && parentCur !== 'pointer' && !e.parentElement.closest('a, button, [role=button]')) {
+            matchesSelector = true;
+          }
+        }
+        // Table headers (often sortable)
+        if (tag === 'th' && e.closest('thead')) matchesSelector = true;
+      }
+
+      if (!matchesSelector) continue;
+      if (!safe(e) || !visible(e) || e.matches(':disabled') || e.closest('[aria-disabled="true"]')) continue;
+      const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2, rname=role(e);
+      if (!rname || r.width<=0 || r.height<=0 || x<0 || y<0 || x>=innerWidth || y>=innerHeight) continue;
+      if (rname==='gridcell' && e.querySelector('button,[role="button"]')) continue;
+      // Handle styled checkboxes/radios - check if real input is hidden behind label
+      let hit = e;
+      const type = e.getAttribute('type');
+      if ((type === 'checkbox' || type === 'radio') && !visible(e)) {
+        const lab = [...(e.labels || [])].find(l => visible(l));
+        if (lab) hit = lab;
+        else continue;
+      }
+
+      const base={node:identity(hit),role:rname,label:name(hit)||rname,
+        rect:{x:r.x,y:r.y,w:r.width,h:r.height}};
+      // Surface link/media URLs — agents can read hrefs directly instead of clicking
+      if (hit.tagName==='A' && hit.href) base.href = hit.href;
+      else if (['IMG','SOURCE','VIDEO','IFRAME'].includes(hit.tagName) && (hit.currentSrc||hit.src)) base.src = hit.currentSrc||hit.src;
+      // Form + search metadata only (no HTML, no extra field values)
+      if (e.form) base.formNode = formNode(e.form);
+      if ((e.tagName==='BUTTON' && e.type==='submit') ||
+          (e.tagName==='INPUT' && (e.type==='submit' || e.type==='image'))) base.isSubmit = true;
+      if (isSearchField(e, rname, base.label)) base.isSearchInput = true;
+      if (googleSerp && rname==='link' && e.tagName==='A' && isOrganicResultLink(e)) base.isSearchResult = true;
+      for (const key of ['checked','selected','expanded','disabled','busy','sorted']) {
+        const value=e.getAttribute('aria-'+key);
+        if (value!==null) base[key]=value;
+      }
+      if (['checkbox','radio'].includes(e.type)) base.checked=String(e.checked);
+      if (e.disabled) base.disabled = true;
+      if (e.getAttribute('aria-busy') === 'true') base.busy = true;
+      // Sort state from aria-sort or class
+      const srt = e.getAttribute('aria-sort') || String(e.className || '').match(/sort\w*?(asc|desc|up|down)/i)?.[1];
+      if (srt && srt !== 'none') base.sorted = /asc|up/i.test(srt) ? 'ascending' : /desc|down/i.test(srt) ? 'descending' : srt;
+
+      if (e.tagName==='SELECT') {
+        for (const o of e.options) if (!o.selected && !o.disabled && !o.closest('optgroup[disabled]'))
+          actions.push({...base,kind:'select',value:o.value,
+            current_value:[...e.selectedOptions].map(o=>o.label).join(', '),label:base.label+' → '+o.label});
+      } else {
+        const editable=!e.readOnly && e.getAttribute('aria-readonly')!=='true' &&
+          (['textbox','searchbox','spinbutton'].includes(rname) ||
+            (rname==='combobox' && ['INPUT','TEXTAREA'].includes(e.tagName)));
+        const value='value' in e ? String(e.value) :
+          e.isContentEditable || rname==='combobox' ? e.innerText.trim() : '';
+        actions.push({...base,kind:editable?'fill':'click',value});
+        if (editable) actions.push({...base,kind:'click',value,label:'Open '+base.label});
+      }
+    }
+    const words=[], walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+    const range=document.createRange(); let node,length=0;
+    while ((node=walker.nextNode()) && length<6000) {
+      const value=node.textContent.trim(), parent=node.parentElement;
+      if (!value || !parent || parent.closest('script,style,noscript,template') || !visible(parent)) continue;
+      range.selectNodeContents(node); const r=range.getBoundingClientRect();
+      if (r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight && r.right>0 && r.left<innerWidth) {
+        words.push(value); length+=value.length;
+      }
+    }
+    const text=words.join('\n').slice(0,6000), height=document.documentElement.scrollHeight;
+    const page_key=cache.pageKey(), guards={};
+    for (const a of actions) if (!(a.node in guards)) guards[a.node]=cache.guard(cache.nodes.get(a.node));
+    const semantics=actions.map(({rect,...action})=>action);
+    const marker=[performance.timeOrigin,location.href,scrollX,scrollY,innerWidth,innerHeight,
+      document.title,text,semantics,page_key[6]];
+    // Two-stage element selection for large pages
+    const MAX_SINGLE = 100; // Max elements for single-stage selection
+    const GROUP_SIZE = 20;  // Elements per group for two-stage
+
+    if (actions.length > MAX_SINGLE) {
+      // Keep original IDs: search evidence must refer to the same nodes as the groups.
+      actions.forEach((a, i) => a.id = 'e' + (i + 1));
+      const searchActions = [];
+      if (googleSerp || (googleHost && location.pathname === '/')) {
+        const forms = new Set(actions.filter(a => a.isSearchInput && a.formNode).map(a => a.formNode));
+        for (const a of actions) {
+          if (a.isSearchInput || a.isSearchResult || (a.isSubmit && forms.has(a.formNode))) searchActions.push(a);
+        }
+      }
+      // Create groups of consecutive elements
+      const groups = [];
+      for (let k = 0; k < actions.length; k += GROUP_SIZE) {
+        const groupEls = actions.slice(k, k + GROUP_SIZE);
+        const summary = groupEls.map(a => (a.label || a.role || '').slice(0, 24)).join(' | ').slice(0, 200);
+        groups.push({ g: groups.length, summary, indices: groupEls.map(a => a.id) });
+      }
+      // Return lightweight state for group selection
+      const lite = { url: location.href, title: document.title, text: text.slice(0, 1000), groups, metrics: { elements: actions.length } };
+      return { url: location.href, title: document.title, w: innerWidth, h: innerHeight, text,
+        scroll: { y: scrollY, height }, actions: [], searchActions, marker, page_key, guards,
+        omitted_actions: actions.length, two_stage: true, groups, lite };
+    }
+
+    const omitted_actions=Math.max(0,actions.length-250);
+    actions.splice(250);
+    actions.forEach((a,i)=>a.id='e'+(i+1));
+    const snap = {url:location.href,title:document.title,w:innerWidth,h:innerHeight,text,
+      scroll:{y:scrollY,height},actions,marker,page_key,guards,omitted_actions,two_stage: false};
+
+    // Track diff from previous snapshot
+    const diff = pageDiff(window.__jevLastSnapshot, snap);
+    window.__jevLastSnapshot = snap;
+
+    return { ...snap, diff };
+  }
+
+  // ── Visible second-cursor overlay (computer-use style) ──
+  let __jevCursorEl = null;
+  const __jevReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  function __jevOverlay() {
+    let ov = document.getElementById('__jev-overlay');
+    if (!ov) {
+      ov = document.createElement('div');
+      ov.id = '__jev-overlay';
+      ov.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
+      (document.body || document.documentElement).appendChild(ov);
+    }
+    return ov;
+  }
+
+  function __jevRing(ov, r) {
+    const ring = document.createElement('div');
+    ring.style.cssText =
+      `position:absolute;left:${r.x - 3}px;top:${r.y - 3}px;width:${r.width + 6}px;height:${r.height + 6}px;` +
+      `border:2px solid #00ff41;border-radius:4px;box-shadow:0 0 0 3px rgba(0,255,65,.25),0 0 12px rgba(0,255,65,.5);` +
+      'transition:opacity .45s;opacity:1;';
+    ov.appendChild(ring);
+    requestAnimationFrame(() => requestAnimationFrame(() => { ring.style.opacity = '0'; }));
+    setTimeout(() => ring.remove(), 1000);
+  }
+
+  const __jevCursorSize = 28;
+
+  function __jevRipple(ov, x, y) {
+    const rp = document.createElement('div');
+    rp.style.cssText =
+      `position:absolute;left:${x - 7}px;top:${y - 7}px;width:14px;height:14px;` +
+      'border:2px solid #00ff41;border-radius:50%;box-shadow:0 0 8px rgba(0,255,65,.6);' +
+      'transition:transform .4s ease-out, opacity .4s ease-out;opacity:.9;';
+    ov.appendChild(rp);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      rp.style.transform = 'scale(3.2)';
+      rp.style.opacity = '0';
+    }));
+    setTimeout(() => rp.remove(), 600);
+  }
+
+  const __jevEaseInOut = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+
+  // Quadratic Bézier flight (arc), slight tilt along the tangent
+  function __jevAnimateArc(el, from, ctrl, to, done) {
+    __jevCancelScan(); // a real operation takes over from the reading scan
+    if (el._anim) cancelAnimationFrame(el._anim);
+    if (el._drift) { cancelAnimationFrame(el._drift); el._drift = null; el.style.marginLeft = el.style.marginTop = '0px'; }
+    const t0 = performance.now(), D = 520;
+    const step = now => {
+      const t = Math.min(1, (now - t0) / D), e = __jevEaseInOut(t), u = 1 - e;
+      const x = u * u * from.x + 2 * u * e * ctrl.x + e * e * to.x;
+      const y = u * u * from.y + 2 * u * e * ctrl.y + e * e * to.y;
+      const dx = 2 * u * (ctrl.x - from.x) + 2 * e * (to.x - ctrl.x);
+      const dy = 2 * u * (ctrl.y - from.y) + 2 * e * (to.y - ctrl.y);
+      const tilt = Math.max(-14, Math.min(14, Math.atan2(dy, dx) * 180 / Math.PI * 0.15));
+      el.style.left = x - __jevCursorSize / 2 + 'px';
+      el.style.top = y - __jevCursorSize / 2 + 'px';
+      el.style.transform = `rotate(${tilt}deg)`;
+      if (t < 1) el._anim = requestAnimationFrame(step);
+      else { el._anim = null; done(); }
+    };
+    el._anim = requestAnimationFrame(step);
+  }
+
+  // ── Cursor helpers (v0.2.61): single shared cursor element; nodeless ops
+  // (scroll, snapshots) park it at a viewport point — it lingers and drifts
+  // gently until the next operation repositions it. ──
+  function __jevEnsureCursor(ov) {
+    if (!__jevCursorEl || !__jevCursorEl.isConnected) {
+      __jevCursorEl = document.createElement('div');
+      __jevCursorEl.style.cssText =
+        `position:absolute;width:${__jevCursorSize}px;height:${__jevCursorSize}px;z-index:2147483647;` +
+        'filter:drop-shadow(0 0 6px rgba(0,255,65,.75)) drop-shadow(0 1px 2px rgba(0,0,0,.5));' +
+        'transition:transform .12s ease-out;will-change:left,top;';
+      __jevCursorEl.innerHTML =
+        `<svg width="${__jevCursorSize}" height="${__jevCursorSize}" viewBox="0 0 20 20">` +
+        '<path d="M3 1l13 8.5-5.8 1 3.3 6-2.6 1.4-3.3-6L3 17z" ' +
+        'fill="#00ff41" stroke="#000" stroke-width="1"/></svg>';
+      ov.appendChild(__jevCursorEl);
+    }
+    return __jevCursorEl;
+  }
+
+  // Gentle idle drift — fallback when there is nothing to read on screen.
+  // Cancelled by the next flight.
+  function __jevStartDrift(el) {
+    try {
+      if (!el || __jevReducedMotion()) return;
+      if (el._drift) cancelAnimationFrame(el._drift);
+      const t0 = performance.now();
+      const step = now => {
+        const t = (now - t0) / 1000;
+        el.style.marginLeft = (Math.sin(t * 1.7) * 3).toFixed(2) + 'px';
+        el.style.marginTop = (Math.cos(t * 1.3) * 3).toFixed(2) + 'px';
+        el._drift = requestAnimationFrame(step);
+      };
+      el._drift = requestAnimationFrame(step);
+    } catch { /* drift is cosmetic */ }
+  }
+
+  // ── Reading scan (v0.2.63) — between operations the cursor VISUALLY READS
+  // the page instead of hovering in place: it sweeps along visible text lines
+  // left→right in reading order (speed ∝ line width, saccade pauses between
+  // lines) and periodically dives onto interactive elements to "examine" them
+  // (hover ring + brief pause). Any real operation cancels the scan.
+  // v0.2.65: ONE calm pass per landing (≤8 text lines, ≤2 examined elements),
+  // then it settles into the gentle drift — the old while-loop re-sampled
+  // forever, so the cursor swept the page nonstop and looked chaotic.
+  const __jevScan = { token: 0 };
+
+  function __jevCancelScan() {
+    __jevScan.token++;
+    const el = __jevCursorEl;
+    if (el && el._scanSeg) { cancelAnimationFrame(el._scanSeg); el._scanSeg = null; }
+  }
+
+  // Linear eased segment move; resolves on arrival OR cancellation (never hangs)
+  function __jevScanTo(el, x, y, ms) {
+    return new Promise(res => {
+      const tx = Math.max(10, Math.min(x, innerWidth - 10));
+      const ty = Math.max(10, Math.min(y, innerHeight - 10));
+      const from = el._pos || { x: innerWidth / 2, y: innerHeight / 2 };
+      const token = __jevScan.token;
+      const t0 = performance.now();
+      const step = now => {
+        if (token !== __jevScan.token || !el.isConnected) { el._scanSeg = null; res(); return; }
+        const t = Math.min(1, (now - t0) / ms), e = __jevEaseInOut(t);
+        const cx = from.x + (tx - from.x) * e, cy = from.y + (ty - from.y) * e;
+        el.style.left = cx - __jevCursorSize / 2 + 'px';
+        el.style.top = cy - __jevCursorSize / 2 + 'px';
+        el._pos = { x: cx, y: cy };
+        if (t < 1) el._scanSeg = requestAnimationFrame(step);
+        else { el._scanSeg = null; res(); }
+      };
+      el._scanSeg = requestAnimationFrame(step);
+    });
+  }
+
+  const __jevPause = ms => new Promise(r => setTimeout(r, ms));
+
+  // Visible text lines (reading order) + interactive elements to examine.
+  // getClientRects returns viewport-relative coords — the overlay is fixed.
+  function __jevSampleScanPath() {
+    const pts = [];
+    try {
+      const vw = innerWidth, vh = innerHeight;
+      const inView = r => r.width > 8 && r.height > 4 && r.bottom > 8 && r.top < vh - 8 && r.right > 0 && r.left < vw;
+      const seen = new Set();
+      const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT, {
+        acceptNode(n) {
+          const p = n.parentElement;
+          if (!p) return NodeFilter.FILTER_REJECT;
+          const tag = p.tagName;
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEXTAREA') return NodeFilter.FILTER_REJECT;
+          if (!n.textContent || !n.textContent.trim()) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      });
+      const range = document.createRange();
+      let node, visited = 0, reads = 0;
+      while ((node = walker.nextNode()) && visited < 400 && reads < 8) {
+        visited++;
+        try {
+          range.selectNodeContents(node);
+          for (const r of range.getClientRects()) {
+            if (!inView(r)) continue;
+            const key = Math.round(r.left) + ':' + Math.round(r.top) + ':' + Math.round(r.width);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            pts.push({ kind: 'read', x1: r.left + 6, x2: Math.max(r.left + 6, r.right - 6), y: r.top + r.height / 2, w: r.width });
+            if (++reads >= 48) break;
+          }
+        } catch { /* range quirks — skip node */ }
+      }
+      // examine targets: visible interactive elements, capped
+      const sel = 'a[href],button,input,select,textarea,[role=button],[role=link],[onclick],[contenteditable="true"]';
+      const examines = [];
+      for (const e of Array.from(document.querySelectorAll(sel)).slice(0, 300)) {
+        const r = e.getBoundingClientRect();
+        if (!inView(r)) continue;
+        examines.push({ kind: 'examine', x: r.left + r.width / 2, y: r.top + r.height / 2, rect: { x: r.left, y: r.top, width: r.width, height: r.height } });
+        if (examines.length >= 2) break;
+      }
+      // interleave: an examine dive every ~5 read segments (reading cadence)
+      const path = [];
+      let eIdx = 0;
+      for (let i = 0; i < pts.length; i++) {
+        path.push(pts[i]);
+        if ((i + 1) % 5 === 0 && eIdx < examines.length) path.push(examines[eIdx++]);
+      }
+      while (eIdx < examines.length) path.push(examines[eIdx++]);
+      return path;
+    } catch { return pts; }
+  }
+
+  // Idle behavior: walk the scan path like someone reading the page.
+  function __jevStartScan(el) {
+    try {
+      if (!el || __jevReducedMotion()) return;
+      __jevCancelScan(); // restart cleanly
+      const token = __jevScan.token;
+      el.style.transform = 'none';
+      (async () => {
+        await __jevPause(250);
+        if (token !== __jevScan.token || !el.isConnected) return;
+        const path = __jevSampleScanPath();
+        if (!path.length) { __jevStartDrift(el); return; }
+        // single calm pass — no re-sampling loop (v0.2.65)
+        for (const seg of path) {
+          if (token !== __jevScan.token || !el.isConnected) return;
+          if (seg.kind === 'read') {
+            await __jevScanTo(el, seg.x1, seg.y, 170); // saccade to line start
+            await __jevScanTo(el, seg.x2, seg.y, Math.max(280, Math.min(1000, seg.w / 0.9))); // reading sweep
+            await __jevPause(70 + Math.random() * 110);
+          } else if (seg.kind === 'examine') {
+            await __jevScanTo(el, seg.x, seg.y, 350);
+            const ov = __jevOverlay();
+            if (token === __jevScan.token) __jevRing(ov, seg.rect);
+            el.style.transform = 'scale(.9)';
+            await __jevPause(220);
+            el.style.transform = 'scale(1)';
+            await __jevPause(160);
+          }
+        }
+        __jevStartDrift(el); // done reading — settle into gentle drift
+      })();
+    } catch { /* scan is cosmetic */ }
+  }
+
+  // Park the cursor at a viewport point (no element target). Non-blocking:
+  // the flight runs in the background so operations never wait on it.
+  function __jevShowCursorAt(x, y) {
+    try {
+      const ov = __jevOverlay();
+      const el = __jevEnsureCursor(ov);
+      const tx = Math.max(10, Math.min(x, innerWidth - 10));
+      const ty = Math.max(10, Math.min(y, innerHeight - 10));
+      const start = el._pos || { x: innerWidth / 2, y: innerHeight / 2 };
+      const land = () => { el._pos = { x: tx, y: ty }; el.style.opacity = '1'; __jevStartScan(el); };
+      if (__jevReducedMotion()) {
+        if (el._anim) cancelAnimationFrame(el._anim);
+        el.style.transform = 'none';
+        el.style.left = tx - __jevCursorSize / 2 + 'px';
+        el.style.top = ty - __jevCursorSize / 2 + 'px';
+        land();
+        return;
+      }
+      const dx = tx - start.x, dy = ty - start.y, dist = Math.hypot(dx, dy);
+      const k = dist < 24 ? 0 : Math.min(0.3, 90 / dist);
+      const ctrl = { x: (start.x + tx) / 2 - dy * k, y: (start.y + ty) / 2 + dx * k };
+      __jevAnimateArc(el, start, ctrl, { x: tx, y: ty }, land);
+    } catch { /* cursor is cosmetic — never block the operation */ }
+  }
+
+  async function flashTarget(node, kind) {
+    try {
+      __jevCancelScan(); // reading scan yields to a real target
+      const r = node.getBoundingClientRect();
+      const onScreen = r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+      if (!onScreen) return; // element scrolled out — click still fires, no animation
+      const ov = __jevOverlay();
+      __jevEnsureCursor(ov);
+      // element may predate this version (page survived an extension reload) — its inline
+      // transition for left/top would fight the rAF-driven flight
+      __jevCursorEl.style.transition = 'transform .12s ease-out';
+      const tx = r.x + r.width / 2, ty = r.y + r.height / 2;
+      const start = __jevCursorEl._pos || { x: innerWidth / 2, y: innerHeight / 2 };
+      if (__jevReducedMotion()) {
+        if (__jevCursorEl._anim) cancelAnimationFrame(__jevCursorEl._anim);
+        __jevCursorEl.style.transform = 'none';
+        __jevCursorEl.style.left = tx - __jevCursorSize / 2 + 'px';
+        __jevCursorEl.style.top = ty - __jevCursorSize / 2 + 'px';
+      } else {
+        // arc bows perpendicular to the travel line; apex grows with distance, capped
+        const dx = tx - start.x, dy = ty - start.y;
+        const dist = Math.hypot(dx, dy);
+        const k = dist < 24 ? 0 : Math.min(0.3, 90 / dist);
+        const ctrl = { x: (start.x + tx) / 2 - dy * k, y: (start.y + ty) / 2 + dx * k };
+        await new Promise(res => __jevAnimateArc(__jevCursorEl, start, ctrl, { x: tx, y: ty }, res));
+      }
+      __jevCursorEl._pos = { x: tx, y: ty };
+      if (!__jevReducedMotion() && kind !== 'click') __jevCursorEl.style.transform = 'rotate(0deg)';
+      if (kind === 'click' && !__jevReducedMotion()) {
+        __jevCursorEl.style.transform = 'scale(.72)';
+        setTimeout(() => { if (__jevCursorEl) __jevCursorEl.style.transform = 'scale(1)'; }, 130);
+        __jevRipple(ov, tx, ty);
+      }
+      __jevRing(ov, r);
+      __jevStartScan(__jevCursorEl); // resume reading the page after the action (v0.2.63)
+      await new Promise(res => setTimeout(res, 150));
+    } catch { /* overlay is cosmetic — never block the action */ }
+  }
+
+  // ── Canvas bounds (P0.1) ──
+  // Visible canvas rect + panels overlapping it + the largest unobscured
+  // working rect inside the canvas (all CSS px, viewport-relative).
+  // Recomputed lazily after window resize/scroll/DOM mutation; panels are
+  // detected from fixed/absolute/sticky/semantic overlay elements that paint
+  // over the canvas.
+
+  function __jevIntersectRects(a, b) {
+    const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+    const right = Math.min(a.x + a.width, b.x + b.width);
+    const bottom = Math.min(a.y + a.height, b.y + b.height);
+    if (right <= x || bottom <= y) return null;
+    return { x, y, width: right - x, height: bottom - y };
+  }
+
+  function __jevVisibleRect(el) {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+    let r;
+    try { r = el.getBoundingClientRect(); } catch { return null; }
+    if (!r || !(r.width > 0) || !(r.height > 0)) return null;
+    let cs;
+    try { cs = getComputedStyle(el); } catch { return null; }
+    if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' ||
+        parseFloat(cs.opacity == null ? '1' : cs.opacity) === 0) return null;
+    if (el.inert) return null;
+    if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return null;
+    const x = Math.max(r.left, 0), y = Math.max(r.top, 0);
+    const right = Math.min(r.right, innerWidth || 0), bottom = Math.min(r.bottom, innerHeight || 0);
+    if (right <= x || bottom <= y) return null;
+    return { x, y, width: right - x, height: bottom - y };
+  }
+
+  function __jevPanelPaint(el, cs) {
+    const bg = cs.backgroundColor || '';
+    if (bg.startsWith('rgb')) {
+      const m = bg.match(/rgba?\(([^)]+)\)/);
+      if (m) {
+        const parts = m[1].split(',').map(s => parseFloat(s));
+        const alpha = parts.length >= 4 ? parts[3] : 1;
+        if (alpha > 0) return true;
+      }
+    } else if (bg && bg !== 'transparent') return true;
+    if (cs.backgroundImage && cs.backgroundImage !== 'none') return true;
+    for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+      const width = parseFloat(cs['border' + side + 'Width'] || '0');
+      const style = cs['border' + side + 'Style'] || 'none';
+      if (width > 0 && style !== 'none') return true;
+    }
+    if (cs.boxShadow && cs.boxShadow !== 'none') return true;
+    if (el.shadowRoot) return true;
+    if ((el.textContent || '').trim()) return true;
+    return false;
+  }
+
+  const __jevPANEL_ROLES = new Set(['dialog', 'alertdialog', 'complementary', 'menu', 'menubar', 'toolbar', 'navigation', 'tablist']);
+
+  function __jevCollectPanels(canvasRect, canvasEl) {
+    const out = [];
+    const all = document.querySelectorAll ? document.querySelectorAll('body *') : [];
+    let scanned = 0;
+    for (const el of all) {
+      if (scanned++ >= 4000) break;
+      if (!el || el === canvasEl) continue;
+      if (el.id === '__jev-overlay') continue;
+      if (canvasEl && el.contains && el.contains(canvasEl)) continue;
+      if (canvasEl && canvasEl.contains && canvasEl.contains(el)) continue;
+      const tag = (el.tagName || '').toUpperCase();
+      if (['SCRIPT', 'STYLE', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT', 'HEAD', 'TITLE'].includes(tag)) continue;
+      const rect = __jevVisibleRect(el);
+      if (!rect) continue;
+      const inter = __jevIntersectRects(rect, canvasRect);
+      if (!inter || inter.width * inter.height < 256) continue;
+      let cs;
+      try { cs = getComputedStyle(el); } catch { continue; }
+      if (!cs || cs.pointerEvents === 'none') continue;
+      const role = (el.getAttribute && el.getAttribute('role')) || '';
+      const cls = (el.getAttribute && el.getAttribute('class')) || '';
+      const semantic = __jevPANEL_ROLES.has(role) || tag === 'ASIDE' || tag === 'NAV' ||
+        /sidebar|(?:^|[-_\s])panel|toolbar|(?:^|[-_\s])menu|drawer|popover|modal|dialog/i.test(cls);
+      const pos = cs.position || 'static';
+      if (!['fixed', 'absolute', 'sticky'].includes(pos) && !semantic) continue;
+      if (!semantic && !__jevPanelPaint(el, cs)) continue;
+      out.push({ el, rect, area: inter.width * inter.height });
+    }
+    out.sort((a, b) => b.area - a.area);
+    const kept = [];
+    for (const c of out) {
+      const contained = kept.some(k =>
+        (k.el.contains && k.el.contains(c.el)) ||
+        (k.rect.x <= c.rect.x && k.rect.y <= c.rect.y &&
+         k.rect.x + k.rect.width >= c.rect.x + c.rect.width &&
+         k.rect.y + k.rect.height >= c.rect.y + c.rect.height));
+      if (contained) continue;
+      kept.push(c);
+      if (kept.length >= 24) break;
+    }
+    return kept.map(k => ({ x: k.rect.x, y: k.rect.y, width: k.rect.width, height: k.rect.height }));
+  }
+
+  // Largest axis-aligned rectangle inside canvasRect that avoids every panel.
+  // Coordinate-compressed grid; deterministic and exact for axis-aligned rects.
+  function __jevLargestFreeRect(canvasRect, panels) {
+    if (!panels.length) return { ...canvasRect };
+    const clips = [];
+    for (const p of panels) {
+      const c = __jevIntersectRects(p, canvasRect);
+      if (c) clips.push(c);
+    }
+    if (!clips.length) return { ...canvasRect };
+    const xsSet = new Set([canvasRect.x, canvasRect.x + canvasRect.width]);
+    const ysSet = new Set([canvasRect.y, canvasRect.y + canvasRect.height]);
+    for (const p of clips) {
+      xsSet.add(p.x); xsSet.add(p.x + p.width);
+      ysSet.add(p.y); ysSet.add(p.y + p.height);
+    }
+    const xs = [...xsSet].sort((a, b) => a - b);
+    const ys = [...ysSet].sort((a, b) => a - b);
+    const nx = xs.length - 1, ny = ys.length - 1;
+    if (nx <= 0 || ny <= 0) return null;
+    const blocked = Array.from({ length: ny }, () => new Array(nx).fill(false));
+    for (let iy = 0; iy < ny; iy++) {
+      const cy = (ys[iy] + ys[iy + 1]) / 2;
+      for (let ix = 0; ix < nx; ix++) {
+        const cx = (xs[ix] + xs[ix + 1]) / 2;
+        blocked[iy][ix] = clips.some(p => cx > p.x && cx < p.x + p.width && cy > p.y && cy < p.y + p.height);
+      }
+    }
+    let best = null, bestArea = 0;
+    for (let y1 = 0; y1 < ny; y1++) {
+      const colBlocked = new Array(nx).fill(false);
+      for (let y2 = y1; y2 < ny; y2++) {
+        const row = blocked[y2];
+        for (let ix = 0; ix < nx; ix++) if (row[ix]) colBlocked[ix] = true;
+        let runStart = -1;
+        for (let ix = 0; ix <= nx; ix++) {
+          const free = ix < nx && !colBlocked[ix];
+          if (free) {
+            if (runStart < 0) runStart = ix;
+          } else if (runStart >= 0) {
+            const width = xs[ix] - xs[runStart];
+            const height = ys[y2 + 1] - ys[y1];
+            const area = width * height;
+            if (area > bestArea) { bestArea = area; best = { x: xs[runStart], y: ys[y1], width, height }; }
+            runStart = -1;
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  function __jevCloneBounds(b) {
+    return {
+      viewport: { ...b.viewport },
+      canvas: b.canvas ? { ...b.canvas } : null,
+      panels: b.panels.map(p => ({ ...p })),
+      working: b.working ? { ...b.working } : null,
+      fallback: !!b.fallback,
+    };
+  }
+
+  function __jevCanvasBounds(options = {}) {
+    const vw = innerWidth || 0, vh = innerHeight || 0;
+    const now = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+      ? performance.now() : Date.now();
+    if (!options.refresh && __jevBoundsCache &&
+        __jevBoundsCache.vw === vw && __jevBoundsCache.vh === vh &&
+        now - __jevBoundsCache.at < 500 &&
+        (!__jevBoundsCache.canvasEl || __jevBoundsCache.canvasEl.isConnected !== false)) {
+      return __jevCloneBounds(__jevBoundsCache.value);
+    }
+    let canvasEl = null, canvasRect = null, bestArea = 0;
+    const nodes = document.querySelectorAll ? document.querySelectorAll('canvas, [data-jev-canvas]') : [];
+    for (const el of nodes) {
+      const rect = __jevVisibleRect(el);
+      if (!rect) continue;
+      // Excalidraw stacks a pointer-transparent bitmap below its input canvas.
+      // Measuring the bitmap would classify the input canvas as a full-screen panel.
+      if (getComputedStyle(el).pointerEvents === 'none') continue;
+      const area = rect.width * rect.height;
+      if (area > bestArea) { bestArea = area; canvasEl = el; canvasRect = rect; }
+    }
+    const viewport = { x: 0, y: 0, width: vw, height: vh };
+    let bounds;
+    if (!canvasRect) {
+      bounds = {
+        viewport: { width: vw, height: vh },
+        canvas: null,
+        panels: [],
+        working: { ...viewport },
+        fallback: true,
+      };
+    } else {
+      const panels = __jevCollectPanels(canvasRect, canvasEl);
+      const working = __jevLargestFreeRect(canvasRect, panels);
+      bounds = {
+        viewport: { width: vw, height: vh },
+        canvas: { ...canvasRect },
+        panels,
+        working,
+        fallback: false,
+      };
+    }
+    __jevBoundsCache = { vw, vh, at: now, canvasEl, value: bounds };
+    return __jevCloneBounds(bounds);
+  }
+
+  // Fractions of the unobscured working area → CSS px in viewport coordinates.
+  function __jevFractionToPoint(fx, fy, options) {
+    if (typeof fx !== 'number' || typeof fy !== 'number' ||
+        !Number.isFinite(fx) || !Number.isFinite(fy) || fx < 0 || fx > 1 || fy < 0 || fy > 1) return null;
+    const bounds = __jevCanvasBounds(options);
+    if (!bounds.working || !(bounds.working.width > 0) || !(bounds.working.height > 0)) return null;
+    return {
+      x: bounds.working.x + fx * bounds.working.width,
+      y: bounds.working.y + fy * bounds.working.height,
+    };
+  }
+
+  function __jevCanvasPoint(fx, fy) { return __jevFractionToPoint(fx, fy); }
+
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('resize', () => { __jevBoundsCache = null; });
+    window.addEventListener('scroll', () => { __jevBoundsCache = null; }, true);
+  }
+
+  // ── Gesture executor (P0.1) ──
+  // executeAction({kind:'gesture', points:[{x,y}], durationMs})
+  // Points are CSS px in viewport coordinates; entries may alternatively be
+  // {fx, fy} fractions of the unobscured working area. Always releases on
+  // cancellation/error (finally). window.__jevCancelGesture() aborts an active gesture.
+  const __jevGestureState = { active: null, pointerId: 2147483646 };
+  const __jevGESTURE_DEFAULT_MS = 400;
+  const __jevGESTURE_MAX_POINTS = 5000;
+
+  function __jevNow() {
+    return (typeof performance !== 'undefined' && typeof performance.now === 'function')
+      ? performance.now() : Date.now();
+  }
+
+  function __jevScheduleFrame(cb) {
+    if (typeof requestAnimationFrame === 'function') {
+      const id = requestAnimationFrame(cb);
+      return () => { try { if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id); } catch {} };
+    }
+    const id = setTimeout(() => cb(__jevNow()), 16);
+    return () => clearTimeout(id);
+  }
+
+  function __jevGestureWaitFrame(active) {
+    return new Promise(resolve => {
+      let settled = false;
+      let cancelScheduled = null;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (active.wake === finish) active.wake = null;
+        active.abortWait = null;
+        resolve();
+      };
+      active.wake = finish;
+      active.abortWait = () => {
+        if (cancelScheduled) cancelScheduled();
+        cancelScheduled = null;
+        finish();
+      };
+      cancelScheduled = __jevScheduleFrame(finish);
+    });
+  }
+
+  window.__jevCancelGesture = function () {
+    const inputCancelled = window.__jevCancelInput?.();
+    const active = __jevGestureState.active;
+    if (!active) return !!inputCancelled;
+    active.cancelled = true;
+    try { if (active.abortWait) active.abortWait(); } catch {}
+    return true;
+  };
+
+  function __jevResolveGesturePoints(points) {
+    if (!Array.isArray(points) || points.length < 2) {
+      return { error: 'Gesture requires points array with at least 2 points' };
+    }
+    if (points.length > __jevGESTURE_MAX_POINTS) {
+      return { error: 'Gesture has too many points (max ' + __jevGESTURE_MAX_POINTS + ')' };
+    }
+    const vw = innerWidth || 0, vh = innerHeight || 0;
+    const out = [];
+    let fractionWorking = null, fractionBoundsLoaded = false;
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      if (!p || typeof p !== 'object') return { error: 'Gesture point #' + i + ' is invalid' };
+      let x, y;
+      const usesFraction = p.fx !== undefined || p.fy !== undefined;
+      if (usesFraction) {
+        if (typeof p.fx !== 'number' || typeof p.fy !== 'number' ||
+            !Number.isFinite(p.fx) || !Number.isFinite(p.fy) ||
+            p.fx < 0 || p.fx > 1 || p.fy < 0 || p.fy > 1) {
+          return { error: 'Gesture point #' + i + ' fraction must be within 0..1' };
+        }
+        if (!fractionBoundsLoaded) {
+          const b = __jevCanvasBounds();
+          fractionWorking = (b.working && b.working.width > 0 && b.working.height > 0) ? b.working : null;
+          fractionBoundsLoaded = true;
+        }
+        if (!fractionWorking) return { error: 'No unobscured canvas area for fractional gesture point #' + i };
+        x = fractionWorking.x + p.fx * Math.max(0, fractionWorking.width - 1);
+        y = fractionWorking.y + p.fy * Math.max(0, fractionWorking.height - 1);
+      } else {
+        if (typeof p.x !== 'number' || typeof p.y !== 'number' ||
+            !Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+          return { error: 'Gesture point #' + i + ' needs finite x,y in CSS px' };
+        }
+        x = p.x; y = p.y;
+      }
+      if (x < 0 || x >= vw || y < 0 || y >= vh) {
+        return { error: 'Gesture point #' + i + ' outside viewport (' + x + ',' + y + ')' };
+      }
+      out.push({ x, y });
+    }
+    return { points: out };
+  }
+
+  function __jevPointTarget(x, y) {
+    try {
+      if (typeof document.elementFromPoint === 'function') {
+        const el = document.elementFromPoint(x, y);
+        if (el) return el;
+      }
+    } catch {}
+    return document.body || document.documentElement || null;
+  }
+
+  function __jevPolylineCumulative(points) {
+    const cum = [0];
+    for (let i = 1; i < points.length; i++) {
+      cum.push(cum[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y));
+    }
+    return cum;
+  }
+
+  function __jevPolylineAt(points, cum, distance) {
+    const total = cum[cum.length - 1];
+    if (!(distance > 0)) return { x: points[0].x, y: points[0].y };
+    if (distance >= total) {
+      const last = points[points.length - 1];
+      return { x: last.x, y: last.y };
+    }
+    let i = 1;
+    while (i < points.length - 1 && cum[i] < distance) i++;
+    const segLen = cum[i] - cum[i - 1];
+    const t = segLen > 0 ? (distance - cum[i - 1]) / segLen : 0;
+    return {
+      x: points[i - 1].x + (points[i].x - points[i - 1].x) * t,
+      y: points[i - 1].y + (points[i].y - points[i - 1].y) * t,
+    };
+  }
+
+  const __jevHAS_POINTER_EVENT = typeof PointerEvent === 'function';
+
+  // Synthetic pointers cannot use native capture. Scope emulation to this target.
+  function __jevInstallCaptureShim(target, pointerId) {
+    let captured = false;
+    const cleanup = [];
+    for (const name of ['setPointerCapture', 'releasePointerCapture', 'hasPointerCapture']) {
+      const original = target[name];
+      if (typeof original !== 'function' || Object.hasOwn(target, name)) continue;
+      const wrapper = function (id) {
+        if (id !== pointerId) return original.apply(this, arguments);
+        if (name === 'hasPointerCapture') return captured;
+        captured = name === 'setPointerCapture';
+      };
+      if (Reflect.defineProperty(target, name, { value: wrapper, configurable: true, writable: true })) {
+        cleanup.push(() => { if (target[name] === wrapper) delete target[name]; });
+      }
+    }
+    return () => cleanup.forEach(fn => fn());
+  }
+
+  const __jevMOUSE_EVENT_TYPES = { down: 'mousedown', move: 'mousemove', up: 'mouseup' };
+  const __jevPOINTER_EVENT_TYPES = { down: 'pointerdown', move: 'pointermove', up: 'pointerup' };
+
+  function __jevEmitGestureEvent(target, phase, x, y, buttons) {
+    if (!target || typeof target.dispatchEvent !== 'function') return;
+    const view = typeof window !== 'undefined' ? window : undefined;
+    if (__jevHAS_POINTER_EVENT) {
+      const pe = new PointerEvent(__jevPOINTER_EVENT_TYPES[phase], {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        clientX: x,
+        clientY: y,
+        screenX: x,
+        screenY: y,
+        view,
+        button: phase === 'move' ? -1 : 0,
+        buttons,
+        pointerId: __jevGestureState.pointerId,
+        pointerType: 'mouse',
+        isPrimary: true,
+        width: 1,
+        height: 1,
+        pressure: phase === 'up' ? 0 : 0.5,
+      });
+      target.dispatchEvent(pe);
+    }
+    if (typeof MouseEvent === 'function') {
+      const me = new MouseEvent(__jevMOUSE_EVENT_TYPES[phase], {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        clientX: x,
+        clientY: y,
+        screenX: x,
+        screenY: y,
+        view,
+        button: 0,
+        buttons,
+      });
+      target.dispatchEvent(me);
+    }
+  }
+
+  function __jevGestureCursorStart(p) {
+    try {
+      __jevCancelScan();
+      const ov = __jevOverlay();
+      const el = __jevEnsureCursor(ov);
+      if (el._drift) { cancelAnimationFrame(el._drift); el._drift = null; el.style.marginLeft = el.style.marginTop = '0px'; }
+      if (el._anim) { cancelAnimationFrame(el._anim); el._anim = null; }
+      el.style.transition = 'none';
+      el.style.transform = 'none';
+      el.style.left = p.x - __jevCursorSize / 2 + 'px';
+      el.style.top = p.y - __jevCursorSize / 2 + 'px';
+      el._pos = { x: p.x, y: p.y };
+    } catch {}
+  }
+
+  function __jevGestureCursorMove(p) {
+    try {
+      const el = __jevCursorEl;
+      if (!el || !el.isConnected) return;
+      el.style.left = p.x - __jevCursorSize / 2 + 'px';
+      el.style.top = p.y - __jevCursorSize / 2 + 'px';
+      el._pos = { x: p.x, y: p.y };
+    } catch {}
+  }
+
+  function __jevGestureCursorEnd(p) {
+    try {
+      const el = __jevCursorEl;
+      if (!el || !el.isConnected) return;
+      el.style.left = p.x - __jevCursorSize / 2 + 'px';
+      el.style.top = p.y - __jevCursorSize / 2 + 'px';
+      el._pos = { x: p.x, y: p.y };
+      el.style.transition = 'transform .12s ease-out';
+      __jevStartScan(el);
+    } catch {}
+  }
+
+  async function runGesture(action) {
+    if (__jevGestureState.active) return { success: false, error: 'Gesture already in progress' };
+    const resolved = __jevResolveGesturePoints(action.points);
+    if (resolved.error) return { success: false, error: resolved.error };
+    const pts = resolved.points;
+    let duration = action.durationMs === undefined || action.durationMs === null
+      ? __jevGESTURE_DEFAULT_MS : action.durationMs;
+    if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0) {
+      return { success: false, error: 'durationMs must be a non-negative finite number' };
+    }
+
+    const active = {
+      cancelled: false,
+      pressed: false,
+      released: false,
+      last: { x: pts[0].x, y: pts[0].y },
+      wake: null,
+      abortWait: null,
+      target: null,
+    };
+    __jevGestureState.active = active;
+    let success = false;
+    let error = null;
+    let restoreShim = null;
+
+    try {
+      active.target = __jevPointTarget(pts[0].x, pts[0].y);
+      restoreShim = __jevInstallCaptureShim(active.target, __jevGestureState.pointerId);
+      __jevGestureCursorStart(pts[0]);
+
+      if (active.cancelled) {
+        error = 'Gesture cancelled';
+      } else {
+        active.pressed = true;
+        __jevEmitGestureEvent(active.target, 'down', pts[0].x, pts[0].y, 1);
+
+        const cumulative = __jevPolylineCumulative(pts);
+        const totalLength = cumulative[cumulative.length - 1];
+        const startTime = __jevNow();
+        let lastMove = null;
+
+        if (duration === 0) {
+          for (let i = 1; i < pts.length; i++) {
+            if (active.cancelled) break;
+            const pos = pts[i];
+            __jevEmitGestureEvent(active.target, 'move', pos.x, pos.y, 1);
+            active.last = { x: pos.x, y: pos.y };
+            lastMove = active.last;
+            __jevGestureCursorMove(active.last);
+          }
+        } else {
+          while (!active.cancelled) {
+            const elapsed = __jevNow() - startTime;
+            const progress = Math.min(1, Math.max(0, elapsed / duration));
+            const pos = totalLength > 0
+              ? __jevPolylineAt(pts, cumulative, progress * totalLength)
+              : { x: pts[0].x, y: pts[0].y };
+            if (!lastMove || pos.x !== lastMove.x || pos.y !== lastMove.y || progress >= 1) {
+              __jevEmitGestureEvent(active.target, 'move', pos.x, pos.y, 1);
+              active.last = { x: pos.x, y: pos.y };
+              lastMove = active.last;
+              __jevGestureCursorMove(active.last);
+            }
+            if (progress >= 1) break;
+            await __jevGestureWaitFrame(active);
+          }
+          if (!active.cancelled) {
+            const final = pts[pts.length - 1];
+            if (!lastMove || lastMove.x !== final.x || lastMove.y !== final.y) {
+              __jevEmitGestureEvent(active.target, 'move', final.x, final.y, 1);
+              active.last = { x: final.x, y: final.y };
+              __jevGestureCursorMove(active.last);
+            }
+          }
+        }
+
+        if (active.cancelled) {
+          error = 'Gesture cancelled';
+        } else {
+          __jevEmitGestureEvent(active.target, 'up', active.last.x, active.last.y, 0);
+          active.released = true;
+          active.pressed = false;
+          success = true;
+        }
+      }
+    } catch (err) {
+      error = (err && err.message) ? err.message : String(err);
+    } finally {
+      if (active.pressed && !active.released) {
+        try { __jevEmitGestureEvent(active.target, 'up', active.last.x, active.last.y, 0); } catch {}
+        active.released = true;
+        active.pressed = false;
+      }
+      try { if (active.abortWait) active.abortWait(); } catch {}
+      try { if (restoreShim) restoreShim(); } catch {}
+      __jevGestureCursorEnd(active.last);
+      if (__jevGestureState.active === active) __jevGestureState.active = null;
+    }
+
+    if (success) return { success: true };
+    return { success: false, error: error || 'Gesture failed' };
+  }
+
+  // ── Execute action in page world (has access to __jevFast.nodes) ──
+  async function executeAction(action) {
+    if (['keys', 'key', 'hint', 'drag', 'slider'].includes(action.kind) ||
+        (action.kind === 'gesture' && action.expectValue != null)) {
+      const ext = window.__jevActionExt;
+      if (!ext) return { success: false, error: 'Input module not loaded' };
+      if (action.kind === 'hint') return action.clear ? window.__jevHint.clear() : ext.showHint(action);
+      if (action.kind === 'key' || action.kind === 'keys') return ext.executeKeys(action);
+      return ext.executeGesture(action);
+    }
+    // Gesture is nodeless — works before/without a snapshot cache
+    if (action.kind === 'gesture') return runGesture(action);
+    const cache = window.__jevFast;
+    if (!cache) return { success: false, error: 'Snapshot cache not initialized' };
+    // Scroll is nodeless — must not require an element lookup
+    if (action.kind === 'scroll') {
+      // Park the green cursor mid-viewport — it starts reading the new content (v0.2.63)
+      __jevShowCursorAt((innerWidth || 800) * 0.62, (innerHeight || 600) * 0.42);
+      const d = action.delta || Number(action.value) || 560;
+      window.scrollBy(0, d);
+      return { success: true, result: 'scrolled', y: window.scrollY, max: document.documentElement.scrollHeight };
+    }
+    const node = cache.nodes.get(action.node);
+    if (!node || !node.isConnected) return { success: false, error: 'Element not found or disconnected' };
+    try {
+      await flashTarget(node, action.kind);
+      if (action.kind === 'click') {
+        const r = node.getBoundingClientRect();
+        const x = r.x + r.width / 2, y = r.y + r.height / 2;
+        node.dispatchEvent(new MouseEvent('mousedown', {bubbles:true, clientX:x, clientY:y}));
+        node.dispatchEvent(new MouseEvent('mouseup', {bubbles:true, clientX:x, clientY:y}));
+        node.dispatchEvent(new MouseEvent('click', {bubbles:true, clientX:x, clientY:y}));
+        return { success: true, result: 'clicked' };
+      }
+      if (action.kind === 'fill') {
+        node.focus();
+        // contenteditable editors (Google Docs/Sheets, Notion, …): .value does
+        // not exist on divs — the old path silently no-oped. Use the editing
+        // command API so the app registers real text mutations (undo works);
+        // semantics = INSERT at cursor (inputs keep replace semantics).
+        if (node.isContentEditable) {
+          document.execCommand('insertText', false, action.value || '');
+          if (action.submit) document.execCommand('insertParagraph');
+          return { success: true, result: action.submit ? 'typed+newline' : 'typed' };
+        }
+        node.value = action.value || '';
+        node.dispatchEvent(new Event('input', {bubbles:true}));
+        node.dispatchEvent(new Event('change', {bubbles:true}));
+        if (action.submit) {
+          // Dispatch full Enter sequence: keydown → keypress → keyup
+          // Some sites (Wordstat, Google) require all three + cancelable
+          node.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', code:'Enter', keyCode:13, which:13, bubbles:true, cancelable:true}));
+          node.dispatchEvent(new KeyboardEvent('keypress', {key:'Enter', code:'Enter', keyCode:13, which:13, bubbles:true, cancelable:true}));
+          node.dispatchEvent(new KeyboardEvent('keyup', {key:'Enter', code:'Enter', keyCode:13, which:13, bubbles:true, cancelable:true}));
+        }
+        return { success: true, result: action.submit ? 'filled+submitted' : 'filled' };
+      }
+      if (action.kind === 'select') {
+        if (node.tagName === 'SELECT') {
+          node.value = action.value;
+          node.dispatchEvent(new Event('input', {bubbles:true}));
+          node.dispatchEvent(new Event('change', {bubbles:true}));
+          return { success: true, result: 'selected' };
+        }
+      }
+      return { success: false, error: 'Unknown action kind: ' + action.kind };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  }
+
+  // ── Expose globally ──
+  window.__jevSnapshot = runSnapshot;
+  window.__jevSnapshotSync = runSnapshot; // Alias for backward compatibility
+  window.__jevExecuteAction = executeAction;
+  window.__jevSettle = settle;
+  window.__jevPageDiff = pageDiff;
+  window.__jevCanvasBounds = __jevCanvasBounds;
+  window.__jevCanvasPoint = __jevCanvasPoint;
+
+  // ── Listen for postMessage requests from isolated content script ──
+  window.addEventListener('message', (event) => {
+    if (event.source !== window) return;
+    if (!event.data || event.data.source !== 'jev-content') return;
+
+    const { id, type } = event.data;
+
+    if (type === 'JEV_SNAPSHOT') {
+      runSnapshot(event.data.options || {}).then(result => {
+        window.postMessage({ source: 'jev-page', id, type: 'JEV_SNAPSHOT_RESULT', data: result }, '*');
+      });
+    }
+
+    if (type === 'JEV_EXECUTE') {
+      executeAction(event.data.action).then(result => {
+        window.postMessage({ source: 'jev-page', id, type: 'JEV_EXECUTE_RESULT', data: result }, '*');
+      });
+    }
+  });
+
+  console.log('[Jev Page] Snapshot bridge ready');
+})();

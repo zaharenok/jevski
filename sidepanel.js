@@ -1,0 +1,1557 @@
+/**
+ * Jevski — Side Panel Logic
+ * Chat UI, settings management, message routing.
+ */
+
+(() => {
+  'use strict';
+
+  // ── DOM References ──
+  const chatArea = document.getElementById('chat-area');
+  const welcomeEl = document.getElementById('welcome');
+  const userInput = document.getElementById('user-input');
+  const sendBtn = document.getElementById('send-btn');
+  const stopBtn = document.getElementById('stop-btn');
+  const statusDot = document.getElementById('status-dot');
+  const statusText = document.getElementById('status-text');
+  const btnSettings = document.getElementById('btn-settings');
+  const btnDom = document.getElementById('btn-dom');
+  const btnAuto = document.getElementById('btn-auto');
+  const btnSkills = document.getElementById('btn-skills');
+  const skillsPanel = document.getElementById('skills-panel');
+  const settingsOverlay = document.getElementById('settings-overlay');
+  const btnSaveSettings = document.getElementById('btn-save-settings');
+  const btnCloseSettings = document.getElementById('btn-close-settings');
+  const btnClearHistory = document.getElementById('btn-clear-history');
+  const settingsStatus = document.getElementById('settings-status');
+
+  // Onboarding DOM
+  const onboardingOverlay = document.getElementById('onboarding-overlay');
+  const onboardingStepLabel = document.getElementById('ob-step-label');
+  const onboardingProgress = document.querySelectorAll('#ob-progress span');
+  const onboardingStatus = document.getElementById('ob-status');
+  const welcomeHint = document.getElementById('welcome-hint');
+  const ONBOARDING_VERSION = 1;
+  const EARLY_ACCESS_URL = 'https://jevski.com/early-access/';
+
+  // Settings inputs
+  const inputJevskiKey = document.getElementById('input-jevski-key');
+  const inputTypesafeKey = document.getElementById('input-typesafe-key');
+  const inputZaiKey = document.getElementById('input-zai-key');
+  const inputCmdKey = document.getElementById('input-cmd-key');
+  const inputLlmProvider = document.getElementById('input-llm-provider');
+  const inputModel = document.getElementById('input-model');
+  const inputApiBaseUrl = document.getElementById('input-api-base-url');
+  const inputRelayUrl = document.getElementById('input-relay-url');
+  const btnLoadModels = document.getElementById('btn-load-models');
+
+  // Provider → default API base URL (v0.2.59: explicit provider, no auto;
+  // switching the provider rewrites the URL field, VALIDATE + MODELS checks
+  // the key against that provider and loads its models)
+  const PROVIDER_URLS = { zai: 'https://api.z.ai/api/coding/paas/v4', commandcode: 'https://api.commandcode.ai/provider/v1' };
+  const KEY_MASK = '••••••••';
+  function providerUrlFor(provider, stored) {
+    const known = Object.values(PROVIDER_URLS);
+    if (stored && !known.includes(stored)) return stored; // custom URL — respect it
+    return PROVIDER_URLS[provider] || PROVIDER_URLS.zai;
+  }
+  function providerKeyInput(provider) { return provider === 'commandcode' ? inputCmdKey : inputZaiKey; }
+  function providerLabel(provider) { return provider === 'commandcode' ? 'Command Code' : 'z.ai'; }
+
+  // ── Tabs Panel ──
+  const tabsPanel = document.getElementById('tabs-panel');
+  const tabsToggle = document.getElementById('tabs-toggle');
+  const tabsCount = document.getElementById('tabs-count');
+  const tabsList = document.getElementById('tabs-list');
+  const btnRefreshTabs = document.getElementById('btn-refresh-tabs');
+  const btnLockTab = document.getElementById('btn-lock-tab');
+  const btnOpenTab = document.getElementById('btn-open-tab');
+
+  // ── State ──
+  let chatHistory = [];
+  let isProcessing = false;
+  let userStopped = false;
+  let commandHistory = [];
+  let historyIndex = -1;
+  let stepStartTime = null;
+  let totalStartTime = null;
+  let sessions = [];
+  let currentSessionId = null;
+  let recordedActions = [];
+  let currentUrl = '';
+  let currentTabTitle = '';
+
+  // ── Utility: Send message to background ──
+  function sendMessage(msg) {
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage(msg, (response) => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+        } else {
+          resolve(response);
+        }
+      });
+    });
+  }
+
+  // ── Utility: Escape HTML ──
+  function escapeHtml(str) {
+    const div = document.createElement('div');
+    div.textContent = str;
+    return div.innerHTML;
+  }
+
+  // ── Session History ──
+  async function saveSession() {
+    if (chatHistory.length < 2) return; // need at least user + response
+    const data = await chrome.storage.local.get('sessions');
+    sessions = data.sessions || [];
+
+    const session = {
+      id: 's_' + Date.now(),
+      timestamp: Date.now(),
+      title: chatHistory[0]?.content?.slice(0, 60) || 'Untitled',
+      messages: [...chatHistory],
+      actions: recordedActions.slice(),
+      url: currentUrl || '',
+      tabTitle: currentTabTitle || ''
+    };
+
+    sessions.unshift(session);
+    if (sessions.length > 20) sessions = sessions.slice(0, 20);
+    await chrome.storage.local.set({ sessions });
+    currentSessionId = session.id;
+  }
+
+  // ── Utility: Format message text (simple markdown) ──
+  function formatText(text) {
+    if (!text) return '';
+    return escapeHtml(text)
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\n/g, '<br>');
+  }
+
+  // ── UI: Set status ──
+  function setStatus(state, text) {
+    statusDot.className = 'dot';
+    if (state === 'connected') statusDot.classList.add('connected');
+    if (state === 'error') statusDot.classList.add('error');
+    statusText.textContent = text;
+  }
+
+  // ── UI: Add message to chat ──
+  function addMessage(role, content, extra = {}) {
+    // Hide welcome
+    if (welcomeEl) welcomeEl.style.display = 'none';
+
+    const msgEl = document.createElement('div');
+    msgEl.className = `message ${role}${extra.error ? ' error' : ''}${extra.thinking ? ' thinking' : ''}`;
+
+    const roleLabel = role === 'user' ? '> you' : role === 'assistant' ? '> jevski' : `> ${role}`;
+
+    let html = `<div class="role">${escapeHtml(roleLabel)}</div>`;
+
+    if (extra.thinking) {
+      html += `<div class="content"><div class="typing-indicator"><span></span><span></span><span></span></div></div>`;
+    } else {
+      html += `<div class="content">${formatText(content)}</div>`;
+    }
+
+    // Action card — compact
+    if (extra.action && (extra.action.action || extra.action.kind)) {
+      const typeSafe = extra.typeSafeResult;
+      const op = extra.action.action || extra.action.kind || '?';
+      const target = extra.action.targetId || extra.action.node || '?';
+      const label = extra.action.label || '';
+      const value = extra.action.value || '';
+      const conf = typeSafe ? `${(typeSafe.confidence * 100).toFixed(0)}%` : '';
+      const elapsed = extra.elapsed || '';
+
+      let actionHtml = `
+        <div class="action-card compact">
+          <div class="action-line">
+            <span class="action-op">${escapeHtml(op)}</span>
+            <span class="action-target-compact">[${escapeHtml(String(target))}] ${escapeHtml(label)}</span>
+            ${value ? `<span class="action-value-compact">= "${escapeHtml(value.slice(0, 40))}${value.length > 40 ? '…' : ''}"</span>` : ''}
+          </div>
+          <div class="action-footer">
+            ${conf ? `<span class="action-conf">${conf}</span>` : ''}
+            ${elapsed ? `<span class="action-time">⏱ ${elapsed}s</span>` : ''}
+            <button class="action-execute" data-action='${JSON.stringify(extra.action)}'>EXECUTE</button>
+          </div>
+        </div>`;
+      html += actionHtml;
+    }
+
+    // DOM preview
+    if (extra.domPreview) {
+      html += `<div class="dom-preview">${escapeHtml(JSON.stringify(extra.domPreview, null, 2).substring(0, 500))}</div>`;
+    }
+
+    msgEl.innerHTML = html;
+    chatArea.appendChild(msgEl);
+
+    // Bind execute button
+    const execBtn = msgEl.querySelector('.action-execute');
+    if (execBtn) {
+      execBtn.addEventListener('click', async () => {
+        try {
+          const action = JSON.parse(execBtn.dataset.action);
+          // Fill always submits (Enter) — typing without submitting is never the goal
+          if (action.kind === 'fill' && action.submit === undefined) action.submit = true;
+          execBtn.textContent = 'EXECUTING...';
+          execBtn.disabled = true;
+          const result = await sendMessage({ type: 'EXECUTE_ACTION', action });
+          if (result.success) {
+            execBtn.textContent = '✓ DONE';
+            execBtn.style.borderColor = '#00ff41';
+            execBtn.style.color = '#00ff41';
+            // Add NEXT button to get next action
+            const nextBtn = document.createElement('button');
+            nextBtn.className = 'action-execute';
+            nextBtn.textContent = 'NEXT →';
+            nextBtn.style.marginLeft = '4px';
+            nextBtn.style.borderColor = '#00ff41';
+            nextBtn.style.color = '#00ff41';
+            nextBtn.addEventListener('click', () => {
+              // Send the original task goal, not "continue"
+              // The last user message contains the original intent
+              const lastUserMsg = chatHistory.filter(m => m.role === 'user').pop();
+              userInput.value = lastUserMsg ? lastUserMsg.content : 'continue';
+              sendChatMessage();
+            });
+            execBtn.parentNode.appendChild(nextBtn);
+          } else {
+            execBtn.textContent = '✗ FAILED';
+            execBtn.style.borderColor = '#ff3333';
+            execBtn.style.color = '#ff3333';
+          }
+        } catch (err) {
+          execBtn.textContent = '✗ ERROR';
+          execBtn.style.borderColor = '#ff3333';
+          execBtn.style.color = '#ff3333';
+        }
+      });
+    }
+
+    // Scroll to bottom
+    chatArea.scrollTop = chatArea.scrollHeight;
+
+    return msgEl;
+  }
+
+  // ── UI: Show typing indicator ──
+  function showTyping() {
+    return addMessage('assistant', '', { thinking: true });
+  }
+
+  // ── UI: Remove element ──
+  function removeElement(el) {
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+  }
+
+  // ── Auto-resize textarea ──
+  function autoResize() {
+    userInput.style.height = 'auto';
+    userInput.style.height = Math.min(userInput.scrollHeight, 120) + 'px';
+  }
+
+  // ── Send chat message ──
+  async function sendChatMessage() {
+    const text = userInput.value.trim();
+    if (!text || isProcessing) return;
+
+    isProcessing = true;
+    userStopped = false;
+    sendBtn.disabled = true;
+    stopBtn.style.display = 'block';
+    sendBtn.style.display = 'none';
+    userInput.value = '';
+    autoResize();
+
+    // Add user message to UI and history
+    addMessage('user', text);
+    chatHistory.push({ role: 'user', content: text });
+    // Reset total timer if this seems like a new task (first message or long gap)
+    if (!totalStartTime || (Date.now() - totalStartTime > 60000)) {
+      totalStartTime = Date.now();
+    }
+    stepStartTime = Date.now();
+    // Add to command history (avoid duplicates of last entry)
+    if (commandHistory.length === 0 || commandHistory[commandHistory.length - 1] !== text) {
+      commandHistory.push(text);
+    }
+    historyIndex = -1;
+
+    // Show typing
+    const typingEl = showTyping();
+
+    try {
+      let response;
+      if (isExtractionGoal(text)) {
+        // Extraction: dedicated pipeline — plain-language goal, selectors derived
+        // automatically (recipe / GLM). Works in both chat modes.
+        response = await sendMessage({ type: 'EXTRACT_START', goal: text });
+      } else if (autoMode) {
+        // Auto mode: run full autonomous loop, then report result
+        autoProgressEl = null;
+        autoProgressLines = [];
+        const autoResult = await sendMessage({ type: 'AUTO_EXECUTE_START', goal: text, maxSteps: 20, lock: true, history: chatHistory });
+
+        if (autoResult?.success) {
+          // Poll for completion; the collapsed process block carries the summary,
+          // so no separate "Done after N steps" bubble is added.
+          response = await new Promise((resolve) => {
+            const poll = setInterval(async () => {
+              const status = await sendMessage({ type: 'AUTO_EXECUTE_STATUS' });
+              if (status.success && !status.running) {
+                clearInterval(poll);
+                const last = status.lastAction;
+                let statusText;
+                if (userStopped) {
+                  statusText = '⏹ stopped';
+                } else if (status.stopReason && status.stopReason !== 'done') {
+                  statusText = `⚠ ${status.stopReason}`;
+                } else if (last?.done) {
+                  const isLoop = /Loop detected|Oscillat/i.test(last.explanation || '');
+                  statusText = isLoop ? '⚠ loop detected' : '✓ completed';
+                } else if (last?.error) {
+                  statusText = `✗ ${last.error}`;
+                } else {
+                  statusText = '✓ completed';
+                }
+                const hadBlock = !!(autoProgressEl && autoProgressEl.isConnected);
+                finalizeProcessBlock(statusText);
+                if (hadBlock) {
+                  resolve({ success: true, content: '', usage: null });
+                } else {
+                  // Zero-step run — no process block was created; keep the old bubble
+                  resolve({ success: true, content: status.stopReason ? statusText : `Finished after ${status.step} steps.`, usage: null });
+                }
+              }
+            }, 1000);
+            // Safety timeout after 5 minutes
+            setTimeout(() => { clearInterval(poll); finalizeProcessBlock('⏱ timeout'); resolve({ success: true, content: 'Auto-execute timed out (5min limit).' }); }, 300000);
+          });
+        } else {
+          response = { success: false, error: autoResult?.error || 'Auto-execute failed to start' };
+        }
+      } else {
+        // Manual mode: get decision card
+        response = await sendMessage({
+          type: 'CHAT_MESSAGE',
+          userMessage: text,
+          history: chatHistory.slice(-10) // Last 10 messages for context
+        });
+      }
+
+      removeElement(typingEl);
+
+      if (response.success) {
+        const elapsed = stepStartTime ? ((Date.now() - stepStartTime) / 1000).toFixed(2) : '?';
+        const total = totalStartTime ? ((Date.now() - totalStartTime) / 1000).toFixed(1) : '?';
+        // Auto runs with a process block resolve with empty content — the
+        // collapsed block is the completion signal, no extra bubble.
+        if (response.data) {
+          addDataMessage(response.data, response.content);
+          chatHistory.push({ role: 'assistant', content: response.content });
+        } else if (response.content) {
+          addMessage('assistant', response.content, {
+            action: response.action,
+            typeSafeResult: response.typeSafeResult,
+            elapsed,
+            total
+          });
+          chatHistory.push({ role: 'assistant', content: response.content });
+        }
+
+        // Record successful actions for replay
+        if (response.action && (response.action.action || response.action.kind)) {
+          recordedActions.push({
+            operation: response.typeSafeResult?.operation || response.action.action || response.action.kind || 'unknown',
+            target: response.action.targetId || response.action.node || '',
+            value: response.action.value || null,
+            explanation: response.content
+          });
+        }
+
+        // TODO: remove in production — token counter in status bar
+        if (response.usage) {
+          setStatus('connected', `tokens: ${response.usage.total_tokens || '?'}`);
+        }
+      } else {
+        addMessage('error', response.error || response.content || 'Unknown error');
+        setStatus('error', 'request failed');
+      }
+    } catch (err) {
+      removeElement(typingEl);
+      addMessage('error', `Connection error: ${err.message}`);
+      setStatus('error', err.message);
+    }
+
+    isProcessing = false;
+    sendBtn.disabled = false;
+    stopBtn.style.display = 'none';
+    sendBtn.style.display = 'block';
+    userInput.focus();
+  }
+
+  // ── Load settings into form ──
+  async function loadSettingsForm() {
+    try {
+      const response = await sendMessage({ type: 'GET_KEYS' });
+      if (response.success) {
+        // Don't display actual keys — just show placeholder if set
+        inputJevskiKey.value = response.keys.jevskiKey ? '••••••••' : '';
+        inputJevskiKey.dataset.hasKey = response.keys.jevskiKey ? 'true' : 'false';
+        inputTypesafeKey.value = response.keys.typesafeKey ? '••••••••' : '';
+        inputTypesafeKey.dataset.hasKey = response.keys.typesafeKey ? 'true' : 'false';
+        inputZaiKey.value = response.keys.zaiKey ? '••••••••' : '';
+        inputZaiKey.dataset.hasKey = response.keys.zaiKey ? 'true' : 'false';
+        inputCmdKey.value = response.keys.cmdKey ? '••••••••' : '';
+        inputCmdKey.dataset.hasKey = response.keys.cmdKey ? 'true' : 'false';
+      }
+
+      const settingsResp = await sendMessage({ type: 'GET_SETTINGS' });
+      if (settingsResp.success) {
+        const s = settingsResp.settings;
+        inputModel.value = s.model || 'glm-4-flash';
+        const prov = s.llmProvider === 'commandcode' ? 'commandcode' : 'zai'; // no auto (v0.2.59)
+        inputLlmProvider.value = prov;
+        inputApiBaseUrl.value = providerUrlFor(prov, s.apiBaseUrl || '');
+        inputRelayUrl.value = s.relayUrl || '';
+      }
+
+      // Load MCP URL
+      const mcpData = await chrome.storage.local.get('mcpUrl');
+      const mcpUrlInput = document.getElementById('input-mcp-url');
+      if (mcpData.mcpUrl && mcpUrlInput) {
+        mcpUrlInput.value = mcpData.mcpUrl;
+      }
+    } catch (err) {
+      console.error('[SidePanel] loadSettingsForm error:', err);
+    }
+  }
+
+  // ── Save settings from form ──
+  async function saveSettingsForm() {
+    try {
+      settingsStatus.textContent = 'Saving...';
+      settingsStatus.style.color = '#00ff41';
+
+      // Save keys (only if user typed new ones)
+      const keys = {};
+      if (inputJevskiKey.value && inputJevskiKey.value !== '••••••••') {
+        keys.jevskiKey = inputJevskiKey.value.trim();
+      }
+      if (inputTypesafeKey.value && inputTypesafeKey.value !== '••••••••') {
+        keys.typesafeKey = inputTypesafeKey.value.trim();
+      }
+      if (inputZaiKey.value && inputZaiKey.value !== '••••••••') {
+        keys.zaiKey = inputZaiKey.value.trim();
+      }
+      if (inputCmdKey.value && inputCmdKey.value !== '••••••••') {
+        keys.cmdKey = inputCmdKey.value.trim();
+      }
+
+      if (Object.keys(keys).length > 0) {
+        await sendMessage({ type: 'SAVE_KEYS', keys });
+      }
+
+      // Save settings
+      await sendMessage({
+        type: 'SAVE_SETTINGS',
+        settings: {
+          model: inputModel.value,
+          apiBaseUrl: inputApiBaseUrl.value.trim(),
+          relayUrl: inputRelayUrl.value.trim(),
+          llmProvider: inputLlmProvider.value === 'commandcode' ? 'commandcode' : 'zai' // no auto (v0.2.59)
+        }
+      });
+
+      settingsStatus.textContent = '✓ Saved';
+      settingsStatus.style.color = '#00ff41';
+
+      const anyKey = !!(keys.zaiKey || keys.cmdKey || keys.typesafeKey || keys.jevskiKey ||
+        inputZaiKey.dataset.hasKey === 'true' ||
+        inputCmdKey.dataset.hasKey === 'true' ||
+        inputTypesafeKey.dataset.hasKey === 'true' ||
+        inputJevskiKey.dataset.hasKey === 'true');
+      if (anyKey) {
+        const onboardingState = await readOnboardingState();
+        if (!onboardingState?.done) {
+          await writeOnboardingState({
+            done: true,
+            version: ONBOARDING_VERSION,
+            path: 'settings',
+            completedAt: Date.now()
+          });
+        }
+        if (welcomeHint) welcomeHint.textContent = 'Ready. Open a tab and type a task — AUTO is on.';
+      }
+
+      setTimeout(() => {
+        settingsStatus.textContent = '';
+        // Auto-close settings and return to chat
+        settingsOverlay.classList.remove('visible');
+        btnSettings.classList.remove('active');
+        userInput.focus();
+      }, 1000);
+
+      // Auto-fetch models if an LLM key was saved
+      if (keys.zaiKey || inputZaiKey.value || keys.cmdKey || inputCmdKey.value) {
+        fetchModels();
+      }
+    } catch (err) {
+      settingsStatus.textContent = `✗ Error: ${err.message}`;
+      settingsStatus.style.color = '#ff3333';
+    }
+  }
+
+  // ── Onboarding ──
+  function hasAnyKey(keys) {
+    return !!(keys && (keys.cmdKey || keys.jevskiKey || keys.zaiKey || keys.typesafeKey));
+  }
+
+  async function readOnboardingState() {
+    try {
+      if (!chrome?.storage?.local) return null;
+      const data = await chrome.storage.local.get('jev_onboarding');
+      return data?.jev_onboarding || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function writeOnboardingState(patch) {
+    try {
+      if (!chrome?.storage?.local) return null;
+      const current = (await readOnboardingState()) || {};
+      const next = { ...current, ...patch };
+      await chrome.storage.local.set({ jev_onboarding: next });
+      return next;
+    } catch {
+      return null;
+    }
+  }
+
+  function setOnboardingStatus(text = '', kind = '') {
+    if (!onboardingStatus) return;
+    onboardingStatus.textContent = text;
+    onboardingStatus.className = 'ob-status' + (kind ? ' ' + kind : '');
+  }
+
+  const OB_PHASES = {
+    welcome: 1,
+    choose: 2,
+    byok: 2,
+    commandcode: 3,
+    zai: 3,
+    jevski: 3,
+    trial: 3,
+    mcp: 3
+  };
+  const OB_LABELS = {
+    welcome: '01 · RULES',
+    choose: '02 · CHOOSE',
+    byok: '02 · CHOOSE',
+    commandcode: '03 · CONNECT',
+    zai: '03 · CONNECT',
+    jevski: '03 · CONNECT',
+    trial: '03 · WAITLIST',
+    mcp: '03 · CONNECT'
+  };
+
+  function showOnboardingStep(step) {
+    if (!onboardingOverlay) return;
+    onboardingOverlay.querySelectorAll('.ob-step').forEach(sec => {
+      sec.classList.toggle('active', sec.dataset.obStep === step);
+    });
+    const phase = OB_PHASES[step] || 1;
+    if (onboardingStepLabel) onboardingStepLabel.textContent = OB_LABELS[step] || '';
+    onboardingProgress.forEach((bar, i) => {
+      bar.classList.toggle('done', i + 1 < phase);
+      bar.classList.toggle('current', i + 1 === phase);
+    });
+    setOnboardingStatus();
+    onboardingOverlay.scrollTop = 0;
+  }
+
+  function showOnboarding(step = 'welcome') {
+    if (!onboardingOverlay) return;
+    settingsOverlay.classList.remove('visible');
+    btnSettings.classList.remove('active');
+    onboardingOverlay.classList.add('visible');
+    showOnboardingStep(step);
+  }
+
+  function hideOnboarding() {
+    onboardingOverlay?.classList.remove('visible');
+  }
+
+  async function completeOnboarding(path) {
+    await writeOnboardingState({
+      done: true,
+      version: ONBOARDING_VERSION,
+      path,
+      completedAt: Date.now()
+    });
+    hideOnboarding();
+    settingsOverlay.classList.remove('visible');
+    btnSettings.classList.remove('active');
+    if (welcomeHint) welcomeHint.textContent = 'Ready. Open a tab and type a task — AUTO is on.';
+    userInput.focus();
+  }
+
+  async function maybeShowOnboarding(initKeys) {
+    if (!chrome?.storage?.local) return; // test harness without storage
+    const state = await readOnboardingState();
+    if (state?.done) return;
+    if (initKeys?.success && hasAnyKey(initKeys.keys)) {
+      await writeOnboardingState({
+        done: true,
+        version: ONBOARDING_VERSION,
+        path: 'existing',
+        completedAt: Date.now()
+      });
+      return;
+    }
+    showOnboarding('welcome');
+  }
+
+  function preferredOnboardingModel(provider, models) {
+    const preferred = provider === 'commandcode'
+      ? ['z-ai/glm-5.3-flash']
+      : ['glm-4.7-flash', 'glm-4-flash', 'glm-5.3-flash'];
+    for (const id of preferred) {
+      if (models.some(m => m.id === id)) return id;
+    }
+    return models[0]?.id || '';
+  }
+
+  async function obCheckKey(provider, rawKey, selectEl, btn) {
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'CHECKING...';
+    setOnboardingStatus('Checking the key and loading models…', 'busy');
+    try {
+      const response = await sendMessage({
+        type: 'FETCH_MODELS',
+        provider,
+        baseUrl: PROVIDER_URLS[provider],
+        apiKey: rawKey
+      });
+      if (response?.success && response.models?.length) {
+        const previous = selectEl.value;
+        selectEl.innerHTML = '';
+        for (const m of response.models) {
+          const opt = document.createElement('option');
+          opt.value = m.id;
+          opt.textContent = m.id;
+          selectEl.appendChild(opt);
+        }
+        if (previous && response.models.some(m => m.id === previous)) {
+          selectEl.value = previous;
+        } else {
+          selectEl.value = preferredOnboardingModel(provider, response.models);
+        }
+        selectEl.dataset.validatedKey = rawKey;
+        setOnboardingStatus(
+          `Key accepted — ${response.models.length} models loaded. Pick a model and press SAVE & START.`,
+          'success'
+        );
+        return true;
+      }
+      setOnboardingStatus(
+        response?.error || response?.content || 'The provider did not return models for this key.',
+        'error'
+      );
+      return false;
+    } catch (err) {
+      setOnboardingStatus(`Could not check the key: ${err.message}`, 'error');
+      return false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  }
+
+  async function obSaveCredentials(keys, settings) {
+    setOnboardingStatus('Saving…', 'busy');
+    const keyResult = await sendMessage({ type: 'SAVE_KEYS', keys });
+    if (!keyResult?.success) {
+      throw new Error(keyResult?.error || 'Could not save keys');
+    }
+    const settingsResult = await sendMessage({ type: 'SAVE_SETTINGS', settings });
+    if (!settingsResult?.success) {
+      throw new Error(settingsResult?.error || 'Could not save settings');
+    }
+    await loadSettingsForm();
+  }
+
+  async function saveObCommandCode() {
+    const keyInput = document.getElementById('ob-cmd-key');
+    const modelSelect = document.getElementById('ob-cmd-model');
+    const key = keyInput.value.trim();
+    if (!key) {
+      setOnboardingStatus('Paste your Command Code key first.', 'error');
+      return;
+    }
+    if (modelSelect.dataset.validatedKey !== key) {
+      const ok = await obCheckKey('commandcode', key, modelSelect, document.getElementById('btn-ob-validate-cmd'));
+      if (!ok) return;
+    }
+    const model = modelSelect.value;
+    if (!model) {
+      setOnboardingStatus('Choose a model first.', 'error');
+      return;
+    }
+    try {
+      await obSaveCredentials({ cmdKey: key }, {
+        llmProvider: 'commandcode',
+        apiBaseUrl: PROVIDER_URLS.commandcode,
+        model
+      });
+      await completeOnboarding('byok-commandcode');
+    } catch (err) {
+      setOnboardingStatus(`Save failed: ${err.message}`, 'error');
+    }
+  }
+
+  async function saveObZai() {
+    const zaiKey = document.getElementById('ob-zai-key').value.trim();
+    const typesafeKey = document.getElementById('ob-typesafe-key').value.trim();
+    const modelSelect = document.getElementById('ob-zai-model');
+    if (!zaiKey) {
+      setOnboardingStatus('Paste your z.ai API key first.', 'error');
+      return;
+    }
+    if (!typesafeKey) {
+      setOnboardingStatus('Paste your TypeSafe Jev key too — the chat needs both keys.', 'error');
+      return;
+    }
+    if (modelSelect.dataset.validatedKey !== zaiKey) {
+      const ok = await obCheckKey('zai', zaiKey, modelSelect, document.getElementById('btn-ob-validate-zai'));
+      if (!ok) return;
+    }
+    const model = modelSelect.value;
+    if (!model) {
+      setOnboardingStatus('Choose a model first.', 'error');
+      return;
+    }
+    try {
+      await obSaveCredentials({ zaiKey, typesafeKey }, {
+        llmProvider: 'zai',
+        apiBaseUrl: PROVIDER_URLS.zai,
+        model
+      });
+      await completeOnboarding('byok-zai');
+    } catch (err) {
+      setOnboardingStatus(`Save failed: ${err.message}`, 'error');
+    }
+  }
+
+  async function saveObJevski() {
+    const key = document.getElementById('ob-jevski-key').value.trim();
+    const relay = document.getElementById('ob-relay-url').value.trim() || 'https://relay.jevski.com';
+    if (!key) {
+      setOnboardingStatus('Paste your Jevski access key first.', 'error');
+      return;
+    }
+    try {
+      await obSaveCredentials({ jevskiKey: key }, {
+        relayUrl: relay,
+        llmProvider: 'zai'
+      });
+      await completeOnboarding('jevski');
+    } catch (err) {
+      setOnboardingStatus(`Save failed: ${err.message}`, 'error');
+    }
+  }
+
+  async function openEarlyAccessPage() {
+    try {
+      if (chrome?.tabs?.create) {
+        await chrome.tabs.create({ url: EARLY_ACCESS_URL });
+      } else {
+        window.open(EARLY_ACCESS_URL, '_blank', 'noopener');
+      }
+      await writeOnboardingState({ path: 'early-access' });
+      setOnboardingStatus('Early-access page opened in a new tab — leave your email there and wait for the launch.', 'success');
+    } catch (err) {
+      setOnboardingStatus(`Could not open the page: ${err.message}`, 'error');
+    }
+  }
+
+  async function copyObMcpPrompt() {
+    const text = document.getElementById('ob-mcp-prompt')?.textContent?.trim() || '';
+    try {
+      await navigator.clipboard.writeText(text);
+      setOnboardingStatus('Prompt copied.', 'success');
+    } catch {
+      setOnboardingStatus('Could not copy — select the prompt and copy it manually.', 'error');
+    }
+  }
+
+  // Onboarding event listeners
+  document.getElementById('btn-ob-start')?.addEventListener('click', () => showOnboardingStep('choose'));
+  document.getElementById('btn-ob-settings')?.addEventListener('click', () => {
+    hideOnboarding();
+    loadSettingsForm();
+    settingsOverlay.classList.add('visible');
+    btnSettings.classList.add('active');
+  });
+  onboardingOverlay?.querySelectorAll('.ob-back').forEach(btn => {
+    btn.addEventListener('click', () => showOnboardingStep(btn.dataset.back));
+  });
+  onboardingOverlay?.querySelectorAll('[data-ob-path]').forEach(btn => {
+    btn.addEventListener('click', () => showOnboardingStep(btn.dataset.obPath));
+  });
+  onboardingOverlay?.querySelectorAll('[data-ob-provider]').forEach(btn => {
+    btn.addEventListener('click', () => showOnboardingStep(btn.dataset.obProvider));
+  });
+  document.getElementById('btn-ob-validate-cmd')?.addEventListener('click', () => {
+    const key = document.getElementById('ob-cmd-key').value.trim();
+    if (!key) { setOnboardingStatus('Paste your Command Code key first.', 'error'); return; }
+    obCheckKey('commandcode', key, document.getElementById('ob-cmd-model'), document.getElementById('btn-ob-validate-cmd'));
+  });
+  document.getElementById('btn-ob-save-cmd')?.addEventListener('click', saveObCommandCode);
+  document.getElementById('ob-cmd-key')?.addEventListener('input', () => {
+    const select = document.getElementById('ob-cmd-model');
+    if (select.dataset.validatedKey) {
+      select.dataset.validatedKey = '';
+      select.innerHTML = '<option value="">— CHECK YOUR KEY —</option>';
+    }
+  });
+  document.getElementById('btn-ob-validate-zai')?.addEventListener('click', () => {
+    const key = document.getElementById('ob-zai-key').value.trim();
+    if (!key) { setOnboardingStatus('Paste your z.ai API key first.', 'error'); return; }
+    obCheckKey('zai', key, document.getElementById('ob-zai-model'), document.getElementById('btn-ob-validate-zai'));
+  });
+  document.getElementById('btn-ob-save-zai')?.addEventListener('click', saveObZai);
+  document.getElementById('ob-zai-key')?.addEventListener('input', () => {
+    const select = document.getElementById('ob-zai-model');
+    if (select.dataset.validatedKey) {
+      select.dataset.validatedKey = '';
+      select.innerHTML = '<option value="">— CHECK YOUR KEY —</option>';
+    }
+  });
+  document.getElementById('btn-ob-save-jevski')?.addEventListener('click', saveObJevski);
+  document.getElementById('btn-ob-open-early')?.addEventListener('click', openEarlyAccessPage);
+  const goObByokFromTrial = () => showOnboardingStep('byok');
+  document.getElementById('btn-ob-trial-byok')?.addEventListener('click', goObByokFromTrial);
+  document.getElementById('btn-ob-copy-mcp')?.addEventListener('click', copyObMcpPrompt);
+  document.getElementById('btn-ob-mcp-done')?.addEventListener('click', () => completeOnboarding('mcp'));
+
+  // ── Get DOM snapshot ──
+  async function getDOM() {
+    const typingEl = addMessage('user', '[requesting DOM snapshot]');
+
+    try {
+      const response = await sendMessage({ type: 'GET_DOM' });
+      removeElement(typingEl);
+
+      if (!response) {
+        addMessage('error', 'No response from background — try reloading the extension');
+        return;
+      }
+
+      if (response.success && response.dom) {
+        const dom = response.dom;
+        currentUrl = dom.url || '';
+        currentTabTitle = dom.title || '';
+        const actionCount = dom.actions?.length || 0;
+        const shortUrl = dom.url && dom.url.length > 120 ? dom.url.slice(0, 120) + '…' : (dom.url || '');
+        const summary = `DOM captured: ${actionCount} elements on "${dom.title}"\nURL: ${shortUrl}`;
+        addMessage('assistant', summary, { domPreview: dom });
+        setStatus('connected', `DOM: ${actionCount} elements`);
+      } else {
+        addMessage('error', response.error || response.content || 'Failed to get DOM');
+      }
+    } catch (err) {
+      removeElement(typingEl);
+      addMessage('error', `DOM error: ${err.message}`);
+    }
+  }
+
+  // ── Validate the selected provider's key + load its models (v0.2.59) ──
+  async function fetchModels() {
+    const prov = inputLlmProvider.value === 'commandcode' ? 'commandcode' : 'zai';
+    const keyInput = providerKeyInput(prov);
+    const typedKey = keyInput.value && keyInput.value !== KEY_MASK ? keyInput.value.trim() : '';
+    try {
+      btnLoadModels.textContent = 'CHECKING...';
+      btnLoadModels.disabled = true;
+      const response = await sendMessage({
+        type: 'FETCH_MODELS',
+        provider: prov,
+        baseUrl: inputApiBaseUrl.value.trim(),
+        apiKey: typedKey || null
+      });
+      if (response.success && response.models?.length > 0) {
+        // Save current selection
+        const currentVal = inputModel.value;
+        // Clear and populate
+        inputModel.innerHTML = '';
+        for (const m of response.models) {
+          const opt = document.createElement('option');
+          opt.value = m.id;
+          opt.textContent = m.id;
+          inputModel.appendChild(opt);
+        }
+        // Restore selection if still available
+        if (currentVal && inputModel.querySelector(`option[value="${currentVal}"]`)) {
+          inputModel.value = currentVal;
+        }
+        btnLoadModels.textContent = `✓ ${response.models.length} MODELS`;
+        settingsStatus.textContent = `✓ ${providerLabel(prov)} key valid — ${response.models.length} models`;
+        settingsStatus.style.color = '#00ff41';
+        setTimeout(() => { settingsStatus.textContent = ''; }, 2000);
+      } else {
+        inputModel.innerHTML = '<option value="">— no models found —</option>';
+        btnLoadModels.textContent = 'NO MODELS';
+        settingsStatus.textContent = `✗ ${response.error || response.content || 'No models returned'}`;
+        settingsStatus.style.color = '#ff3333';
+      }
+    } catch (err) {
+      settingsStatus.textContent = `✗ ${err.message}`;
+      settingsStatus.style.color = '#ff3333';
+      btnLoadModels.textContent = 'FAILED';
+    }
+    btnLoadModels.disabled = false;
+  }
+
+  // ── Tabs Management ──
+  async function refreshTabs() {
+    try {
+      const response = await sendMessage({ type: 'LIST_TABS' });
+      if (response.success) {
+        tabsList.innerHTML = '';
+        tabsCount.textContent = response.tabs.length;
+        for (const tab of response.tabs) {
+          const isLocked = response.lockedTabId != null && tab.id === response.lockedTabId;
+          const isControlled = !isLocked && response.controlledTabId != null && tab.id === response.controlledTabId;
+          const badges = [
+            tab.active ? '<span class="tab-badge active-badge">► ACTIVE</span>' : '',
+            isLocked ? '<span class="tab-badge lock-badge">🔒 JEVSKI</span>' : '',
+            isControlled ? '<span class="tab-badge control-badge">● JEVSKI</span>' : ''
+          ].join(' ');
+          const el = document.createElement('div');
+          el.className = 'tab-item' + (tab.active ? ' active' : '') + (isLocked ? ' locked' : '') + (isControlled ? ' controlled' : '');
+          const title = tab.title || tab.url || '(empty)';
+          el.innerHTML = `
+            <span class="tab-title" title="${escapeHtml(tab.url || '')}">${escapeHtml(title)}</span>
+            ${badges}
+            <span class="tab-close" data-tab-id="${tab.id}">✕</span>
+          `;
+          // Click to switch
+          el.addEventListener('click', async (e) => {
+            if (e.target.classList.contains('tab-close')) return;
+            await sendMessage({ type: 'SWITCH_TAB', tabId: tab.id });
+            refreshTabs();
+          });
+          // Close button
+          el.querySelector('.tab-close').addEventListener('click', async (e) => {
+            e.stopPropagation();
+            await sendMessage({ type: 'CLOSE_TAB', tabId: tab.id });
+            refreshTabs();
+          });
+          tabsList.appendChild(el);
+        }
+        // Scroll active tab into view
+        const activeTabEl = tabsList.querySelector('.tab-item.active');
+        if (activeTabEl) activeTabEl.scrollIntoView({ block: 'nearest' });
+      }
+    } catch (err) {
+      console.error('[SidePanel] refreshTabs error:', err);
+    }
+  }
+
+  // Toggle tabs panel
+  tabsToggle.addEventListener('click', () => {
+    tabsPanel.classList.toggle('tabs-collapsed');
+    tabsPanel.classList.toggle('tabs-expanded');
+    tabsToggle.textContent = tabsPanel.classList.contains('tabs-expanded') ? '▾ TABS' : '▸ TABS';
+    if (tabsPanel.classList.contains('tabs-expanded')) refreshTabs();
+  });
+
+  btnRefreshTabs.addEventListener('click', (e) => {
+    e.stopPropagation();
+    refreshTabs();
+  });
+
+  // ── Lock Tab ──
+  async function toggleLock() {
+    try {
+      const lockStatus = await sendMessage({ type: 'GET_LOCK' });
+      if (lockStatus.lockedTabId) {
+        await sendMessage({ type: 'UNLOCK_TAB' });
+        btnLockTab.textContent = '🔓';
+        btnLockTab.title = 'Lock tab';
+        setStatus('connected', 'tab unlocked');
+      } else {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tab?.id) {
+          await sendMessage({ type: 'LOCK_TAB', tabId: tab.id });
+          btnLockTab.textContent = '🔒';
+          btnLockTab.title = 'Unlock tab';
+          setStatus('connected', `locked to tab #${tab.id}`);
+        }
+      }
+    } catch (err) {
+      console.error('[SidePanel] toggleLock error:', err);
+    }
+  }
+  btnLockTab.addEventListener('click', toggleLock);
+
+  // ── Open Tab (inline URL input) ──
+  const urlInputRow = document.getElementById('url-input-row');
+  const urlInput = document.getElementById('url-input');
+  const btnGo = document.getElementById('btn-go');
+
+  btnOpenTab.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isVisible = urlInputRow.style.display !== 'none';
+    urlInputRow.style.display = isVisible ? 'none' : 'flex';
+    if (!isVisible) {
+      urlInput.value = '';
+      urlInput.focus();
+    }
+  });
+
+  async function openUrl() {
+    const url = urlInput.value.trim();
+    if (!url) return;
+    await sendMessage({ type: 'OPEN_TAB', url });
+    urlInput.value = '';
+    urlInputRow.style.display = 'none';
+    refreshTabs();
+  }
+
+  btnGo.addEventListener('click', openUrl);
+  urlInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      openUrl();
+    }
+    if (e.key === 'Escape') {
+      urlInputRow.style.display = 'none';
+    }
+  });
+
+  // ── Skills Panel (tab) ──
+  let skillsUi = null;
+
+  function toggleSkillsPanel() {
+    if (!skillsPanel || !btnSkills || !window.JevSkillsUI) return;
+    const show = skillsPanel.classList.contains('hidden');
+    skillsPanel.classList.toggle('hidden', !show);
+    btnSkills.classList.toggle('active', show);
+    chatArea.classList.toggle('jev-hidden', show);
+    const inputArea = document.getElementById('input-area');
+    if (inputArea) inputArea.classList.toggle('jev-hidden', show);
+    if (!show) return;
+    if (!skillsUi) {
+      skillsUi = window.JevSkillsUI.mount(skillsPanel, sendMessage);
+    } else {
+      skillsUi.refresh();
+    }
+  }
+
+  btnSkills?.addEventListener('click', toggleSkillsPanel);
+
+  // ── Initialize ──
+  async function init() {
+    console.log('[SidePanel] Initializing...');
+
+    // Check background connection
+    try {
+      const ping = await sendMessage({ type: 'PING' });
+      if (ping.success) {
+        setStatus('connected', 'ready');
+      }
+    } catch (err) {
+      setStatus('error', 'background not ready');
+    }
+
+    // Load settings
+    await loadSettingsForm();
+
+    // Load tabs
+    refreshTabs();
+
+    // Auto-fetch models if an LLM key is configured (direct or via Jevski paid key)
+    const initKeys = await sendMessage({ type: 'GET_KEYS' });
+    if (initKeys.success && (initKeys.keys?.zaiKey || initKeys.keys?.jevskiKey || initKeys.keys?.cmdKey)) {
+      fetchModels();
+      if (welcomeHint) welcomeHint.textContent = 'Ready. Open a tab and type a task — AUTO is on.';
+    }
+
+    await maybeShowOnboarding(initKeys);
+
+    // Focus input when the guide is not covering the panel
+    if (!onboardingOverlay?.classList.contains('visible')) userInput.focus();
+  }
+
+  // ── Event Listeners ──
+  sendBtn.addEventListener('click', sendChatMessage);
+  stopBtn.addEventListener('click', () => {
+    userStopped = true;
+    // Actually stop the background auto-execute loop (was UI-only before —
+    // the loop kept clicking pages after the button reset the panel)
+    sendMessage({ type: 'AUTO_EXECUTE_STOP' }).catch(() => {});
+    if (autoMode) {
+      toggleAutoMode(); // Turn off auto mode
+    }
+    // Stop any ongoing processing
+    isProcessing = false;
+    sendBtn.disabled = false;
+    stopBtn.style.display = 'none';
+    sendBtn.style.display = 'block';
+    setStatus('connected', 'stopped');
+  });
+
+  userInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendChatMessage();
+      return;
+    }
+    // Arrow up/down for command history
+    if (e.key === 'ArrowUp' && !e.shiftKey && commandHistory.length > 0) {
+      e.preventDefault();
+      if (historyIndex === -1) {
+        historyIndex = commandHistory.length - 1;
+      } else if (historyIndex > 0) {
+        historyIndex--;
+      }
+      userInput.value = commandHistory[historyIndex] || '';
+      autoResize();
+    }
+    if (e.key === 'ArrowDown' && !e.shiftKey) {
+      e.preventDefault();
+      if (historyIndex === -1) return;
+      if (historyIndex < commandHistory.length - 1) {
+        historyIndex++;
+        userInput.value = commandHistory[historyIndex] || '';
+      } else {
+        historyIndex = -1;
+        userInput.value = '';
+      }
+      autoResize();
+    }
+    // Escape clears input
+    if (e.key === 'Escape') {
+      userInput.value = '';
+      historyIndex = -1;
+      autoResize();
+    }
+  });
+
+  userInput.addEventListener('input', autoResize);
+
+  btnSettings.addEventListener('click', () => {
+    loadSettingsForm();
+    settingsOverlay.classList.add('visible');
+    btnSettings.classList.add('active');
+  });
+
+  btnCloseSettings.addEventListener('click', () => {
+    settingsOverlay.classList.remove('visible');
+    btnSettings.classList.remove('active');
+  });
+
+  document.getElementById('btn-open-guide')?.addEventListener('click', () => {
+    settingsOverlay.classList.remove('visible');
+    btnSettings.classList.remove('active');
+    showOnboarding('welcome');
+  });
+
+  btnSaveSettings.addEventListener('click', saveSettingsForm);
+
+  // Provider switch rewrites the API base URL to that provider's default and
+  // invalidates the model list until the key is re-validated (v0.2.59)
+  inputLlmProvider.addEventListener('change', () => {
+    const prov = inputLlmProvider.value === 'commandcode' ? 'commandcode' : 'zai';
+    inputApiBaseUrl.value = PROVIDER_URLS[prov];
+    inputModel.innerHTML = '<option value="">— press VALIDATE + MODELS —</option>';
+    settingsStatus.textContent = `${providerLabel(prov)} selected — URL updated, press VALIDATE + MODELS`;
+    settingsStatus.style.color = '#00ff41';
+  });
+
+  btnClearHistory.addEventListener('click', async () => {
+    await saveSession();
+    chatHistory = [];
+    recordedActions = [];
+    currentSessionId = null;
+    chatArea.innerHTML = '';
+    if (welcomeEl) {
+      welcomeEl.style.display = '';
+      chatArea.appendChild(welcomeEl);
+    }
+    setStatus('connected', 'session saved · history cleared');
+    settingsStatus.textContent = '✓ Session saved & cleared';
+    settingsStatus.style.color = '#00ff41';
+    setTimeout(() => { settingsStatus.textContent = ''; }, 2000);
+  });
+
+  // MCP Connect button
+  const mcpConnectBtn = document.getElementById('btn-mcp-connect');
+  const mcpUrlInput = document.getElementById('input-mcp-url');
+  const mcpStatus = document.getElementById('mcp-status');
+
+  if (mcpConnectBtn) {
+    mcpConnectBtn.addEventListener('click', async () => {
+      const url = mcpUrlInput.value.trim();
+      if (!url) return;
+
+      mcpConnectBtn.textContent = '...';
+      mcpStatus.textContent = 'Connecting...';
+      mcpStatus.style.color = 'var(--text-dim)';
+
+      try {
+        const resp = await fetch(`${url}/health`, { signal: AbortSignal.timeout(3000) });
+        if (resp.ok) {
+          const data = await resp.json();
+          mcpStatus.textContent = `✓ Connected (queue: ${data.queue || 0})`;
+          mcpStatus.style.color = '#00ff41';
+          mcpConnectBtn.textContent = 'CONNECTED';
+
+          // Save URL to storage
+          await chrome.storage.local.set({ mcpUrl: url });
+        } else {
+          mcpStatus.textContent = `✗ Server responded ${resp.status}`;
+          mcpStatus.style.color = '#ff3333';
+          mcpConnectBtn.textContent = 'CONNECT';
+        }
+      } catch (e) {
+        mcpStatus.textContent = e.message.includes('timeout')
+          ? '✗ not reachable on :8766 — start it: npx -y jevski-mcp (port busy? lsof -ti :8766 | xargs kill)'
+          : `✗ ${e.message}`;
+        mcpStatus.style.color = '#ff3333';
+        mcpConnectBtn.textContent = 'CONNECT';
+      }
+    });
+  }
+
+  // Copy MCP start command
+  const btnCopyMcp = document.getElementById('btn-copy-mcp');
+  if (btnCopyMcp) {
+    btnCopyMcp.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(document.getElementById('mcp-prompt').textContent.trim());
+        btnCopyMcp.textContent = '✓';
+        setTimeout(() => { btnCopyMcp.textContent = 'COPY'; }, 1200);
+      } catch {
+        btnCopyMcp.textContent = '✗';
+        setTimeout(() => { btnCopyMcp.textContent = 'COPY'; }, 1200);
+      }
+    });
+  }
+
+  btnDom.addEventListener('click', getDOM);
+  btnLoadModels.addEventListener('click', fetchModels);
+
+  // ── Session History Panel ──
+  const historyBtn = document.getElementById('btn-history');
+  const historyPanel = document.getElementById('history-panel');
+
+  historyBtn.addEventListener('click', async () => {
+    // Merge background auto-execute sessions with local chat sessions
+    const bgData = await sendMessage({ type: 'LIST_SESSIONS' });
+    const bgSessions = bgData?.sessions || [];
+    const localData = await chrome.storage.local.get('sessions');
+    const localSessions = (localData.sessions || []).map(s => ({
+      ...s,
+      source: 'chat',
+      stepsCount: (s.actions || []).length,
+      totalMs: null,
+      finishedAt: s.timestamp || null
+    })).map(s => ({ ...s, steps: undefined }));
+    sessions = [
+      ...bgSessions.map(s => ({ ...s, source: 'auto', stepsCount: (s.steps || []).length })),
+      ...localSessions
+    ].sort((a, b) => (b.finishedAt || 0) - (a.finishedAt || 0));
+    renderHistory();
+    historyPanel.classList.toggle('hidden');
+  });
+
+  document.getElementById('btn-close-history').addEventListener('click', () => {
+    historyPanel.classList.add('hidden');
+  });
+
+  function renderHistory() {
+    const list = document.getElementById('history-list');
+    if (!sessions.length) {
+      list.innerHTML = '<div style="color:var(--text-dim);padding:8px">No sessions yet</div>';
+      return;
+    }
+    list.innerHTML = sessions.map(s => {
+      const date = new Date(s.finishedAt || s.timestamp).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+      const stepsCount = s.stepsCount || s.steps?.length || s.actions?.length || 0;
+      const ms = s.totalMs ? ` · ${(s.totalMs / 1000).toFixed(1)}s` : '';
+      const src = s.source === 'auto' ? '🤖' : '💬';
+      const goal = (s.goal || s.title || '').slice(0, 50);
+      return `
+        <div class="history-item" data-id="${s.id}" data-source="${s.source || 'chat'}">
+          <div class="history-title">${src} ${escapeHtml(goal)}</div>
+          <div class="history-meta">${date} · ${stepsCount} steps${ms} · ${escapeHtml(s.url || s.tabTitle || '')}</div>
+          <div class="history-actions">
+            ${s.source === 'auto' ? `
+              <button class="history-replay" data-id="${s.id}">▶ REPLAY</button>
+              <button class="history-refresh" data-id="${s.id}">↻ REFRESH</button>
+            ` : ''}
+            <button class="history-delete" data-id="${s.id}" data-source="${s.source}">✕</button>
+          </div>
+        </div>`;
+    }).join('');
+
+    // Bind clicks
+    list.querySelectorAll('.history-item').forEach(el => {
+      el.addEventListener('click', (e) => {
+        if (e.target.closest('.history-replay, .history-refresh, .history-delete')) return;
+        loadSession(el.dataset.id);
+      });
+    });
+
+    list.querySelectorAll('.history-replay').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        btn.textContent = '...';
+        const r = await sendMessage({ type: 'REPLAY_SESSION', sessionId: btn.dataset.id });
+        if (r?.success) addMessage('assistant', '▶ Replay started');
+        else addMessage('error', r?.error || 'Replay failed');
+        historyPanel.classList.add('hidden');
+      });
+    });
+
+    list.querySelectorAll('.history-refresh').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        btn.textContent = '...';
+        const r = await sendMessage({ type: 'REFRESH_SESSION', sessionId: btn.dataset.id });
+        if (r?.success) addMessage('assistant', '↻ Refresh + replay started');
+        else addMessage('error', r?.error || 'Refresh failed');
+        historyPanel.classList.add('hidden');
+      });
+    });
+
+    list.querySelectorAll('.history-delete').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (btn.dataset.source === 'auto') {
+          await sendMessage({ type: 'DELETE_SESSION', sessionId: btn.dataset.id });
+        } else {
+          sessions = sessions.filter(s => s.id !== btn.dataset.id);
+          await chrome.storage.local.set({ sessions });
+        }
+        renderHistory();
+      });
+    });
+  }
+
+  async function loadSession(id) {
+    const session = sessions.find(s => s.id === id);
+    if (!session) return;
+
+    chatHistory = [...(session.messages || [])];
+    recordedActions = [...(session.actions || [])];
+    currentSessionId = id;
+
+    // Render all messages
+    chatArea.innerHTML = '';
+    chatHistory.forEach(msg => {
+      addMessage(msg.role, msg.content, msg.extra || {});
+    });
+
+    historyPanel.classList.add('hidden');
+    addMessage('assistant', `Loaded session: ${session.goal || session.title}`);
+  }
+
+  // Close settings on Escape
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && settingsOverlay.classList.contains('visible')) {
+      settingsOverlay.classList.remove('visible');
+      btnSettings.classList.remove('active');
+    }
+  });
+
+  // ── Auto-Execute live step progress ──
+  let autoProgressEl = null;
+  let autoProgressLines = [];
+
+  // Collapsible "process" block: one chat message holding all step lines of a run
+  function addProcessBlock() {
+    const el = addMessage('assistant', '');
+    el.classList.add('process');
+    el.querySelector('.content').innerHTML = `
+      <details class="process-details" open>
+        <summary><span class="process-status">⟳ running…</span><span class="process-meta"></span></summary>
+        <div class="process-steps"></div>
+      </details>`;
+    return el;
+  }
+
+  // Data result message (extraction): summary + JSON preview + download link
+  function addDataMessage(data, summary) {
+    const el = addMessage('assistant', '');
+    el.classList.add('data');
+    const items = (data && data.items) || [];
+    const count = (data && data.count != null) ? data.count : items.length;
+    const blob = new Blob([JSON.stringify(items, null, 2)], { type: 'application/json' });
+    const downloadUrl = URL.createObjectURL(blob);
+    const preview = items.slice(0, 3).map(it => JSON.stringify(it)).join('\n') + (count > 3 ? '\n…' : '');
+    el.querySelector('.content').innerHTML = `
+      <details class="process-details" open>
+        <summary><span class="process-status">${escapeHtml(summary || `✓ ${count} items`)}</span></summary>
+        <div class="process-steps">${formatText(preview)}</div>
+      </details>
+      <a class="data-download" href="${downloadUrl}" download="jevski-extract.json">⬇ download json (${count})</a>`;
+    chatArea.scrollTop = chatArea.scrollHeight;
+    return el;
+  }
+
+  // Keep in sync with isExtractionGoal in background.js
+  const EXTRACT_INTENT_RE = /(собери|собрать|спарси(?:ть)?|парсинг|вытащи(?:ть)?|скрапи(?:ть)?|(?:extract|collect|gather)\s+all|scrape)/i;
+  const isExtractionGoal = g => {
+    const s = String(g || '');
+    if (/соб(?:ери|рать)\s+(?:\S+\s+){0,4}новост/iu.test(s) && !/(?:все\s|спарси|скрап|парсинг)/iu.test(s)) return false;
+    if (/(и\s+ответ|\banswer\b|\btell\s+me\b)/i.test(s) && !/\ball\b|все\b|всё\b/i.test(s)) return false;
+    return EXTRACT_INTENT_RE.test(s);
+  };
+
+  // Collapse + label the block; safe no-op when it's already gone
+  function finalizeProcessBlock(statusText) {
+    if (autoProgressEl && autoProgressEl.isConnected) {
+      const details = autoProgressEl.querySelector('.process-details');
+      if (details) details.open = false;
+      const statusEl = autoProgressEl.querySelector('.process-status');
+      if (statusEl) statusEl.textContent = statusText;
+      const metaEl = autoProgressEl.querySelector('.process-meta');
+      if (metaEl) metaEl.textContent = `${autoProgressLines.length} steps`;
+    }
+    autoProgressEl = null;
+    autoProgressLines = [];
+  }
+
+  chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+    if (msg?.type === 'REQUEST_SUBMIT_CONFIRMATION') {
+      if (sender.tab || sender.id !== chrome.runtime.id) return;
+      chrome.windows.getCurrent().then(win => {
+        if (win.id !== msg.windowId || !win.focused || document.hidden) return;
+        respond({ approved: window.confirm([msg.origin, msg.summary, 'Подтвердить действие?'].join('\n')) });
+      }).catch(() => respond({ approved: false }));
+      return true;
+    }
+    if (msg?.type === 'AUTO_EXECUTE_STEP') {
+      // ANSWER: concrete answer as a standalone chat message (also lands in chatHistory)
+      if (msg.operation === 'ANSWER') {
+        addMessage('assistant', msg.explanation);
+        chatHistory.push({ role: 'assistant', content: msg.explanation });
+        finalizeProcessBlock('✓ answered');
+        setStatus('connected', 'answered');
+        chatArea.scrollTop = chatArea.scrollHeight;
+        return;
+      }
+
+      // PLAN: full numbered decomposition, shown once at run start
+      if (msg.operation === 'PLAN') {
+        if (!autoProgressEl || !autoProgressEl.isConnected) {
+          autoProgressEl = addProcessBlock();
+          autoProgressLines = [];
+        }
+        autoProgressLines.push(`📋 ${msg.explanation}`);
+        const stepsEl = autoProgressEl.querySelector('.process-steps');
+        if (stepsEl) stepsEl.innerHTML = formatText(autoProgressLines.join('\n'));
+        chatArea.scrollTop = chatArea.scrollHeight;
+        return;
+      }
+
+      // SUBTASK: stage progress inside a decomposed run — meta line in the process block
+      if (msg.operation === 'SUBTASK') {
+        if (!autoProgressEl || !autoProgressEl.isConnected) {
+          autoProgressEl = addProcessBlock();
+          autoProgressLines = [];
+        }
+        autoProgressLines.push(`→ ${msg.explanation}`);
+        const stepsEl = autoProgressEl.querySelector('.process-steps');
+        if (stepsEl) stepsEl.innerHTML = autoProgressLines.map(l => formatText(l)).join('<br>');
+        const statusEl = autoProgressEl.querySelector('.process-status');
+        if (statusEl) statusEl.textContent = `⟳ ${msg.explanation}`;
+        chatArea.scrollTop = chatArea.scrollHeight;
+        return;
+      }
+
+      // AWAIT_AUTH: manual-login breakpoint — meta line, the run pauses here
+      if (msg.operation === 'AWAIT_AUTH') {
+        if (!autoProgressEl || !autoProgressEl.isConnected) {
+          autoProgressEl = addProcessBlock();
+          autoProgressLines = [];
+        }
+        autoProgressLines.push(msg.explanation);
+        const stepsEl = autoProgressEl.querySelector('.process-steps');
+        if (stepsEl) stepsEl.innerHTML = autoProgressLines.map(l => formatText(l)).join('<br>');
+        const statusEl = autoProgressEl.querySelector('.process-status');
+        if (statusEl) statusEl.textContent = msg.explanation;
+        chatArea.scrollTop = chatArea.scrollHeight;
+        return;
+      }
+
+      // EXTRACT: structured data result — its own data message with JSON download
+      if (msg.operation === 'EXTRACT') {
+        addDataMessage(msg.data, msg.explanation);
+        if (msg.explanation) chatHistory.push({ role: 'assistant', content: msg.explanation });
+        finalizeProcessBlock(msg.executed ? '✓ extracted' : '✗ extract failed');
+        setStatus('connected', msg.executed ? `extracted ${msg.data?.count ?? '?'}` : 'extract failed');
+        chatArea.scrollTop = chatArea.scrollHeight;
+        return;
+      }
+
+      if (!autoProgressEl || !autoProgressEl.isConnected) {
+        autoProgressEl = addProcessBlock();
+        autoProgressLines = [];
+      }
+      const mark = msg.executed ? '✓' : `✗ ${msg.error || 'failed'}`;
+      const value = msg.operation === 'TYPE_TEXT' && msg.value ? ` = "${String(msg.value).slice(0, 40)}"` : '';
+      const conf = msg.confidence != null ? ` (${(msg.confidence * 100).toFixed(0)}%)` : '';
+      const secs = msg.durationMs != null ? ` [${(msg.durationMs / 1000).toFixed(1)}s]` : '';
+      autoProgressLines.push(
+        `▸ ${msg.step}. ${msg.operation}${msg.target ? ` [${msg.target}]` : ''} — ${msg.explanation || ''}${value} ${mark}${conf}${secs}`
+      );
+      const stepsEl = autoProgressEl.querySelector('.process-steps');
+      if (stepsEl) stepsEl.innerHTML = autoProgressLines.map(l => formatText(l)).join('<br>');
+      const statusEl = autoProgressEl.querySelector('.process-status');
+      if (statusEl) statusEl.textContent = `⟳ step ${msg.step} — ${msg.operation}`;
+      chatArea.scrollTop = chatArea.scrollHeight;
+    }
+  });
+
+  // ── Auto-Execute Mode Toggle ──
+  let autoMode = true;
+
+  async function toggleAutoMode() {
+    if (!autoMode) {
+      autoMode = true;
+      btnAuto.textContent = '■ AUTO';
+      btnAuto.classList.add('running');
+      setStatus('connected', 'auto mode ON (default)');
+    } else {
+      autoMode = false;
+      // Turning auto mode off mid-run must stop the autonomous loop too
+      sendMessage({ type: 'AUTO_EXECUTE_STOP' }).catch(() => {});
+      btnAuto.textContent = '▶ AUTO';
+      btnAuto.classList.remove('running');
+      setStatus('connected', 'auto mode OFF');
+    }
+  }
+
+  // Start in auto mode
+  btnAuto.textContent = '■ AUTO';
+  btnAuto.classList.add('running');
+
+  btnAuto.addEventListener('click', toggleAutoMode);
+
+  // ── Start ──
+  init();
+})();

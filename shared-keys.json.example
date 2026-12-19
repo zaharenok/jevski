@@ -1,0 +1,5 @@
+{
+  "_note": "Copy to shared-keys.json (gitignored) and fill real keys. Paid-user mode: a user with a Jevski key in Settings gets these keys automatically — they never enter TypeSafe/z.ai keys. NEVER commit shared-keys.json — the repo is public. Extractable client-side regardless; the real fix later is a jevski.com relay that keeps keys server-side.",
+  "zaiKey": "",
+  "typesafeKey": ""
+}

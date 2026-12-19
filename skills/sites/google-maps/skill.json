@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "google-maps",
+  "version": "1.0.0",
+  "name": "Google Карты",
+  "type": "site",
+  "domains": ["maps.google.com", "www.google.com", "google.com"],
+  "paths": ["/maps"],
+  "keywords": ["maps", "карта", "маршрут", "адрес", "место", "кафе", "directions", "route", "place"],
+  "requires": ["research"],
+  "hints": [
+    "Строка поиска карты расположена в верхнем левом углу поверх карты; ввод запроса показывает список мест и метки.",
+    "Маршрут строится через кнопку Directions или Как добраться: адрес назначения вводится в отдельное поле.",
+    "Карта является отдельным слоем: проверяй карточку места в панели или списке, а не только положение метки.",
+    "Название места и адрес в карточке сверяй с запросом перед выводом."
+  ],
+  "selectors": {"searchBox": "input#searchboxinput"},
+  "checks": ["search-results", "url-match", "element-visible"]
+}

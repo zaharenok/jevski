@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "google-docs",
+  "version": "1.0.0",
+  "name": "Google Документы",
+  "type": "site",
+  "domains": ["docs.google.com"],
+  "paths": ["/document"],
+  "keywords": ["docs", "документ", "текст", "напиши", "абзац", "doc", "document", "paragraph", "list"],
+  "requires": ["form-filling"],
+  "hints": [
+    "Путь /document отличает Docs от Sheets и Slides на одном домене.",
+    "Тело документа редактируемое: ввод вставляет текст в позицию курсора и не заменяет документ.",
+    "Enter после текста создаёт новый абзац; для списка повторяй ввод и Enter.",
+    "Панель стилей и кнопки B, I, U являются обычными кнопками; после форматирования проверяй текст в снапшоте."
+  ],
+  "selectors": {},
+  "checks": ["field-values", "element-visible"]
+}

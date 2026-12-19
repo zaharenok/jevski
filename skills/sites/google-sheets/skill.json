@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "google-sheets",
+  "version": "1.0.0",
+  "name": "Google Таблицы",
+  "type": "site",
+  "domains": ["docs.google.com", "sheets.google.com"],
+  "paths": ["/spreadsheets"],
+  "keywords": ["sheets", "таблица", "таблицы", "ячейка", "формула", "диаграмма", "фильтр", "sheet", "spreadsheet", "cell", "formula", "chart"],
+  "requires": ["form-filling", "data-extraction"],
+  "hints": [
+    "Сетка Sheets нарисована на canvas: в DOM видны только видимые ячейки, поэтому прокручивай и переснимай страницу после изменений.",
+    "Кликни ячейку и введи значение: Enter подтверждает его и переводит выделение на строку вниз.",
+    "Поле имени слева от строки формул принимает диапазон вида B2:B10 и после Enter переходит к нему.",
+    "Для цепочки данные → формула → диаграмма → фильтр проверяй пересчёт суммы после правки ячейки.",
+    "Меню Format или Data открывают сортировку и фильтр; после фильтра сверяй видимые строки и итог."
+  ],
+  "selectors": {},
+  "checks": ["table-cells", "table-sum", "chart-visible", "table-filtered"]
+}

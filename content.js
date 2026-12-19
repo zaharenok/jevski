@@ -1,0 +1,82 @@
+(() => {
+  'use strict';
+  if (window.__jevContentLoaded) return;
+  window.__jevContentLoaded = true;
+  console.log('[Jev Content] Loaded on:', window.location.href);
+
+  // ── MAIN world script injection (primarily done by background.js via chrome.scripting) ──
+  // Fallback: if background didn't inject, try script tag
+  if (!window.__jevSnapshotReady) {
+    const script = document.createElement('script');
+    script.src = chrome.runtime.getURL('jev-snapshot.js');
+    script.onload = () => { script.remove(); console.log('[Jev Content] snapshot.js injected (fallback)'); };
+    script.onerror = () => { console.warn('[Jev Content] snapshot.js injection blocked by CSP'); };
+    (document.head || document.documentElement).appendChild(script);
+  }
+
+  const inputScript = document.createElement('script');
+  inputScript.src = chrome.runtime.getURL('jev-gesture.js');
+  inputScript.onload = inputScript.onerror = () => inputScript.remove();
+  (document.head || document.documentElement).appendChild(inputScript);
+
+  // ── Bridge: postMessage to/from page world ──
+  let messageCounter = 0;
+  const pending = new Map();
+
+  function callPageWorld(type, data = {}, timeoutMs = 5000) {
+    return new Promise((resolve, reject) => {
+      const id = ++messageCounter;
+      const timeout = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`Page world timeout for ${type}`));
+      }, timeoutMs);
+
+      pending.set(id, { resolve, timeout });
+      window.postMessage({ source: 'jev-content', id, type, ...data }, '*');
+    });
+  }
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window) return;
+    if (!event.data || event.data.source !== 'jev-page') return;
+
+    const entry = pending.get(event.data.id);
+    if (entry) {
+      clearTimeout(entry.timeout);
+      pending.delete(event.data.id);
+      entry.resolve(event.data.data);
+    }
+  });
+
+  // ── Message listener from background ──
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message.type === 'SERIALIZE_DOM') {
+      callPageWorld('JEV_SNAPSHOT', { options: message.options || {} })
+        .then(snapshot => sendResponse({ success: true, dom: snapshot }))
+        .catch(err => sendResponse({ success: false, error: err.message }));
+      return true; // async
+    }
+
+    if (message.type === 'EXECUTE_ACTION') {
+      // A gesture holds the button for its full durationMs — the 5s default
+      // would report a false timeout while the stroke is still in flight.
+      const gestureMs = ['gesture', 'drag', 'slider'].includes(message.action?.kind) ? Number(message.action.durationMs) || 0 : 0;
+      const keyDelay = ['keys', 'key'].includes(message.action?.kind)
+        ? Math.min(5000, Math.max(0, Number(message.action.gapMs ?? message.action.delayMs) || 0)) * 49 : 0;
+      const timeoutMs = 5000 + Math.max(keyDelay, Math.min(120000, gestureMs), 0);
+      callPageWorld('JEV_EXECUTE', { action: message.action }, timeoutMs)
+        .then(result => sendResponse(result))
+        .catch(err => sendResponse({ success: false, error: err.message }));
+      return true; // async
+    }
+
+    if (message.type === 'PING') {
+      callPageWorld('JEV_SNAPSHOT')
+        .then(snapshot => sendResponse({ success: true, ready: !!snapshot }))
+        .catch(() => sendResponse({ success: true, ready: false }));
+      return true;
+    }
+  });
+
+  console.log('[Jev Content] Bridge ready');
+})();

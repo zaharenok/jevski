@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "amazon",
+  "version": "1.0.0",
+  "name": "Amazon",
+  "type": "site",
+  "domains": ["amazon.de", "www.amazon.de"],
+  "paths": ["/"],
+  "keywords": ["amazon", "amazon.de", "купить", "товар", "цена", "корзина", "buy", "product", "cart", "price"],
+  "requires": ["price-comparison"],
+  "hints": [
+    "Поиск в шапке открывает список результатов; сортировку и фильтры применяй из панели списка.",
+    "Цену и продавца бери из карточки товара; перед выводом проверяй выбранный вариант и доставку.",
+    "Сравнивай товары при одинаковой комплектации и проверяй модель в карточке, а не только заголовок.",
+    "Оформление заказа и оплата требуют явного подтверждения пользователя; не выполняй покупку автоматически."
+  ],
+  "selectors": {
+    "searchBox": "input[name=\"field-keywords\"]",
+    "result": "[data-component-type=\"s-search-result\"]"
+  },
+  "checks": ["search-results", "options-compared", "source-attributed"]
+}

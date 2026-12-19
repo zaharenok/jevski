@@ -1,0 +1,231 @@
+/* Jevski — Skills panel (side panel tab). Matches the Brutalist Terminal theme. */
+
+#skills-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--bg, #0a0a0a);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border, #333) var(--bg, #0a0a0a);
+}
+
+#skills-panel.hidden {
+  display: none;
+}
+
+/* View switch: sidepanel.js adds .jev-hidden to chat/input while Skills is open. */
+.jev-hidden {
+  display: none !important;
+}
+
+.jev-skills {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  font-size: 12px;
+  color: var(--text, #e0e0e0);
+}
+
+.jev-skills-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 2px solid var(--accent, #00ff41);
+  padding-bottom: 8px;
+}
+
+.jev-skills-title {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  color: var(--accent, #00ff41);
+}
+
+.jev-skills-refresh,
+.jev-skill-action {
+  background: none;
+  border: 1px solid var(--border, #333);
+  color: var(--text-dim, #666);
+  font-family: inherit;
+  font-size: 10px;
+  letter-spacing: 1px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.jev-skills-refresh:hover:not(:disabled),
+.jev-skill-action:hover:not(:disabled) {
+  border-color: var(--accent, #00ff41);
+  color: var(--accent, #00ff41);
+}
+
+.jev-skills-refresh:disabled,
+.jev-skill-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.jev-skills-toolbar {
+  display: flex;
+  gap: 6px;
+}
+
+.jev-skills-search {
+  flex: 1;
+  background: var(--input-bg, #1a1a1a);
+  border: 1px solid var(--border, #333);
+  color: var(--text, #e0e0e0);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 6px 8px;
+  outline: none;
+}
+
+.jev-skills-search:focus {
+  border-color: var(--accent, #00ff41);
+}
+
+.jev-skills-summary {
+  font-size: 10px;
+  color: var(--text-dim, #666);
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+.jev-skills-status:empty {
+  display: none;
+}
+
+.jev-skills-status {
+  font-size: 11px;
+  padding: 6px 8px;
+  border: 1px solid var(--border, #333);
+  color: var(--text-dim, #666);
+  word-break: break-word;
+}
+
+.jev-skills-status.is-error {
+  border-color: var(--error, #ff3333);
+  color: var(--error, #ff3333);
+}
+
+.jev-skills-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.jev-skills-empty {
+  color: var(--text-dim, #666);
+  padding: 8px 0;
+  font-size: 11px;
+}
+
+.jev-skill-card {
+  border: 1px solid var(--border, #333);
+  background: var(--bg-panel, #111);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.jev-skill-card.is-active {
+  border-color: var(--accent, #00ff41);
+  box-shadow: inset 3px 0 0 var(--accent, #00ff41);
+}
+
+.jev-skill-card.is-disabled {
+  opacity: 0.6;
+}
+
+.jev-skill-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.jev-skill-name-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.jev-skill-name {
+  font-weight: 700;
+  color: var(--text, #e0e0e0);
+  word-break: break-word;
+}
+
+.jev-skill-version {
+  font-size: 10px;
+  color: var(--text-dim, #666);
+}
+
+.jev-skill-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 3px;
+}
+
+.jev-skill-badge {
+  font-size: 9px;
+  letter-spacing: 1px;
+  padding: 1px 5px;
+  border: 1px solid var(--border, #333);
+  color: var(--text-dim, #666);
+  white-space: nowrap;
+}
+
+.jev-skill-badge.is-active {
+  border-color: var(--accent, #00ff41);
+  color: var(--accent, #00ff41);
+}
+
+.jev-skill-badge.is-pinned {
+  border-color: var(--warning, #ffaa00);
+  color: var(--warning, #ffaa00);
+}
+
+.jev-skill-badge.is-disabled {
+  border-color: var(--error, #ff3333);
+  color: var(--error, #ff3333);
+}
+
+.jev-skill-meta,
+.jev-skill-line,
+.jev-skill-stats,
+.jev-skill-origin {
+  font-size: 10px;
+  color: var(--text-dim, #666);
+  word-break: break-word;
+}
+
+.jev-skill-dates {
+  color: var(--text-dim, #666);
+}
+
+.jev-skill-hints {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 11px;
+  color: var(--text, #e0e0e0);
+}
+
+.jev-skill-hints li {
+  margin: 2px 0;
+  word-break: break-word;
+}
+
+.jev-skill-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}

@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "wordpress",
+  "version": "1.0.0",
+  "name": "WordPress",
+  "type": "site",
+  "domains": ["wordpress.com", "www.wordpress.com"],
+  "paths": ["/wp-admin"],
+  "keywords": ["wordpress", "запись", "статья", "пост", "страница", "редактор", "post", "page", "editor"],
+  "requires": ["form-filling"],
+  "hints": [
+    "Админка WordPress открывается по пути /wp-admin; редактор записи содержит поле заголовка и блоки тела.",
+    "Перед публикацией проверяй сохранение черновика и статус записи.",
+    "После публикации проверяй публичную страницу записи, а не только уведомление редактора.",
+    "Сохраняй изменения один раз: повторная отправка после подтверждения не требуется."
+  ],
+  "selectors": {},
+  "checks": ["form-result", "field-values", "url-match"]
+}

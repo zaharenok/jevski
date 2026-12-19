@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "youtube",
+  "version": "1.0.0",
+  "name": "YouTube",
+  "type": "site",
+  "domains": ["youtube.com", "www.youtube.com", "m.youtube.com"],
+  "paths": ["/", "/results", "/watch"],
+  "keywords": ["youtube", "видео", "ролик", "канал", "комментарии", "video", "watch", "channel", "comments"],
+  "requires": ["research"],
+  "hints": [
+    "Поле Search в шапке принимает запрос; Enter запускает поиск на той же странице.",
+    "В выдаче открывай заголовок видео по ссылке под превью, а не пустую область превью.",
+    "Комментарии подгружаются прокруткой; собирай только загруженные элементы.",
+    "После открытия ролика проверяй заголовок и длительность, чтобы не перепутать видео."
+  ],
+  "selectors": {
+    "searchBox": "input[name=\"search_query\"]",
+    "videoTitle": "ytd-video-renderer #video-title"
+  },
+  "checks": ["search-results", "element-visible", "source-attributed"]
+}

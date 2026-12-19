@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "google-search",
+  "version": "1.0.0",
+  "name": "Google Поиск",
+  "type": "site",
+  "domains": ["google.com", "www.google.com", "google.at", "www.google.at", "google.de", "www.google.de"],
+  "paths": ["/"],
+  "keywords": ["google", "поиск", "найди", "запрос", "выдача", "search", "query", "results"],
+  "requires": ["research"],
+  "hints": [
+    "Поле поиска имеет подпись Search или Поиск; ввод запускает выдачу клавишей Enter, отдельную кнопку нажимать не нужно.",
+    "При первом входе может появиться окно согласия cookie: закрой его кнопкой принятия до поиска.",
+    "Рекламные результаты помечены Sponsored или Anzeige — для ответа открывай органические ссылки под заголовками.",
+    "Ссылки результатов находятся в заголовках h3; выбирай результат, совпадающий с темой запроса.",
+    "Блоки People also ask, Leute fragen auch и карусели видео не являются нужным результатом."
+  ],
+  "selectors": {
+    "searchBox": "textarea[name=\"q\"], input[name=\"q\"]",
+    "resultLink": "#search a h3"
+  },
+  "checks": ["search-results", "url-match", "element-visible"]
+}
