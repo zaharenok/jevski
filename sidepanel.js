@@ -310,6 +310,7 @@
         // Auto mode: run full autonomous loop, then report result
         autoProgressEl = null;
         autoProgressLines = [];
+        blockClosedByAnswer = false;
         const autoResult = await sendMessage({ type: 'AUTO_EXECUTE_START', goal: text, maxSteps: 20, lock: true, history: chatHistory });
 
         if (autoResult?.success) {
@@ -336,7 +337,9 @@
                 }
                 const hadBlock = !!(autoProgressEl && autoProgressEl.isConnected);
                 finalizeProcessBlock(statusText);
-                if (hadBlock) {
+                if (hadBlock || blockClosedByAnswer) {
+                  // Block closed (steps visible; if an ANSWER message closed
+                  // it, the answer bubble is already in the chat — no echo).
                   resolve({ success: true, content: '', usage: null });
                 } else {
                   // Zero-step run — no process block was created; keep the old bubble
@@ -2047,6 +2050,7 @@
 
   // ── Auto-Execute live step progress ──
   let autoProgressEl = null;
+  let blockClosedByAnswer = false; // ANSWER handler closed the block — poll resolves silently
   let autoProgressLines = [];
 
   // Collapsible "process" block: one chat message holding all step lines of a run
@@ -2117,6 +2121,7 @@
       if (msg.operation === 'ANSWER') {
         addMessage('assistant', msg.explanation);
         chatHistory.push({ role: 'assistant', content: msg.explanation });
+        if (autoProgressEl && autoProgressEl.isConnected) blockClosedByAnswer = true;
         finalizeProcessBlock('✓ ответ готов');
         setStatus('connected', 'ответ готов');
         chatArea.scrollTop = chatArea.scrollHeight;

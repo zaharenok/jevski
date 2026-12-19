@@ -5841,7 +5841,10 @@ async function autoExecuteLoop(state) {
   }
 
   const cancelledByUser = !state.running && !state.stopReason;
-  state.running = false;
+  // state.running stays TRUE through the finish flow (v0.2.120): the answer
+  // broadcast must land BEFORE the panel sees running=false — otherwise the
+  // block closes «✓ готово» and the answer trails in seconds later as a
+  // separate, out-of-order bubble. Running flips at the very end below.
   state.stopReason = state.stopReason || (state.step >= state.maxSteps ? 'max_steps' : 'completed');
   JevLog('AUTO', `run finished — steps ${state.step}, stop=${state.stopReason}, total ${((Date.now() - runStart) / 1000).toFixed(1)}s`);
 
@@ -5949,6 +5952,9 @@ async function autoExecuteLoop(state) {
     await Storage.saveSession(sessionData);
     JevLog('AUTO', 'session saved', { id: sessionData.id, steps: sessionData.steps.length, answer: !!sessionData.answer });
   }
+  // NOW the run is over — the panel poll closes the process block. If an
+  // answer was broadcast, its handler already finalized with «✓ ответ готов».
+  state.running = false;
 }
 
 // ── Message Router ──
