@@ -9,7 +9,7 @@
     const template = root.JevDrawingPlan.parseCommand(followup ? g.replace('лицу','ему') : rawText);
     if (template) template.rawText = rawText;
     const draw = /(?:^|[\s,.!?])(?:нарису|нарисова|изобраз|начерти|рисуй|дорису|надень|добавь|add glasses|исполни рисунок|draw\b|sketch\b|paint\b|illustrate\b)/i.test(g);
-    if (!draw && !/^(?:лицо|смайлик|очки|face|glasses)[.! ]*$/.test(g)) return null;
+    if (!draw && !hasClearIntent(g) && !/^(?:лицо|смайлик|очки|face|glasses)[.! ]*$/.test(g)) return null;
     const subject = g.replace(/^.*?(?:нарисуй|нарисовать|изобрази|начерти|draw\b|sketch\b)\s+/,'');
     // Reserve the fixed renderer for instructions it can fully express.
     const simple = subject.split(/[^а-яa-z0-9]+/).filter(Boolean).every(word =>
@@ -17,12 +17,19 @@
       /^(?:лицо$|смайл|мордоч|улыб|грустн|печальн|овал|квадрат|кругл|прямоугольн|больш|маленьк|крупн|небольш|центр|слева|справа|сверху|снизу|верхн|нижн|левом|правом|углу|холсте|очки$|перемыч|мостик)/.test(word) ||
       root.JevDrawingPlan.COLORS.some(c=>c.exact.includes(word)||c.stems.some(stem=>word.startsWith(stem))));
     if (template && simple && !(template.kind==='face' && /очк|glasses/.test(subject))) return template;
-    if (!draw || /добавь (?:в |товар|одну|ссылк|запись|строк)|(?:в корзину|в избранное)/.test(g)) return null;
-    // Composite goal «открой excalidraw и нарисуй деревцо»: the scene task is
-    // the part AFTER the navigation clause — the model must never see "open
-    // excalidraw" as drawing content.
-    const stripped = rawText.replace(NAV_CLAUSE_RE, '').trim() || rawText;
-    return {kind:'scene',rawText:stripped};
+    if (!draw) {
+      // «удали рисунок» / «очисти холст» without a draw verb: a board-clear
+      // task — but only with a drawing-ish object (never «удали строку»).
+      if (hasClearIntent(g)) return {kind:'clear',rawText};
+      return null;
+    }
+    if (/добавь (?:в |товар|одну|ссылк|запись|строк)|(?:в корзину|в избранное)/.test(g)) return null;
+    // Strip the navigation clause, then the clear clause; a detected clear
+    // intent rides to the executor as clearBoard (board wiped before strokes).
+    let task = stripNavClause(rawText).trim() || rawText;
+    const clearBoard = hasClearIntent(task);
+    if (clearBoard) task = stripClearClauses(task) || task;
+    return clearBoard ? {kind:'scene',rawText:task,clearBoard:true} : {kind:'scene',rawText:task};
   }
   const prompt = 'Plan any requested drawing as JSON only {"steps":[{"label":"roof","tool":"draw","color":"#1971c2","points":[[12,50],[30,22],[48,50],[12,50]]}]}. Square coordinates 0..100, y down. No other keys. Use 1-16 strokes, <=512 points total. line, rectangle and ellipse use exactly two corners/endpoints. draw uses 4-128 points as a continuous polyline, close outlines by repeating the first point. Use hex RGB. No text, fill or external actions. Honor all explicit counts, colors, positions, proportions. Compose all subjects with padding. Vary only unspecified design details. If impossible output {"steps":[]}.';
   function primitive(raw) {
@@ -61,7 +68,34 @@
     const plan={steps,bounds:b,boardKey,summary:steps.map(s=>s.label).join(', '),nextContext:{boardKey,bounds:b},reanchored:false};
     return root.JevDrawingPlan.validatePlan(plan).ok ? {ok:true,plan} : bad;
   }
-  const NAV_CLAUSE_RE = /^(?:открой|открыть|зайди|зайти|перейди|перейти|open|go\s+to|visit)\s+(?:на\s+)?[^\s,;!?]+\s*(?:,\s*)?(?:и\s+потом|затем|потом|и)\s+/i;
+  // Composite goal «открой excalidraw и нарисуй деревцо»: the scene task is
+  // the part AFTER the navigation clause — the model must never see "open
+  // excalidraw" as drawing content. The site token must look like a place
+  // (board name / domain) unless a real connector follows.
+  function stripNavClause(text) {
+    const m = String(text || '').match(/^(?:открой|открыть|зайди|зайти|перейди|перейти|open|go\s+to|visit)\s+(?:на\s+)?([^\s,;!?]+)(?:\s*,\s*|\s+и\s+потом\s+|\s+и\s+|\s+затем\s+|\s+потом\s+|\s+)?/i);
+    if (!m) return text;
+    const token = m[1] || '';
+    const looksPlace = /excalidraw|jspaint|paint|canvas|tldraw|whiteboard|доск|холст/i.test(token) || /\.[a-z]{2,}$/i.test(token);
+    const hadConnector = !!(m[2] && /\S/.test(m[2]));
+    return (looksPlace || hadConnector) ? text.slice(m[0].length) : text;
+  }
+  // Clear-the-board intent inside a drawing task («удали рисунок и нарисуй
+  // цветок»). The object must be drawing-ish so «удали строку» in a sheet
+  // never hijacks the flow; negated forms («не удали») never count.
+  const CLEAR_VERB = '(?:удали|удалить|очисти|очистить|сотри|стереть|erase|clear|wipe)';
+  const CLEAR_OBJ = '(?:вс[её]|рисун[а-яё]*|доск[а-яё]*|холст[а-яё]*|надпис[а-яё]*|набросо[а-яё]*|sketch|drawing|canvas|board|everything|all|it|это|их)';
+  function hasClearIntent(text) {
+    const t = String(text || '');
+    if (new RegExp('(?:не|not)\\s+' + CLEAR_VERB, 'i').test(t)) return false;
+    return new RegExp('(?:^|[^а-яё])' + CLEAR_VERB + '\\s+' + CLEAR_OBJ, 'i').test(t);
+  }
+  function stripClearClauses(text) {
+    return String(text || '')
+      .replace(new RegExp('^' + CLEAR_VERB + '\\s+' + CLEAR_OBJ + '[а-яёa-z]*\\s*(?:,\\s*)?(?:и\\s+потом\\s+|и\\s+|затем\\s+|потом\\s+)?', 'i'), '')
+      .replace(new RegExp('[,\\s]*(?:и\\s+потом\\s+|и\\s+|затем\\s+|потом\\s+)?' + CLEAR_VERB + '\\s+' + CLEAR_OBJ + '[а-яёa-z]*\\s*[.!?]*\\s*$', 'i'), '')
+      .trim();
+  }
   // Repairs common model deviations so a slightly-off scene still renders
   // instead of dying in clarify: nested wrappers, tool synonyms, named colors,
   // {x,y} points, wrong stroke arity, over-limit counts. Returns a clean

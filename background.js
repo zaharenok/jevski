@@ -2410,6 +2410,19 @@ async function cancelActiveDrawingGesture(tabId) {
 
 // Execute a parsed drawing command end-to-end through the shared tab executor.
 // Returns {success, code, stopReason, error, content, steps, drawing}.
+// Clear the board before a fresh drawing («удали рисунок и нарисуй …») or as
+// its own task («очисти холст»): Ctrl+A selects all elements, Delete removes
+// them. Excalidraw handles this pair globally — no tool UI navigation needed.
+async function clearDrawingBoard(tabId) {
+  const sel = await executeActionOnTab(tabId, { kind: 'key', combo: 'ctrl+a' });
+  await drawingSleep(250);
+  const del = await executeActionOnTab(tabId, { kind: 'key', key: 'Delete' });
+  await drawingSleep(150);
+  const ok = !!(sel && sel.success && del && del.success);
+  JevLog('DRAW', ok ? 'board cleared (Ctrl+A → Delete)' : 'board clear failed', { select: !!sel?.success, del: !!del?.success }, ok ? undefined : 'warn');
+  return ok;
+}
+
 async function executeDrawingPlan({ tabId, parsed, surface, domSnapshot = null, shouldStop = null, onStep = null }) {
   const domRef = { value: domSnapshot || null };
   // The SPA can finish loading before it mounts the input layer.
@@ -2419,6 +2432,23 @@ async function executeDrawingPlan({ tabId, parsed, surface, domSnapshot = null, 
     surface = await getDrawingSurface(tabId);
   }
   if (shouldStop?.()) return { success: false, code: 'cancelled', error: 'Рисование остановлено', steps: [] };
+  // Clear-the-board stage: wipe stale art before new strokes; a failed clear
+  // aborts the run (mixing the old drawing into the new one is worse than
+  // stopping and saying so). Clear-only tasks return right here.
+  if (parsed.clearBoard || parsed.kind === 'clear') {
+    const cleared = await clearDrawingBoard(tabId);
+    if (!cleared) {
+      return { success: false, code: 'clear_failed', stopReason: 'clear_failed',
+        error: 'Не удалось очистить холст (выделить всё и удалить)',
+        content: '⚠ Не удалось очистить холст.', steps: [] };
+    }
+    if (parsed.kind === 'clear') {
+      return { success: true, code: 'done', stopReason: 'done',
+        content: '✓ Холст очищен.', steps: [],
+        drawing: { kind: 'clear', boardKey: surface?.boardKey || 'unknown', summary: 'очистка', reanchored: false, steps: [] },
+        assessment: { status: 'MET' } };
+    }
+  }
   // Selecting a tool dismisses Excalidraw's welcome menu and reveals the
   // properties panel. Plan against that layout, including for follow-ups.
   const excalidraw = /^(www\.)?excalidraw\.com$/i.test(surface?.host);
@@ -2746,6 +2776,7 @@ async function prepareScene(parsed,tabId) {
 }
 
 async function prepareDrawing(parsed, tabId) {
+  if (parsed.kind === 'clear') return parsed;
   if (parsed.kind === 'scene') return prepareScene(parsed,tabId);
   if (parsed.conflict) return {...parsed,clarify:true};
   const goal = parsed.rawText;
@@ -2782,6 +2813,7 @@ async function prepareDrawing(parsed, tabId) {
 }
 
 function drawingDescription(parsed) {
+  if (parsed.kind === 'clear') return 'очистка холста';
   if (parsed.kind === 'scene') return parsed.brief.stages.join(' → ');
   const shape = {square:'квадрат', circle:'круг', oval:'овал', round:'круглые', rect:'прямоугольные'};
   const subject = parsed.kind === 'face'

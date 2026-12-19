@@ -96,6 +96,42 @@ test('coerced output passes JevScene.compile', () => {
   assert.equal(res.ok, true, JSON.stringify(res).slice(0, 200));
 });
 
+test('parse detects clear-the-board intent and strips it from the scene task', () => {
+  // the user's actual flow: delete the old art, then draw
+  const p = JevScene.parse('удали рисунок и нарисуй цветок');
+  assert.ok(p, 'scene detected');
+  assert.equal(p.kind, 'scene');
+  assert.equal(p.clearBoard, true);
+  assert.equal(p.rawText, 'нарисуй цветок');
+
+  // nav + clear + draw in one sentence, comma-separated
+  const nav = JevScene.parse('открой excalidraw, удали рисунок и нарисуй цветок');
+  assert.ok(nav);
+  assert.equal(nav.clearBoard, true);
+  assert.equal(nav.rawText, 'нарисуй цветок');
+
+  // reversed order: draw first, delete clause at the end
+  const rev = JevScene.parse('нарисуй цветок и удали рисунок');
+  assert.ok(rev);
+  assert.equal(rev.clearBoard, true);
+  assert.equal(rev.rawText, 'нарисуй цветок');
+
+  // clear-only task on a board
+  const only = JevScene.parse('очисти холст');
+  assert.ok(only);
+  assert.equal(only.kind, 'clear');
+
+  // non-drawing objects never hijack the flow
+  assert.equal(JevScene.parse('удали строку в таблице'), null);
+  assert.equal(JevScene.parse('удали сообщение из чата'), null);
+
+  // negated clear never counts
+  const neg = JevScene.parse('не удали рисунок, дорисуй цветок');
+  assert.ok(neg);
+  assert.ok(!neg.clearBoard, 'negated clear ignored');
+  assert.equal(neg.rawText, 'не удали рисунок, дорисуй цветок');
+});
+
 test('coerce returns null for junk input', () => {
   assert.equal(JevScene.coerce(null), null);
   assert.equal(JevScene.coerce('дерево'), null);
