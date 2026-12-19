@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jevski drag &amp; area-selection stand</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 24px; background: #f5f5f0; color: #222; }
+  .zone { border: 2px dashed #888; border-radius: 8px; padding: 16px; margin: 12px 0; min-height: 60px; }
+  .zone.over { border-color: #0a0; background: #e6ffe6; }
+  #drag-src { display: inline-block; background: #36c; color: #fff; padding: 10px 18px; border-radius: 6px; cursor: grab; user-select: none; }
+  #drop-zone { width: 320px; }
+  #drop-log { font-family: monospace; font-size: 13px; }
+  canvas { background: #fff; border: 1px solid #999; display: block; }
+  #sel-zone { position: relative; height: 220px; background: #fff; border: 1px solid #999; }
+  #sel-box { position: absolute; border: 1px dashed #36c; background: rgba(54,102,204,.12); display: none; }
+  #sel-info, #canvas-info { font-family: monospace; font-size: 13px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<h1>Jevski P1.1 — drag &amp; area selection stand</h1>
+
+<h2>1. HTML5 drag-and-drop</h2>
+<div id="drag-src" draggable="true">Drag me (HTML5)</div>
+<div id="drop-zone" class="zone">Drop here
+  <div id="drop-log">log: (empty)</div>
+</div>
+
+<h2>2. Mouse drag (canvas objects)</h2>
+<canvas id="paint" width="480" height="200"></canvas>
+<div id="canvas-info">last stroke: (none)</div>
+
+<h2>3. Area selection</h2>
+<div id="sel-zone"><div id="sel-box"></div></div>
+<div id="sel-info">selection: (none)</div>
+
+<script>
+  // ── 1. HTML5 DnD ──
+  const src = document.getElementById('drag-src');
+  const zone = document.getElementById('drop-zone');
+  const log = document.getElementById('drop-log');
+  let seq = 0;
+  const note = m => { log.textContent = 'log: ' + m; };
+  src.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', 'jev-item-' + (++seq)); note('dragstart'); });
+  zone.addEventListener('dragenter', e => { e.preventDefault(); zone.classList.add('over'); });
+  zone.addEventListener('dragover', e => { e.preventDefault(); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', e => {
+    e.preventDefault();
+    zone.classList.remove('over');
+    const marker = document.createElement('div');
+    marker.className = 'dropped-item';
+    marker.textContent = 'dropped: ' + e.dataTransfer.getData('text/plain');
+    zone.appendChild(marker);
+    note(marker.textContent);
+  });
+
+  // ── 2. Mouse drag on canvas ──
+  const cv = document.getElementById('paint');
+  const ctx2d = cv.getContext('2d');
+  const info = document.getElementById('canvas-info');
+  let drawing = false, sx = 0, sy = 0;
+  cv.addEventListener('pointerdown', e => {
+    drawing = true;
+    const r = cv.getBoundingClientRect();
+    sx = e.clientX - r.left; sy = e.clientY - r.top;
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!drawing) return;
+    const r = cv.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    ctx2d.clearRect(0, 0, cv.width, cv.height);
+    ctx2d.strokeStyle = '#36c'; ctx2d.lineWidth = 3;
+    ctx2d.beginPath(); ctx2d.moveTo(sx, sy); ctx2d.lineTo(x, y); ctx2d.stroke();
+  });
+  const endStroke = e => {
+    if (!drawing) return;
+    drawing = false;
+    const r = cv.getBoundingClientRect();
+    info.textContent = 'last stroke: ' + Math.round(sx) + ',' + Math.round(sy) +
+      ' → ' + Math.round(e.clientX - r.left) + ',' + Math.round(e.clientY - r.top);
+  };
+  cv.addEventListener('pointerup', endStroke);
+  cv.addEventListener('pointerleave', () => { drawing = false; });
+
+  // ── 3. Area selection ──
+  const selZone = document.getElementById('sel-zone');
+  const selBox = document.getElementById('sel-box');
+  const selInfo = document.getElementById('sel-info');
+  let selStart = null;
+  selZone.addEventListener('pointerdown', e => {
+    const r = selZone.getBoundingClientRect();
+    selStart = { x: e.clientX - r.left, y: e.clientY - r.top };
+    selBox.style.display = 'block';
+  });
+  selZone.addEventListener('pointermove', e => {
+    if (!selStart) return;
+    const r = selZone.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    selBox.style.left = Math.min(selStart.x, x) + 'px';
+    selBox.style.top = Math.min(selStart.y, y) + 'px';
+    selBox.style.width = Math.abs(x - selStart.x) + 'px';
+    selBox.style.height = Math.abs(y - selStart.y) + 'px';
+  });
+  selZone.addEventListener('pointerup', e => {
+    if (!selStart) return;
+    const r = selZone.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    selInfo.textContent = 'selection: ' + Math.round(Math.min(selStart.x, x)) + ',' +
+      Math.round(Math.min(selStart.y, y)) + ' ' +
+      Math.round(Math.abs(x - selStart.x)) + 'x' + Math.round(Math.abs(y - selStart.y));
+    selStart = null;
+  });
+</script>
+</body>
+</html>
