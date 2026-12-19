@@ -3912,15 +3912,19 @@ function looksLikeActionJson(s) {
 }
 
 // ── z.ai text-only conversation ──
-async function callZaiForText(userMessage, history, settings, domSnapshot = null, taskAnalysis = null) {
+async function callZaiForText(userMessage, history, settings, domSnapshot = null, taskAnalysis = null, { mcp = false } = {}) {
   const messages = [];
 
   // Two contracts, one function. Question/summary goals get a READ-ONLY
   // answer prompt (v0.2.64: agent-style models answered those with raw
   // action JSON like {"action":"scroll",...} which leaked into the chat);
   // everything else keeps the action-description contract.
+  // MCP runs (v0.2.121) get a third: the consumer is another agent — the
+  // answer must be bare facts, no page intros or closing remarks.
   const forAnswer = isQuestionGoal(userMessage) || taskAnalysis?.goal_type === 'question';
-  let systemContent = forAnswer
+  let systemContent = forAnswer && mcp
+    ? `You answer a request using the page content below. Reply with the ANSWER ONLY — the concrete facts, numbers, names, prices, links the request asks for. No introductions ("на странице показано…"), no page summaries, no closing remarks, no meta-commentary about the page or the search. Markdown lists are fine when every line carries information. If the requested information is not on the page, state exactly what is missing. Match the request's language. NEVER output JSON, code, action plans, or element references.`
+    : forAnswer
     ? `You are Jevski — a web research assistant. You CANNOT interact with the page: you only READ the page snapshot provided below and answer the user's question about it.
 
 Reply ONLY with the final user-facing answer in markdown: 2–4 sentences summarizing what the page is about (project, product, article — whatever it is), then a short bullet list of the key facts the user asked for (names, URLs, prices, options). Match the page's language unless told otherwise. NEVER output JSON, code, action plans, button steps, or element references — the user reads your prose directly; structured output is produced by a different pipeline and must not appear here.`
@@ -5896,7 +5900,7 @@ async function autoExecuteLoop(state) {
         const keys = await Storage.getEffectiveKeys();
         if (keys.zaiKey) {
           const __tAnswer = Date.now();
-          const answer = await callZaiForText(state.goal, state.history, settings, freshDom.dom, state.taskAnalysis);
+          const answer = await callZaiForText(state.goal, state.history, settings, freshDom.dom, state.taskAnalysis, { mcp: !!state.mcp });
           if (answer?.content) {
             answerText = answer.content;
             if (sessionData && answer.assessment) {
@@ -6894,7 +6898,7 @@ async function mcpPoll() {
               });
             } catch {}
             const mcpRun = {
-              running: true, tabId: autoTab, goal: cmd.args.message,
+              running: true, tabId: autoTab, goal: cmd.args.message, mcp: true,
               maxSteps: cmd.args.maxSteps || 20, step: 0,
               history: [], priorGoal: null, lastActionExecuted: false, prevFingerprint: undefined,
               sessionId: autoId, url: autoTabInfo.url || '', title: autoTabInfo.title || ''
