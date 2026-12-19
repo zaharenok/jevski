@@ -1262,6 +1262,12 @@
     btnSettings.classList.remove('active');
   });
 
+  // ✕ in the settings header (v0.2.114) — same behavior as the bottom CLOSE
+  document.getElementById('btn-settings-close')?.addEventListener('click', () => {
+    settingsOverlay.classList.remove('visible');
+    btnSettings.classList.remove('active');
+  });
+
   document.getElementById('btn-open-guide')?.addEventListener('click', () => {
     settingsOverlay.classList.remove('visible');
     btnSettings.classList.remove('active');

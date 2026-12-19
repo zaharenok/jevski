@@ -284,14 +284,34 @@ html, body {
   gap: 16px;
 }
 
+/* settings header row with ✕ close (v0.2.114) — mirrors onboarding's ob-top */
+.settings-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 2px solid var(--accent);
+  padding-bottom: 8px;
+}
 #settings-overlay h2 {
   font-size: 16px;
   font-weight: 700;
   color: var(--accent);
-  border-bottom: 2px solid var(--accent);
-  padding-bottom: 8px;
+  margin: 0;
   letter-spacing: 2px;
 }
+#btn-settings-close {
+  background: none;
+  border: 1px solid #333;
+  color: var(--text-dim);
+  font-size: 13px;
+  width: 26px;
+  height: 26px;
+  cursor: pointer;
+  line-height: 1;
+  flex: none;
+}
+#btn-settings-close:hover { color: #ff5555; border-color: #ff5555; }
 
 .field {
   display: flex;
