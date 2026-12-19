@@ -17,6 +17,7 @@ const ctx = {
   // no-op timers: background.js starts its MCP poll loop on load — real
   // timers would keep the node:test process alive forever
   setTimeout: () => 0, setInterval: () => 0, clearTimeout() {}, clearInterval() {},
+  AbortSignal, // real host API — LLM fetches pass AbortSignal.timeout(...)
   crypto: { randomUUID: () => 'x' },
   importScripts() {},
   JevP12: { createSubmitGuard: () => ({ check: async () => ({ ok: true }) }) },

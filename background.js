@@ -415,6 +415,7 @@ async function callViaRelay(settings, jevskiKey, { provider, body, path }) {
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${jevskiKey}` },
+    signal: AbortSignal.timeout(LLM_FETCH_TIMEOUT_MS),
     body: JSON.stringify(body)
   });
   if (!response.ok) {
@@ -438,6 +439,11 @@ async function callViaRelay(settings, jevskiKey, { provider, body, path }) {
 const CMD_BASE = 'https://api.commandcode.ai/provider/v1';
 const ZAI_BASE = 'https://api.z.ai/api/coding/paas/v4';
 const OC_BASE = 'https://opencode.ai/inference/go';
+// Stall guard (v0.2.112): a provider that accepts the connection but never
+// answers used to hang plain-awaited calls (task analysis, final answers) for
+// minutes. Every LLM fetch now dies after 90s — goalModel paths already
+// bounded shorter, the rest fail fast into their error handling.
+const LLM_FETCH_TIMEOUT_MS = 90000;
 // Stable session id for OpenCode Go chat requests (SW-lifetime scope — good
 // enough for their routing/prompt-cache optimization; regenerated per SW start)
 let _ocSessionId = null;
@@ -511,6 +517,7 @@ async function callZaiAPINative(messages, settings, options = {}) {
     const __t0 = Date.now(); JevLog('API', 'chat → opencode', { model, messages: messages.length });
     const response = await fetch(`${OC_BASE}/openai/v1/chat/completions`, {
       method: 'POST',
+      signal: AbortSignal.timeout(LLM_FETCH_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${keys.ocKey}`,
@@ -548,6 +555,7 @@ async function callZaiAPINative(messages, settings, options = {}) {
     const __t0 = Date.now(); JevLog('API', 'chat → commandcode', { model, messages: messages.length });
     const response = await fetch(`${CMD_BASE}/chat/completions`, {
       method: 'POST',
+      signal: AbortSignal.timeout(LLM_FETCH_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${keys.cmdKey}`
@@ -587,6 +595,7 @@ async function callZaiAPINative(messages, settings, options = {}) {
 
   const response = await fetch(`${apiBaseUrl}/chat/completions`, {
     method: 'POST',
+    signal: AbortSignal.timeout(LLM_FETCH_TIMEOUT_MS),
     headers: {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${keys.zaiKey}`
@@ -633,6 +642,7 @@ async function callTypesafeAPI(payload) {
     const __t0 = Date.now(); JevLog('API', 'decision → opencode', { bytes: JSON.stringify(payload).length });
     const response = await fetch(`${OC_BASE}/systemone/v1/systemone`, {
       method: 'POST',
+      signal: AbortSignal.timeout(LLM_FETCH_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${keys.ocKey}`
@@ -656,6 +666,7 @@ async function callTypesafeAPI(payload) {
     const __t0 = Date.now(); JevLog('API', 'decision → commandcode', { bytes: JSON.stringify(payload).length });
     const response = await fetch(`${CMD_BASE}/systemone`, {
       method: 'POST',
+      signal: AbortSignal.timeout(LLM_FETCH_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${keys.cmdKey}`
@@ -681,6 +692,7 @@ async function callTypesafeAPI(payload) {
 
   const response = await fetch('https://api.typesafe.ai/v1/systemone', {
     method: 'POST',
+    signal: AbortSignal.timeout(LLM_FETCH_TIMEOUT_MS),
     headers: {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${keys.typesafeKey}`
@@ -1156,6 +1168,11 @@ function isQuestionGoal(goal) { return QUESTION_RE.test(goal); }
 // page-grounded text answer at run finish, like question goals.
 const INFO_FACT_RE = /(погод[а-яё]*|температур[а-яё]*|прогноз[а-яё]*|курс[а-яё]*\s+(?:валют[а-яё]*|доллара|евро|биткоин[а-яё]*|фунт[а-яё]*|йен[а-яё]*|акци[а-яё]*|btc|usd|eur)|время\s+в\s+|exchange\s+rate|weather|temperature|forecast)/i;
 function isReadonlyInfoGoal(goal) { return !isQuestionGoal(goal) && INFO_FACT_RE.test(goal); }
+// Fact-reading intent regardless of question/imperative form — «найди погоду»
+// is both a QUESTION_RE hit («найди») and a fact goal. Used to feed the answer
+// model raw page-head text: Google's weather widget carries the temperature in
+// bare digit lines («7°») that goal-token scoring drops.
+function isFactReadGoal(goal) { return INFO_FACT_RE.test(String(goal || '')); }
 
 function isRestrictedUrl(url) {
   if (!url) return true;
@@ -3783,12 +3800,21 @@ Be concise and direct. When describing ACTIONS you would take on the page, refer
   }
   let source = '';
   if (domSnapshot) {
-    // Goal-conditioned slice — the answer model sees goal-relevant text, not page noise
+    // Goal-conditioned slice — the answer model sees goal-relevant text, not page noise.
+    // Fact goals (weather/temperature/rates) get the raw page HEAD instead:
+    // the data sits in bare digit lines («7°», «14 км/ч») near the top that
+    // goal-token scoring would drop.
     const aToks = goalTokens(userMessage, taskAnalysis && taskAnalysis.subject);
-    const aSliced = sliceDomForGoal(domSnapshot, aToks, { maxTextChars: 1500, actionCap: 30 });
+    const aSliced = isFactReadGoal(userMessage)
+      ? { text: String(domSnapshot.text || '').split('\n').slice(0, 34).join('\n').slice(0, 2600),
+          actions: domActions(domSnapshot).slice(0, 12) }
+      : sliceDomForGoal(domSnapshot, aToks, { maxTextChars: 1500, actionCap: 30 });
     source = aSliced.text;
     systemContent += `\n\nCurrent page: ${domSnapshot.title} (${shortUrl(domSnapshot.url)})`;
     systemContent += `\nVisible text (filtered for goal relevance):\n${aSliced.text}`;
+    if (isFactReadGoal(userMessage)) {
+      systemContent += '\nAlways include the exact numbers and units you find (temperature, wind, percentages, times).';
+    }
     if (aSliced.actions.length > 0) {
       const actionList = aSliced.actions.slice(0, 30).map(a =>
         `[${a.id}] ${a.kind} — "${a.label}"`
@@ -5020,7 +5046,13 @@ async function autoExecuteLoop(state) {
   // Context: current page + the previous user request keep follow-up goals
   // ("надо раздел VPS") grounded on the site the user is already working on.
   const runContext = { url: state.url, title: state.title, priorGoal: state.priorGoal || null };
+  const __tAnalysis = Date.now();
   state.taskAnalysis = await analyzeTaskIntent(state.goal, await Storage.getSettings(), runContext);
+  JevLog('AUTO', 'task analysis', {
+    ms: JevLogDuration(__tAnalysis),
+    subtasks: state.taskAnalysis?.subtasks?.length || 0,
+    site: state.taskAnalysis?.site || '-'
+  });
 
   // Stage 1: relevant Google search — verify an already-open results page on a
   // fresh DOM before Google-first navigation or any model decision. Only
@@ -5649,6 +5681,7 @@ async function autoExecuteLoop(state) {
         const settings = await Storage.getSettings();
         const keys = await Storage.getEffectiveKeys();
         if (keys.zaiKey) {
+          const __tAnswer = Date.now();
           const answer = await callZaiForText(state.goal, state.history, settings, freshDom.dom, state.taskAnalysis);
           if (answer?.content) {
             answerText = answer.content;
@@ -5665,7 +5698,7 @@ async function autoExecuteLoop(state) {
               JevLog('ANSWER', 'fact goal answered from page — unverified upgraded to done');
             }
             state.finalPage = { url: freshDom.dom.url || '', title: freshDom.dom.title || '', text: (freshDom.dom.text || '').slice(0, 2000) };
-            JevLog('ANSWER', 'answer ready', { preview: String(answer.content || '').slice(0, 120) });
+            JevLog('ANSWER', 'answer ready', { preview: String(answer.content || '').slice(0, 120), ms: JevLogDuration(__tAnswer) });
             // Send the answer to sidepanel as a chat message
             chrome.runtime.sendMessage({
               type: 'AUTO_EXECUTE_STEP',

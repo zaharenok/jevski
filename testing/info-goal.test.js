@@ -13,6 +13,7 @@ const L = { addListener(){} };
 const ctx = {
   console,
   setTimeout: () => 0, setInterval: () => 0, clearTimeout() {}, clearInterval() {},
+  AbortSignal, // real host API — LLM fetches pass AbortSignal.timeout(...)
   crypto: { randomUUID: () => 'x' },
   importScripts() {},
   JevP12: { createSubmitGuard: () => ({ check: async () => ({ ok: true }) }) },

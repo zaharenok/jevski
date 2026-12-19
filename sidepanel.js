@@ -344,8 +344,10 @@
                 }
               }
             }, 1000);
-            // Safety timeout after 5 minutes
-            setTimeout(() => { clearInterval(poll); finalizeProcessBlock('⏱ timeout'); resolve({ success: true, content: 'Auto-execute timed out (5min limit).' }); }, 300000);
+            // Safety timeout after 10 minutes — long runs are legitimate
+            // (games, 20-step tasks, slow providers); the old 5-min cap put
+            // «⏱ timeout» on runs that finished fine seconds later.
+            setTimeout(() => { clearInterval(poll); finalizeProcessBlock('⏱ timeout'); resolve({ success: true, content: 'Auto-execute timed out (10min limit).' }); }, 600000);
           });
         } else {
           response = { success: false, error: autoResult?.error || 'Auto-execute failed to start' };

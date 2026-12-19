@@ -620,6 +620,7 @@ function loadBackground({ extraStore = [], fetchImpl } = {}) {
     console: { log: () => {}, warn: () => {}, error: () => {} },
     URL,
     URLSearchParams,
+    AbortSignal, // real host API — LLM fetches pass AbortSignal.timeout(...)
     chrome,
     fetch: fetchFn,
     setTimeout: () => 0,
