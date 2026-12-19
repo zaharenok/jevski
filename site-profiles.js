@@ -17,11 +17,13 @@ const SITE_PROFILES = {
   'google.com': {
     name: 'Google Search',
     hints: [
-      "Search: fill the search box (label 'Search') — Enter is pressed automatically; results replace the page. Do NOT click the 'Google Search' button separately.",
-      "A cookie-consent dialog may appear first — click 'Accept all' / 'Принять все' before anything else.",
-      "Ignore sponsored results (marked 'Anzeige'/'Sponsored') — click organic results only.",
-      "Ignore 'Leute fragen auch'/'People also ask' boxes, sign-in prompts and video carousels — the target is the first relevant organic title link.",
-      "Result links live under h3 titles; prefer the result whose title matches the query subject."
+      "ROUTE: homepage → type query in the field (label 'Search', name=q) → Enter submits automatically → results page → open an organic h3 result in the SAME tab → read the site. Do not finish on the results page if the goal is to read a site.",
+      "A cookie consent ('Before you continue' / 'Прежде чем продолжить') may appear BEFORE or AFTER typing — click 'Accept all' / 'Alle akzeptieren' / 'Принять все', then make sure the query is still in the field.",
+      "Do NOT click the 'Google Search' button after Enter — it re-submits and resets. Do not pick city/typed suggestions from the dropdown — keep typing.",
+      "Verify the query echoed: your text must be visible in the search box or the results header. A mismatch means the results page is for a different query — search again.",
+      "Organic results are links inside h3 headings in the #search block; pick the title matching the query subject.",
+      "Skip non-results: Sponsored/Anzeige labels, the AI Overviews block on top, 'People also ask' / 'Leute fragen auch', video and shopping carousels, the Maps side panel, sign-in prompts, the apps grid, settings, and footer links (About, Advertising).",
+      "Stay on the 'Alle/All' tab unless the task asks for images or videos. If an opened result 404s or hits a paywall, go BACK and open the next matching h3; if nothing fits, retype a new query — do not open random blocks or paginate (Next/Weiter #pnnext only)."
     ]
   },
   'how2austria.com': {
