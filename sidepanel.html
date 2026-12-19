@@ -14,6 +14,7 @@
       <h1>JEVSKI://</h1>
       <div class="controls">
         <button id="btn-auto" title="Auto-execute mode">▶ AUTO</button>
+        <button id="btn-predict" title="Prompt prediction (Tab to accept suggestions)">⚡</button>
         <button id="btn-dom" title="Get DOM snapshot">DOM</button>
         <button id="btn-skills" title="Skills">SKILLS</button>
         <button id="btn-history" title="Session History">📋</button>
@@ -67,12 +68,13 @@
 
     <!-- Input Area -->
     <div id="input-area">
+      <div id="predict-chips"></div>
       <div id="input-row">
         <textarea id="user-input" placeholder="Type a message..." rows="1"></textarea>
         <button id="send-btn">SEND</button>
         <button id="stop-btn" style="display:none;background:#330000;color:#ff3333;border:1px solid #ff3333;padding:6px 12px;cursor:pointer;font-family:monospace;font-size:11px;">■ STOP</button>
       </div>
-      <div id="input-hint">Enter to send · Shift+Enter for new line</div>
+      <div id="input-hint">Enter to send · Shift+Enter for new line · Tab accepts prediction</div>
     </div>
   </div>
 
@@ -350,7 +352,7 @@
       <input type="text" id="voice-text-input" placeholder="Type instead of speaking…">
       <button id="btn-voice-send">SEND</button>
     </div>
-    <span class="hint">Duplex voice over WebRTC. Sessions run fine WITHOUT mic — type your prompts. Turning MIC on restarts the session with voice input (barge-in via provider VAD).</span>
+    <span class="hint">Duplex voice over WebRTC. Sessions run fine WITHOUT mic — type your prompts. Turning MIC on restarts the session with voice input (barge-in via provider VAD). Tab accepts typed-input predictions.</span>
   </div>
 
   <script src="jev-skills-ui.js"></script>

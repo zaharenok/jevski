@@ -271,6 +271,9 @@
     const text = userInput.value.trim();
     if (!text || isProcessing) return;
 
+    mainPredictor.reset();
+    chipSuggestions = [];
+    updateChipsVisibility();
     isProcessing = true;
     userStopped = false;
     sendBtn.disabled = true;
@@ -1153,6 +1156,8 @@
   });
 
   userInput.addEventListener('keydown', (e) => {
+    // prompt prediction first: Tab/→ accept+cycle, Esc dismisses ghost only
+    if (mainPredictor.onKeydown(e)) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       sendChatMessage();
@@ -1383,7 +1388,10 @@
     }
   }
   if (btnVoiceSend) btnVoiceSend.addEventListener('click', sendVoiceText);
-  if (voiceTextInput) voiceTextInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendVoiceText(); });
+  if (voiceTextInput) voiceTextInput.addEventListener('keydown', (e) => {
+    if (voicePredictor && voicePredictor.onKeydown(e)) return;
+    if (e.key === 'Enter') sendVoiceText();
+  });
 
   // Voice model placeholder follows the selected voice provider
   if (inputVoiceProvider) {
@@ -1393,6 +1401,215 @@
       if (!inputVoiceName.value.trim()) inputVoiceName.value = d.voice;
     });
   }
+
+  // ── Prompt prediction (v0.2.94, Skydive-style) ───────────────────────
+  // While typing: ghost-finish the sentence inline (Tab / → at end accepts,
+  // Tab again cycles alternatives, Esc dismisses). Empty input: chips with
+  // 3 things worth asking on THIS page. Background answers from the CACHED
+  // snapshot only — no injection, no cursor flashes. Best-effort: failures
+  // are silent. Toggle: ⚡ header button, persisted as settings.predictEnabled.
+  const btnPredict = document.getElementById('btn-predict');
+  const predictChipsEl = document.getElementById('predict-chips');
+  let predictEnabled = true; // true until settings say otherwise
+  let predictSeq = 0;
+
+  function requestPredictions(mode, input, cb) {
+    if (!predictEnabled) return;
+    const seq = ++predictSeq;
+    const history = mode === 'complete'
+      ? chatHistory.filter(m => m.role === 'user').slice(-6).map(m => m.content)
+      : [];
+    sendMessage({ type: 'PREDICT_INPUT', mode, input, history })
+      .then(resp => {
+        if (seq !== predictSeq) return; // superseded by newer keystrokes
+        const sugs = resp && resp.success && Array.isArray(resp.suggestions) ? resp.suggestions : [];
+        cb(sugs);
+      })
+      .catch(() => { /* predictions are garnish — stay quiet */ });
+  }
+
+  function createPredictor(target, opts = {}) {
+    const isVoice = !!opts.voice;
+    const ghost = document.createElement('div');
+    ghost.className = 'predict-ghost' + (isVoice ? ' voice' : '');
+    const typedSpan = document.createElement('span');
+    const remSpan = document.createElement('span');
+    remSpan.className = 'predict-remainder';
+    ghost.appendChild(typedSpan);
+    ghost.appendChild(remSpan);
+    target.parentElement.insertBefore(ghost, target);
+
+    let suggestions = [];
+    let idx = 0;
+    let debounceTimer = null;
+
+    function syncGhostBox() {
+      const pr = target.parentElement.getBoundingClientRect();
+      const tr = target.getBoundingClientRect();
+      ghost.style.left = (tr.left - pr.left) + 'px';
+      ghost.style.top = (tr.top - pr.top) + 'px';
+      ghost.style.width = tr.width + 'px';
+      ghost.style.height = tr.height + 'px';
+      ghost.scrollTop = target.scrollTop;
+    }
+    function renderGhost() {
+      syncGhostBox();
+      typedSpan.textContent = target.value;
+      const s = suggestions[idx];
+      const rest = (s && target.value && s.startsWith(target.value)) ? s.slice(target.value.length) : '';
+      remSpan.textContent = rest;
+      ghost.style.display = rest ? 'block' : 'none';
+    }
+    function hideGhost() {
+      suggestions = [];
+      idx = 0;
+      remSpan.textContent = '';
+      ghost.style.display = 'none';
+    }
+    function accept() {
+      const s = suggestions[idx];
+      if (!s) return false;
+      target.value = s;
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      target.setSelectionRange(s.length, s.length);
+      hideGhost();
+      if (!isVoice) updateChipsVisibility();
+      return true;
+    }
+    function schedule() {
+      clearTimeout(debounceTimer);
+      hideGhost();
+      debounceTimer = setTimeout(() => {
+        const val = target.value.trim();
+        if (!predictEnabled) return;
+        if (val.length >= 3) {
+          requestPredictions('complete', val, (sugs) => {
+            if (sugs.length && target.value.trim() === val) {
+              suggestions = sugs;
+              idx = 0;
+              renderGhost();
+            }
+          });
+        }
+        if (!isVoice) maybeSuggestChips();
+      }, 600);
+    }
+    function onKeydown(e) {
+      if (!predictEnabled) return false;
+      if (e.key === 'Tab') {
+        if (!suggestions.length) return false;
+        e.preventDefault();
+        // value already equals the accepted ghost? → cycle to the next one
+        if (target.value && target.value === suggestions[idx] && idx < suggestions.length - 1) {
+          idx++;
+          renderGhost();
+          return true;
+        }
+        accept();
+        return true;
+      }
+      if (e.key === 'ArrowRight') {
+        const atEnd = target.selectionStart === target.value.length && target.selectionEnd === target.value.length;
+        if (atEnd && suggestions.length && suggestions[idx] && suggestions[idx].startsWith(target.value) && target.value) {
+          e.preventDefault();
+          accept();
+          return true;
+        }
+        return false;
+      }
+      if (e.key === 'Escape' && suggestions.length) {
+        // first Esc dismisses the ghost; the existing clear-input Esc still
+        // fires on a second press when the ghost is gone
+        e.preventDefault();
+        e.stopPropagation();
+        hideGhost();
+        if (!isVoice) updateChipsVisibility();
+        return true;
+      }
+      return false;
+    }
+    function reset() {
+      clearTimeout(debounceTimer);
+      hideGhost();
+    }
+    target.addEventListener('input', schedule);
+    target.addEventListener('scroll', syncGhostBox);
+    window.addEventListener('resize', syncGhostBox);
+    return { onKeydown, reset, hideGhost };
+  }
+
+  // chips: what to ask on this page when the input is empty
+  let chipSuggestions = [];
+  let chipUrl = '';
+  let chipAt = 0;
+  function updateChipsVisibility() {
+    if (!predictChipsEl) return;
+    const show = predictEnabled && chipSuggestions.length > 0 && userInput.value === '';
+    predictChipsEl.classList.toggle('visible', show);
+    if (!show) return;
+    predictChipsEl.innerHTML = '';
+    for (const s of chipSuggestions) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'predict-chip';
+      b.textContent = s;
+      b.title = s;
+      b.addEventListener('click', () => {
+        userInput.value = s;
+        userInput.dispatchEvent(new Event('input', { bubbles: true }));
+        userInput.focus();
+        updateChipsVisibility();
+      });
+      predictChipsEl.appendChild(b);
+    }
+  }
+  function maybeSuggestChips() {
+    if (!predictEnabled || !predictChipsEl) return;
+    if (userInput.value !== '') { updateChipsVisibility(); return; }
+    const now = Date.now();
+    if (currentUrl === chipUrl && now - chipAt < 20000) { updateChipsVisibility(); return; }
+    chipUrl = currentUrl;
+    chipAt = now;
+    requestPredictions('suggest', '', (sugs) => {
+      chipSuggestions = sugs;
+      updateChipsVisibility();
+    });
+  }
+
+  const voiceInputEl = document.getElementById('voice-text-input');
+  const mainPredictor = createPredictor(userInput);
+  const voicePredictor = voiceInputEl ? createPredictor(voiceInputEl, { voice: true }) : null;
+
+  // ⚡ toggle — persisted in settings
+  async function loadPredictToggle() {
+    try {
+      const resp = await sendMessage({ type: 'GET_SETTINGS' });
+      if (resp && resp.success) {
+        predictEnabled = resp.settings.predictEnabled !== false;
+        btnPredict.classList.toggle('on', predictEnabled);
+        if (!predictEnabled) {
+          mainPredictor.reset();
+          chipSuggestions = [];
+          updateChipsVisibility();
+        } else {
+          maybeSuggestChips();
+        }
+      }
+    } catch (_) { /* default stays on */ }
+  }
+  if (btnPredict) {
+    btnPredict.addEventListener('click', async () => {
+      predictEnabled = !predictEnabled;
+      btnPredict.classList.toggle('on', predictEnabled);
+      await sendMessage({ type: 'SAVE_SETTINGS', settings: { predictEnabled } }).catch(() => {});
+      if (predictEnabled) maybeSuggestChips();
+      else { mainPredictor.reset(); if (voicePredictor) voicePredictor.reset(); chipSuggestions = []; updateChipsVisibility(); }
+    });
+  }
+  loadPredictToggle();
+
+  // chips refresh on focus + after page context updates
+  userInput.addEventListener('focus', maybeSuggestChips);
 
   // Provider switch rewrites the API base URL to that provider's default and
   // invalidates the model list until the key is re-validated (v0.2.59)

@@ -92,6 +92,7 @@ const Storage = {
         voiceName: 'Fola',
         voiceLanguage: 'ru-RU',
         voiceInstruction: '',
+        predictEnabled: true,
         ...(result.jev_settings || {})
       };
     } catch (err) {
@@ -109,7 +110,8 @@ const Storage = {
         voiceModel: 'gemini-live-duplex-1',
         voiceName: 'Fola',
         voiceLanguage: 'ru-RU',
-        voiceInstruction: ''
+        voiceInstruction: '',
+        predictEnabled: true
       };
     }
   },
@@ -407,6 +409,9 @@ function opencodeSessionId() {
   if (!_ocSessionId) _ocSessionId = 'jev_' + crypto.randomUUID().replace(/-/g, '').slice(0, 24);
   return _ocSessionId;
 }
+// Prompt-prediction dedupe cache (v0.2.94): key → {at, suggestions}; 30s TTL,
+// pruned past 40 entries. Predictions are best-effort garnish — never throw.
+const predictCache = new Map();
 // Explicit provider only — 'auto' was removed in v0.2.59: the settings select
 // is the single source of truth. Legacy stored 'auto'/absent migrates
 // deterministically: Command Code only when cmdKey is the sole LLM key,
@@ -5589,6 +5594,80 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         case 'PING': {
           sendResponse({ success: true, pong: true });
+          break;
+        }
+
+        case 'PREDICT_INPUT': {
+          // v0.2.94: prompt prediction (Skydive-style). mode 'complete' — the
+          // user is mid-typing, ghost-finish their sentence; mode 'suggest' —
+          // empty input, propose what to ask on THIS page. Context comes from
+          // the CACHED snapshot only (lastDomSnapshot) — never a fresh
+          // injection, so predictions never flash the agent cursor or cost a
+          // DOM serialize per keystroke. No url → no snapshot context.
+          try {
+            const settings = await Storage.getSettings();
+            if (settings.predictEnabled === false) {
+              sendResponse({ success: true, suggestions: [], disabled: true });
+              break;
+            }
+            const mode = message.mode === 'suggest' ? 'suggest' : 'complete';
+            const input = typeof message.input === 'string' ? message.input.trim() : '';
+            if (mode === 'complete' && input.length < 3) {
+              sendResponse({ success: true, suggestions: [] });
+              break;
+            }
+            // tiny dedupe cache (30s) — repeated Tab-cycles / re-focuses stay free
+            const histRaw = Array.isArray(message.history) ? message.history : [];
+            const hist = histRaw.map(h => String(typeof h === 'string' ? h : (h && h.content) || '').slice(0, 100)).filter(Boolean).slice(-6);
+            const cacheKey = `${mode}|${input}|${hist.length}|${lastDomSnapshot && lastDomSnapshot.dom ? lastDomSnapshot.dom.url : ''}`;
+            const cached = predictCache.get(cacheKey);
+            if (cached && Date.now() - cached.at < 30000) {
+              sendResponse({ success: true, suggestions: cached.suggestions, cached: true });
+              break;
+            }
+            // page context: active tab url/title (cheap) + cached snapshot bits
+            let url = '', title = '', actions = [], pageText = '';
+            try {
+              const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+              url = tab?.url || '';
+              title = tab?.title || '';
+            } catch (_) { /* context optional */ }
+            if (lastDomSnapshot && lastDomSnapshot.dom && (!url || lastDomSnapshot.dom.url === url)) {
+              const d = lastDomSnapshot.dom;
+              title = title || d.title || '';
+              actions = (d.actions || []).slice(0, 20).map(a => String(a.label || a.name || '').slice(0, 60)).filter(Boolean);
+              pageText = String(d.text || '').slice(0, 600);
+            }
+            const sys = mode === 'complete'
+              ? 'You predict what a user is about to ask their browser agent. Complete their unfinished message. Use chat history and the page context to guess intent. Rules: output ONLY JSON {"suggestions":["..."]} with 1-3 completions, each under 90 characters, in the user\'s language, first-person voice, ending where the user\'s thought would naturally end. No explanations.'
+              : 'You predict what a user might want to ask their browser agent about the CURRENT page. Rules: output ONLY JSON {"suggestions":["..."]} with exactly 3 short task prompts (under 80 characters each) in the user\'s language, first-person voice, concrete and actionable on this page (e.g. "сравни цены...", "найди на странице..."). No explanations.';
+            const userMsg = [
+              mode === 'complete' ? `Unfinished message: "${input}"` : 'The input is empty — suggest what to do on this page.',
+              hist.length ? `Recent requests:\n${hist.map(h => '- ' + h).join('\n')}` : '',
+              title || url ? `Current page: ${title} — ${url}` : '',
+              actions.length ? `Page controls: ${actions.join(' | ')}` : '',
+              pageText ? `Page excerpt: ${pageText}` : ''
+            ].filter(Boolean).join('\n');
+            const result = await callZaiAPI([
+              { role: 'system', content: sys },
+              { role: 'user', content: userMsg }
+            ], { ...settings, maxTokens: 160, temperature: 0.4 }, { json: true });
+            const parsed = JSON.parse(stripJsonFences(result?.content || ''));
+            const suggestions = Array.isArray(parsed && parsed.suggestions)
+              ? parsed.suggestions.filter(s => typeof s === 'string' && s.trim()).map(s => s.trim().slice(0, 120)).slice(0, 3)
+              : [];
+            predictCache.set(cacheKey, { at: Date.now(), suggestions });
+            if (predictCache.size > 40) {
+              // drop oldest entries
+              const oldest = predictCache.keys().next().value;
+              predictCache.delete(oldest);
+            }
+            sendResponse({ success: true, suggestions });
+          } catch (err) {
+            // Predictions are best-effort: never surface errors to the chat
+            console.error('[BG] PREDICT_INPUT error:', err.message);
+            sendResponse({ success: true, suggestions: [] });
+          }
           break;
         }
 

@@ -1297,3 +1297,59 @@ html, body {
 }
 #btn-voice-send:hover { border-color: #00ff41; }
 #btn-voice.on { color: #00ff41; border-color: #00ff41; text-shadow: 0 0 6px rgba(0,255,65,.6); }
+
+/* ── Prompt prediction (v0.2.94) ── */
+#btn-predict.on { color: #00ff41; border-color: #00ff41; text-shadow: 0 0 6px rgba(0,255,65,.6); }
+
+/* ghost completion overlay — mirrors the textarea exactly */
+.predict-ghost {
+  position: absolute;
+  margin: 0;
+  padding: 8px;
+  border: 2px solid transparent;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  color: transparent;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  z-index: 5;
+}
+.predict-ghost .predict-remainder { color: rgba(0, 255, 65, 0.4); }
+.predict-ghost.voice {
+  padding: 6px 8px;
+  border-width: 1px;
+  font-size: 12px;
+  line-height: normal;
+}
+
+/* suggestion chips for the empty input */
+#predict-chips {
+  display: none;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+#predict-chips.visible { display: flex; }
+.predict-chip {
+  background: #001a00;
+  color: #8fff8f;
+  border: 1px solid #333;
+  padding: 3px 8px;
+  cursor: pointer;
+  font-family: monospace;
+  font-size: 10px;
+  border-radius: 3px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.predict-chip:hover { border-color: #00ff41; color: #00ff41; }
+
+/* ghost overlay needs a positioning context over the textarea */
+#input-row { position: relative; }
+#voice-input-row { position: relative; }
