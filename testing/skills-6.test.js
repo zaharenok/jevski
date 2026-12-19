@@ -736,7 +736,22 @@ test('background: Excalidraw auto drawing attaches skills and carries them into 
   const state = vm.runInContext(`({ tabId: 7, goal: 'Нарисуй улыбающееся лицо в excalidraw.com', url: 'https://excalidraw.com/', step: 0, history: [], running: true, maxSteps: 10, sessionId: 'sess-draw', title: 'Excalidraw' })`, env.ctx);
   const handled = await vm.runInContext(`tryAutoDrawingCommand(__state)`, Object.assign(env.ctx, { __state: state }));
   assert.equal(handled, true);
-  assert.equal(state.stopReason, 'needs_review');
+  // All strokes executed with verified pixel traces → done with a caveat
+  // (v0.2.109): the shape itself is not auto-reviewable, so UNKNOWN review
+  // status no longer demotes a clean run to needs_review.
+  assert.equal(state.stopReason, 'done');
+
+  // Counter-case: an unverified stroke keeps the run at needs_review.
+  vm.runInContext(`executeDrawingPlan = async ({ parsed }) => ({
+    success: true, code: 'done', stopReason: 'done', error: null,
+    content: '✓ нарисовано', steps: [{ id: 'head', executed: true, verification: 'none' }],
+    reanchored: false,
+    drawing: { kind: parsed.kind, needsHumanReview: false, steps: [] }
+  });`, env.ctx);
+  const state2 = vm.runInContext(`({ tabId: 7, goal: 'Нарисуй улыбающееся лицо в excalidraw.com', url: 'https://excalidraw.com/', step: 0, history: [], running: true, maxSteps: 10, sessionId: 'sess-draw-2', title: 'Excalidraw' })`, env.ctx);
+  await vm.runInContext(`tryAutoDrawingCommand(__state)`, Object.assign(env.ctx, { __state: state2 }));
+  assert.equal(state2.stopReason, 'needs_review', 'unverified stroke still demands review');
+
   const planMsg = env.runtimeMessages.find(m => m.type === 'AUTO_EXECUTE_STEP' && m.operation === 'PLAN');
   assert.ok(planMsg);
   assert.ok(planMsg.explanation.includes('навыки: mouse-control, drawing, excalidraw'));

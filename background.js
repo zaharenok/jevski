@@ -2792,8 +2792,13 @@ function drawingDescription(parsed) {
 }
 
 function drawingStopReason(result) {
-  return result.assessment?.status === 'MET' ? 'done' :
-    result.assessment?.status === 'PARTIAL' ? 'partial' : 'needs_review';
+  const st = result.assessment?.status;
+  if (st === 'MET') return 'done';
+  if (st === 'PARTIAL') return 'partial';
+  // Every stroke executed and left a verified pixel trace — the machine side
+  // is complete. Only the shape semantics lack an independent review: report
+  // success with a caveat instead of demanding a review the user didn't ask for.
+  return result.assessment?.verifiedExecution ? 'done' : 'needs_review';
 }
 
 async function reviewDrawing(parsed, result, tabId) {
@@ -2819,10 +2824,17 @@ async function reviewDrawing(parsed, result, tabId) {
     if (overall.status === 'PARTIAL' || review.status === 'MET') review.status = overall.status;
   }
   if (!result.success) review.status = 'PARTIAL';
+  // Machine evidence: all strokes executed AND each left a verified pixel
+  // trace. The reviewer deliberately cannot vouch for shape semantics from
+  // intent, so UNKNOWN here means "drawn, shape unreviewed" — not a failure.
+  review.verifiedExecution = !!(result.success && steps.length &&
+    steps.every(s => s.executed && s.verification === 'verified')) && review.status === 'UNKNOWN';
   result.assessment = review;
   if (result.drawing) Object.assign(result.drawing,{brief:parsed.brief,assessment:review,needsHumanReview:review.status !== 'MET'});
   const summary = review.status === 'MET' ? 'Jev подтвердил все требования (≥99%).'
-    : review.status === 'PARTIAL' ? 'Не все требования выполнены.' : 'Форма требует визуальной проверки.';
+    : review.status === 'PARTIAL' ? 'Не все требования выполнены.'
+    : review.verifiedExecution ? 'Все штрихи подтверждены следом на холсте; форма не проверялась автоматически — взгляни на рисунок.'
+    : 'Форма требует визуальной проверки.';
   result.content = [result.success ? drawingDescription(parsed) : result.content,
     'Штрихи ' + steps.filter(s=>s.executed).length + '/' + (result.expectedSteps || steps.length) + '. ' + summary].join(' · ');
 }
