@@ -555,6 +555,7 @@ function loadBackground({ extraStore = [], fetchImpl } = {}) {
 
   const chrome = {
     runtime: {
+      id: 'jevski-test-extension',
       onMessage: { addListener: fn => messageListeners.push(fn) },
       onInstalled: { addListener: () => {} },
       getURL: p => 'chrome-extension://jevski/' + String(p).replace(/^\/+/, ''),
@@ -637,10 +638,10 @@ function loadBackground({ extraStore = [], fetchImpl } = {}) {
   };
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8'), ctx, { filename: 'background.js' });
 
-  const send = (message) => new Promise((resolve) => {
+  const send = (message, sender = { id: chrome.runtime.id }) => new Promise((resolve) => {
     const listener = messageListeners[0];
     if (!listener) throw new Error('message listener not registered');
-    listener(message, {}, resolve);
+    listener(message, sender, resolve);
   });
   return { ctx, core, store, tab, state, posted, runtimeMessages, pollQueue, scriptCalls, fetchFn, send };
 }
@@ -701,6 +702,25 @@ test('background: panel SKILLS routes mutate store and reflect active skills', a
   const rb = await env.send({ type: 'SKILLS_ROLLBACK', id: 'drawing' });
   assert.equal(rb.success, true);
   assert.equal(rb.error, undefined);
+});
+
+test('background: SKILLS routes reject non-panel senders and leave the store untouched', async () => {
+  const env = loadBackground();
+  const ext = 'jevski-test-extension';
+  const fromTab = await env.send({ type: 'SKILLS_SET', id: 'drawing', enabled: false }, { id: ext, tab: { id: 7 } });
+  assert.equal(fromTab.success, false);
+  assert.match(fromTab.error, /side panel/);
+  const foreign = await env.send({ type: 'SKILLS_SET', id: 'drawing', enabled: false }, { id: 'some-other-extension' });
+  assert.equal(foreign.success, false);
+  const anonymous = await env.send({ type: 'SKILLS_SET', id: 'drawing', enabled: false }, {});
+  assert.equal(anonymous.success, false);
+  const listDenied = await env.send({ type: 'SKILLS_LIST' }, { id: ext, tab: { id: 7 } });
+  assert.equal(listDenied.success, false);
+  assert.deepEqual(Array.from(listDenied.records), []);
+  assert.deepEqual(Array.from(listDenied.activeIds), []);
+  const list = await env.send({ type: 'SKILLS_LIST', goal: 'Нарисуй улыбающееся лицо' });
+  assert.equal(list.success, true);
+  assert.ok(list.activeIds.includes('drawing')); // store untouched: drawing is still active
 });
 
 test('background: Excalidraw auto drawing attaches skills and carries them into broadcast + session', async () => {

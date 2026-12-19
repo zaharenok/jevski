@@ -5482,6 +5482,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         case 'SKILLS_SET':
         case 'SKILLS_REMOVE':
         case 'SKILLS_ROLLBACK': {
+          // Panel-only routes: a content script (sender.tab set) or another
+          // extension (sender.id mismatch) must never reach the skills store.
+          if (sender?.id !== chrome.runtime.id || sender?.tab) {
+            const denied = { success: false, error: 'skills routes accept side panel messages only' };
+            if (message.type === 'SKILLS_LIST') { denied.records = []; denied.activeIds = []; }
+            sendResponse(denied);
+            break;
+          }
           const skillsResponse = await handleSkillsPanelMessage(message);
           sendResponse(skillsResponse);
           break;

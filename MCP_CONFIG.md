@@ -110,7 +110,10 @@ Edit `~/.cline/mcp_settings.json`:
 ```bash
 JEVSKI_API_KEY=key1,key2,key3 npx -y jevski-mcp
 ```
-First matching key is accepted (via `Authorization: Bearer <key>` header or `?key=<key>` query param). Use for key rotation or shared deployments.
+First matching key is accepted (via `Authorization: Bearer <key>` header or `?key=<key>` query param). Use for key rotation or shared deployments. The extension sends its own key (`MCP_KEY` in `background.js`, default `test-key-change-me`) on every request — keep that key in the list, or the extension gets 401.
+
+### Bind address
+The bridge listens on `127.0.0.1:8766` only: the extension and locally spawned MCP clients reach it, other machines cannot. To expose it to your network, set a strong `JEVSKI_API_KEY` first and run `JEV_HOST=0.0.0.0 npx -y jevski-mcp`.
 
 ### Diagnostics & HTTP command bridge
 ```bash

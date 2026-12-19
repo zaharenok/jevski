@@ -9,6 +9,7 @@
  *   node jev-mcp.js --install-daemon   # macOS: run permanently via launchd (survives reboot, auto-restarts)
  *   node jev-mcp.js --uninstall-daemon # macOS: stop and remove the daemon
  *   JEV_PORT=9000 node jev-mcp.js      # Custom port
+ *   JEV_HOST=0.0.0.0 node jev-mcp.js    # Bind all interfaces (default: 127.0.0.1 only)
  *   JEVSKI_API_KEY=key1,key2 node jev-mcp.js  # Multi-key auth (comma-separated)
  */
 
@@ -20,6 +21,11 @@ let PKG_VERSION = '0.2.29';
 try { PKG_VERSION = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'package.json'), 'utf8')).version; } catch {}
 
 const PORT = parseInt(process.env.JEV_PORT || '8766', 10);
+// Bind loopback only: the bridge is driven by the extension and by local MCP
+// clients, never by other machines (set JEV_HOST=0.0.0.0 to change).
+const HOST = process.env.JEV_HOST || '127.0.0.1';
+const SELF_HOST = (HOST === '0.0.0.0' || HOST === '::') ? '127.0.0.1' : HOST;
+const SELF_URL = `http://${SELF_HOST.includes(':') ? `[${SELF_HOST}]` : SELF_HOST}:${PORT}`;
 // Support multiple API keys (comma-separated)
 const API_KEYS = (process.env.JEVSKI_API_KEY || 'test-key-change-me').split(',').map(k => k.trim()).filter(Boolean);
 
@@ -85,11 +91,8 @@ function checkAuth(req, parsedUrl) {
 
 // ── HTTP Server ──
 const server = http.createServer((req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS, DELETE');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-
-  if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+  // No CORS: web pages must not be able to call the bridge. The extension holds host
+  // permission for http://localhost:8766/* and is not subject to CORS.
 
   const parsedUrl = new URL(req.url, `http://localhost:${PORT}`);
   const pathname = parsedUrl.pathname;
@@ -108,12 +111,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // Internal poll/result (no auth — extension uses these)
-  const isInternal = (req.method === 'GET' && pathname === '/api/poll') ||
-                     (req.method === 'POST' && pathname === '/api/poll') ||
-                     (req.method === 'POST' && pathname === '/api/result');
-
-  if (!isInternal && !checkAuth(req, parsedUrl)) {
+  if (!checkAuth(req, parsedUrl)) {
     res.writeHead(401, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Unauthorized. Set Authorization: Bearer <key>' }));
     return;
@@ -394,7 +392,7 @@ async function installDaemon() {
   });
   if (busy) {
     let healthy = false;
-    try { const r = await fetch(`http://localhost:${PORT}/health`, { signal: AbortSignal.timeout(1200) }); healthy = r.ok; } catch {}
+    try { const r = await fetch(`${SELF_URL}/health`, { signal: AbortSignal.timeout(1200) }); healthy = r.ok; } catch {}
     console.error(healthy
       ? `[Jev MCP] port ${PORT} already serves a healthy Jev MCP — daemon not installed. To switch: lsof -ti :${PORT} | xargs kill, then re-run --install-daemon`
       : `[Jev MCP] port ${PORT} is busy but /health does not answer — stale process. Free it: lsof -ti :${PORT} | xargs kill, then re-run --install-daemon`);
@@ -438,7 +436,7 @@ async function installDaemon() {
   try { execSync(`launchctl bootout gui/${process.getuid()}/com.jevski.mcp 2>/dev/null || true`); } catch {}
   execSync(`launchctl bootstrap gui/${process.getuid()} ${JSON.stringify(plist)}`);
   for (let i = 0; i < 20; i++) {
-    try { const r = await fetch(`http://localhost:${PORT}/health`, { signal: AbortSignal.timeout(800) }); if (r.ok) break; } catch {}
+    try { const r = await fetch(`${SELF_URL}/health`, { signal: AbortSignal.timeout(800) }); if (r.ok) break; } catch {}
     await new Promise(r => setTimeout(r, 300));
   }
   console.log('[Jev MCP] daemon installed (launchd: com.jevski.mcp)');
@@ -446,7 +444,7 @@ async function installDaemon() {
   console.log(`[Jev MCP]   script: ${scriptPath}`);
   console.log(`[Jev MCP]   log: ${log}`);
   console.log(`[Jev MCP]   stop & remove: node "${scriptPath}" --uninstall-daemon`);
-  try { const r = await fetch(`http://localhost:${PORT}/health`); console.log('[Jev MCP]   health:', (await r.json()).status); } catch { console.error('[Jev MCP]   not healthy yet — check the log'); process.exit(1); }
+  try { const r = await fetch(`${SELF_URL}/health`); console.log('[Jev MCP]   health:', (await r.json()).status); } catch { console.error('[Jev MCP]   not healthy yet — check the log'); process.exit(1); }
 }
 function uninstallDaemon() {
   const fs = require('fs'), os = require('os'), pth = require('path');
@@ -482,14 +480,14 @@ if (process.argv.includes('--install-daemon')) {
       console.error('[Jev MCP] server error:', err.message);
     }
   });
-  server.listen(PORT);
+  server.listen(PORT, HOST);
 } else {
   // HTTP mode: fail with actionable diagnostics, never a raw stack trace.
   server.once('error', async (err) => {
     if (err && err.code === 'EADDRINUSE') {
       let healthy = false;
       try {
-        const r = await fetch(`http://localhost:${PORT}/health`, { signal: AbortSignal.timeout(1500) });
+        const r = await fetch(`${SELF_URL}/health`, { signal: AbortSignal.timeout(1500) });
         healthy = r.ok;
       } catch {}
       if (healthy) {
@@ -503,6 +501,6 @@ if (process.argv.includes('--install-daemon')) {
     console.error('[Jev MCP] server error:', err.message);
     process.exit(1);
   });
-  console.error(`[Jev MCP] v${PKG_VERSION} http://localhost:${PORT} (${API_KEYS.length} key(s))`);
-  server.listen(PORT);
+  console.error(`[Jev MCP] v${PKG_VERSION} ${SELF_URL} (${API_KEYS.length} key(s))`);
+  server.listen(PORT, HOST);
 }

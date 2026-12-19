@@ -1,0 +1,154 @@
+'use strict';
+// MCP bridge contract: spawn the real jev-mcp.js on a free port and talk to it over HTTP.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const KEY = 'unit-test-key';
+const SERVER = path.join(__dirname, '..', 'jev-mcp.js');
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+function connectable(host, port) {
+  return new Promise((resolve) => {
+    const s = net.connect({ host, port });
+    const timer = setTimeout(() => done(false), 800);
+    function done(ok) { clearTimeout(timer); s.destroy(); resolve(ok); }
+    s.once('connect', () => done(true));
+    s.once('error', () => done(false));
+  });
+}
+
+function request(port, method, urlPath, { key, body, headers } = {}) {
+  return new Promise((resolve, reject) => {
+    const h = { ...(headers || {}) };
+    if (key) h.Authorization = `Bearer ${key}`;
+    if (body !== undefined) h['Content-Type'] = 'application/json';
+    const req = http.request({ host: '127.0.0.1', port, method, path: urlPath, headers: h }, (res) => {
+      let data = '';
+      res.on('data', (c) => { data += c; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: data }));
+    });
+    req.on('error', reject);
+    if (body !== undefined) req.write(JSON.stringify(body));
+    req.end();
+  });
+}
+
+async function startServer(t, env = {}) {
+  const port = await freePort();
+  const child = spawn(process.execPath, [SERVER], {
+    env: { ...process.env, JEV_PORT: String(port), JEVSKI_API_KEY: KEY, ...env },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  child.stderr.resume();
+  t.after(() => child.kill());
+  for (let i = 0; i < 50; i++) {
+    try {
+      const r = await request(port, 'GET', '/health');
+      if (r.status === 200) return port;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('jev-mcp.js did not start');
+}
+
+function lanAddress() {
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const addr of list || []) {
+      if (addr.family === 'IPv4' && !addr.internal) return addr.address;
+    }
+  }
+  return null;
+}
+
+test('bridge: /health is public, every other route needs the bearer key', async (t) => {
+  const port = await startServer(t);
+  const health = await request(port, 'GET', '/health');
+  assert.equal(health.status, 200);
+  assert.equal(JSON.parse(health.text).status, 'ok');
+  const routes = [
+    ['GET', '/api/poll'], ['POST', '/api/poll'], ['POST', '/api/result', { id: 1, result: {} }],
+    ['GET', '/api/status'], ['GET', '/api/sse'], ['GET', '/api/sessions'],
+    ['POST', '/api/command', { tool: 'jev_status', args: {} }],
+  ];
+  for (const [method, urlPath, body] of routes) {
+    const denied = await request(port, method, urlPath, { body });
+    assert.equal(denied.status, 401, `${method} ${urlPath} without a key`);
+    assert.match(denied.text, /Unauthorized/);
+    assert.equal((await request(port, method, urlPath, { key: 'wrong-key', body })).status, 401, `${method} ${urlPath} wrong key`);
+  }
+});
+
+test('bridge: a command round-trips through /api/poll and /api/result when the key is sent', async (t) => {
+  const port = await startServer(t);
+  const command = request(port, 'POST', '/api/command', { key: KEY, body: { tool: 'jev_status', args: {} } });
+  const polled = await request(port, 'GET', '/api/poll', { key: KEY });
+  assert.equal(polled.status, 200);
+  const cmd = JSON.parse(polled.text);
+  assert.equal(cmd.tool, 'jev_status');
+  const posted = await request(port, 'POST', '/api/result', { key: KEY, body: { id: cmd.id, result: { success: true, content: 'pong' } } });
+  assert.equal(posted.status, 200);
+  const answer = await command;
+  assert.equal(answer.status, 200);
+  assert.deepEqual(JSON.parse(answer.text), { ok: true, result: { success: true, content: 'pong' } });
+});
+
+test('bridge: no CORS headers, preflight is not answered', async (t) => {
+  const port = await startServer(t);
+  const preflight = await request(port, 'OPTIONS', '/api/command', {
+    headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'authorization,content-type' },
+  });
+  assert.equal(preflight.status, 401); // a preflight carries no key and is never answered with CORS headers
+  assert.equal(preflight.headers['access-control-allow-origin'], undefined);
+  const health = await request(port, 'GET', '/health', { headers: { Origin: 'https://evil.example' } });
+  assert.equal(health.headers['access-control-allow-origin'], undefined);
+});
+
+test('bridge: binds 127.0.0.1 by default and JEV_HOST widens the bind', async (t) => {
+  const lan = lanAddress();
+  const port = await startServer(t);
+  assert.equal(await connectable('::1', port), false, 'must not listen on the IPv6 wildcard');
+  if (lan) assert.equal(await connectable(lan, port), false, 'must not listen on the LAN address');
+  const wide = await startServer(t, { JEV_HOST: '0.0.0.0' });
+  assert.equal(await connectable('127.0.0.1', wide), true);
+  if (lan) assert.equal(await connectable(lan, wide), true);
+});
+
+test('bridge: --stdio answers MCP tools/list with the 26 tools', async (t) => {
+  const port = await freePort();
+  const child = spawn(process.execPath, [SERVER, '--stdio'], {
+    env: { ...process.env, JEV_PORT: String(port), JEVSKI_API_KEY: KEY },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  child.stderr.resume();
+  t.after(() => child.kill());
+  const reply = new Promise((resolve, reject) => {
+    let buf = '';
+    const timer = setTimeout(() => reject(new Error('no tools/list answer within 5s')), 5000);
+    child.stdout.on('data', (c) => {
+      buf += c;
+      const line = buf.split('\n').find((l) => l.includes('"tools"'));
+      if (line) { clearTimeout(timer); resolve(JSON.parse(line)); }
+    });
+    child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`stdio bridge exited (${code})`)); });
+  });
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n');
+  const msg = await reply;
+  assert.equal(msg.id, 1);
+  assert.equal(msg.result.tools.length, 26);
+  assert.ok(msg.result.tools.every((tool) => tool.name.startsWith('jev_') && tool.description.length > 0));
+});

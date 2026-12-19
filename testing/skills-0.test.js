@@ -106,6 +106,14 @@ test('validate rejects missing, malformed and executable fields', () => {
   assert.equal(JevSkills.validate([]).ok, false);
 });
 
+test('validate rejects control characters in hints and selector values', () => {
+  const hintErr = JevSkills.validate(skill({ hints: ['line one\nline two'] })).errors;
+  assert.ok(hintErr.includes('hints[0] must not contain control characters'));
+  const selErr = JevSkills.validate(skill({ selectors: { canvas: 'canvas\u001b.interactive' } })).errors;
+  assert.ok(selErr.includes('selectors.canvas must be a non-empty selector string'));
+  assert.deepEqual(JevSkills.validate(skill()), { ok: true, errors: [] });
+});
+
 test('createRecord creates trusted metadata separately from skill JSON and clones it', () => {
   const input = skill();
   const builtin = rec(input, 'builtin');

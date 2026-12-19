@@ -225,7 +225,7 @@
       pushStringArray(errors, skill, 'hints', {
         maxCount: LIMITS.hintCount,
         maxLength: LIMITS.hintLength,
-        noControl: false
+        noControl: true
       });
 
       if (!isPlainObject(skill.selectors)) {
@@ -257,7 +257,7 @@
             }
             const value = skill.selectors[key];
             if (typeof value !== 'string' || value.trim().length === 0 ||
-                value.length > LIMITS.selectorValueLength || value.includes('\u0000')) {
+                value.length > LIMITS.selectorValueLength || CONTROL_RE.test(value)) {
               errors.push('selectors.' + key + ' must be a non-empty selector string');
             }
           }
