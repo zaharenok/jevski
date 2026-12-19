@@ -780,7 +780,9 @@ html, body {
 }
 
 #welcome .logo {
-  font-size: 48px;
+  display: flex;
+  justify-content: center;
+  filter: drop-shadow(0 0 10px rgba(0,255,65,0.45));
   color: var(--accent);
   font-weight: 700;
 }
