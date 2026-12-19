@@ -40,6 +40,13 @@
   const inputZaiKey = document.getElementById('input-zai-key');
   const inputCmdKey = document.getElementById('input-cmd-key');
   const inputOcKey = document.getElementById('input-oc-key');
+  const inputGeminiKey = document.getElementById('input-gemini-key');
+  const inputOpenaiKey = document.getElementById('input-openai-key');
+  const inputVoiceProvider = document.getElementById('input-voice-provider');
+  const inputVoiceModel = document.getElementById('input-voice-model');
+  const inputVoiceName = document.getElementById('input-voice-name');
+  const inputVoiceLanguage = document.getElementById('input-voice-language');
+  const inputVoiceInstruction = document.getElementById('input-voice-instruction');
   const inputLlmProvider = document.getElementById('input-llm-provider');
   const inputModel = document.getElementById('input-model');
   const inputApiBaseUrl = document.getElementById('input-api-base-url');
@@ -415,6 +422,10 @@
         inputCmdKey.dataset.hasKey = response.keys.cmdKey ? 'true' : 'false';
         inputOcKey.value = response.keys.ocKey ? '••••••••' : '';
         inputOcKey.dataset.hasKey = response.keys.ocKey ? 'true' : 'false';
+        inputGeminiKey.value = response.keys.geminiKey ? '••••••••' : '';
+        inputGeminiKey.dataset.hasKey = response.keys.geminiKey ? 'true' : 'false';
+        inputOpenaiKey.value = response.keys.openaiKey ? '••••••••' : '';
+        inputOpenaiKey.dataset.hasKey = response.keys.openaiKey ? 'true' : 'false';
       }
 
       const settingsResp = await sendMessage({ type: 'GET_SETTINGS' });
@@ -425,6 +436,14 @@
         inputLlmProvider.value = prov;
         inputApiBaseUrl.value = providerUrlFor(prov, s.apiBaseUrl || '');
         inputRelayUrl.value = s.relayUrl || '';
+        // Voice settings (v0.2.93)
+        if (inputVoiceProvider) {
+          inputVoiceProvider.value = s.voiceProvider === 'openai' ? 'openai' : 'google';
+          inputVoiceModel.value = s.voiceModel || '';
+          inputVoiceName.value = s.voiceName || '';
+          inputVoiceLanguage.value = s.voiceLanguage || '';
+          inputVoiceInstruction.value = s.voiceInstruction || '';
+        }
       }
 
       // Load MCP URL
@@ -461,6 +480,12 @@
       if (inputOcKey.value && inputOcKey.value !== '••••••••') {
         keys.ocKey = inputOcKey.value.trim();
       }
+      if (inputGeminiKey.value && inputGeminiKey.value !== '••••••••') {
+        keys.geminiKey = inputGeminiKey.value.trim();
+      }
+      if (inputOpenaiKey.value && inputOpenaiKey.value !== '••••••••') {
+        keys.openaiKey = inputOpenaiKey.value.trim();
+      }
 
       if (Object.keys(keys).length > 0) {
         await sendMessage({ type: 'SAVE_KEYS', keys });
@@ -473,7 +498,14 @@
           model: inputModel.value,
           apiBaseUrl: inputApiBaseUrl.value.trim(),
           relayUrl: inputRelayUrl.value.trim(),
-          llmProvider: selectedProvider() // no auto (v0.2.59)
+          llmProvider: selectedProvider(), // no auto (v0.2.59)
+          ...(inputVoiceProvider ? {
+            voiceProvider: inputVoiceProvider.value === 'openai' ? 'openai' : 'google',
+            voiceModel: inputVoiceModel.value.trim(),
+            voiceName: inputVoiceName.value.trim(),
+            voiceLanguage: inputVoiceLanguage.value.trim(),
+            voiceInstruction: inputVoiceInstruction.value.trim()
+          } : {})
         }
       });
 
@@ -1177,6 +1209,190 @@
   });
 
   btnSaveSettings.addEventListener('click', saveSettingsForm);
+
+  // ── Voice sessions (v0.2.93) ─────────────────────────────────────────
+  // Duplex voice via WebRTC (voice.js). Voice INPUT is optional: sessions
+  // start listen-only; MIC ON restarts the session with the mic (provider
+  // VAD then handles barge-in). Typed prompts go over the DataChannel where
+  // the model supports discrete text turns (NOT gemini-live-duplex-1).
+  const btnVoice = document.getElementById('btn-voice');
+  const voiceOverlay = document.getElementById('voice-overlay');
+  const voiceDot = document.getElementById('voice-dot');
+  const voiceStatusEl = document.getElementById('voice-status');
+  const voiceSessionInfo = document.getElementById('voice-session-info');
+  const voiceTranscriptEl = document.getElementById('voice-transcript');
+  const voiceTextInput = document.getElementById('voice-text-input');
+  const btnVoiceMic = document.getElementById('btn-voice-mic');
+  const btnVoiceStop = document.getElementById('btn-voice-stop');
+  const btnVoiceClose = document.getElementById('btn-voice-close');
+  const btnVoiceSend = document.getElementById('btn-voice-send');
+  let voiceMicWanted = false;   // restart-with-mic flag
+  let voiceStarting = false;
+  let voiceRun = null;          // active session handle from JevVoice.start()
+
+  const VOICE_PROVIDER_DEFAULTS = {
+    google: { model: 'gemini-live-duplex-1', voice: 'Fola' },
+    openai: { model: 'gpt-realtime-2.1', voice: 'alloy' }
+  };
+
+  function setVoiceStatus(status, text) {
+    if (voiceStatusEl) voiceStatusEl.textContent = text || status;
+    if (voiceDot) {
+      voiceDot.className = 'dot ' + (
+        status === 'connected' || status === 'idle' || status === 'completed' ? 'on'
+          : status === 'listening' ? 'listening'
+          : status === 'error' ? 'error'
+          : status === 'starting' ? 'busy'
+          : '');
+      if (!voiceDot.classList.contains('on') && !voiceDot.classList.contains('busy')
+        && !voiceDot.classList.contains('listening') && !voiceDot.classList.contains('error')) {
+        voiceDot.classList.add(status === 'starting' ? 'busy' : 'on'); // default: on
+      }
+    }
+  }
+
+  function addVoiceLine(source, text, append) {
+    if (!voiceTranscriptEl) return;
+    if (append && voiceTranscriptEl.lastChild && voiceTranscriptEl.lastChild.dataset.append === '1') {
+      voiceTranscriptEl.lastChild.querySelector('.voice-text').textContent += text;
+      voiceTranscriptEl.scrollTop = voiceTranscriptEl.scrollHeight;
+      return;
+    }
+    const div = document.createElement('div');
+    div.className = 'voice-line ' + (source === 'user' ? 'user' : source === 'error' ? 'error' : 'model');
+    const src = document.createElement('span');
+    src.className = 'voice-src';
+    src.textContent = source === 'user' ? 'YOU:' : source === 'error' ? 'ERR:' : 'JEVSKI:';
+    const span = document.createElement('span');
+    span.className = 'voice-text';
+    span.textContent = text;
+    div.appendChild(src);
+    div.appendChild(span);
+    // deltas keep appending until the next non-append line arrives
+    div.dataset.append = append ? '1' : '0';
+    voiceTranscriptEl.appendChild(div);
+    voiceTranscriptEl.scrollTop = voiceTranscriptEl.scrollHeight;
+  }
+
+  async function startVoiceSession() {
+    if (voiceStarting || (typeof JevVoice !== 'undefined' && JevVoice.isActive())) return;
+    voiceStarting = true;
+    try {
+      btnVoiceMic.disabled = true;
+      setVoiceStatus('starting', 'minting session…');
+      // Page context feeds the voice agent's system instruction
+      let context = '';
+      try {
+        const domResp = await sendMessage({ type: 'GET_DOM' });
+        if (domResp.success && domResp.dom) {
+          const d = domResp.dom;
+          context = `${d.title || ''} — ${d.url || ''}` + (d.text ? '\n' + String(d.text).slice(0, 1200) : '');
+        }
+      } catch (_) { /* context is optional */ }
+
+      const prep = await sendMessage({ type: 'VOICE_PREPARE', context });
+      if (!prep.success) throw new Error(prep.error || 'Failed to prepare voice session');
+
+      voiceSessionInfo.textContent = `${prep.provider} · ${prep.model} · voice "${prep.voice}" (${prep.language})`;
+      addVoiceLine('model', `Session ready — ${prep.model}. Say something or type a prompt${voiceMicWanted ? '' : ' (mic is off — press 🎙 MIC ON for voice input)'}.`);
+      setVoiceStatus('connecting', 'WebRTC…');
+
+      voiceRun = await JevVoice.start(prep, {
+        onStatus: (s) => setVoiceStatus(s),
+        onTranscript: (source, text, append, done) => {
+          if (done && !text) return; // stop marker without new text
+          addVoiceLine(source, text, append);
+        },
+        onError: (err) => { addVoiceLine('error', err.message); setVoiceStatus('error', err.message); },
+        onEnded: (reason) => {
+          setVoiceStatus(reason === 'error' ? 'error' : 'idle', `session ${reason}`);
+          voiceRun = null;
+          btnVoiceMic.disabled = false;
+          btnVoiceMic.classList.remove('active');
+          btnVoiceMic.textContent = '🎙 MIC OFF';
+          btnVoice.classList.remove('on');
+        }
+      });
+      setVoiceStatus('connected', 'live — duplex ' + prep.provider);
+      // Typed input unavailable on gemini-live-duplex-1 (no mid-session text turns)
+      const textOk = voiceRun.supportsText;
+      voiceTextInput.disabled = !textOk;
+      btnVoiceSend.disabled = !textOk;
+      voiceTextInput.placeholder = textOk ? 'Type instead of speaking…' : 'Typed input not supported on duplex models — use mic';
+      if (voiceMicWanted) {
+        const hasMic = voiceRun.setMic(true);
+        if (hasMic) { btnVoiceMic.classList.add('active'); btnVoiceMic.textContent = '🎙 MIC ON'; }
+        else { voiceMicWanted = false; }
+      }
+    } catch (err) {
+      addVoiceLine('error', err.message);
+      setVoiceStatus('error', err.message);
+      voiceRun = null;
+      if (err.micFailed) voiceMicWanted = false; // keep the no-mic session if it exists
+    } finally {
+      voiceStarting = false;
+      btnVoiceMic.disabled = false;
+    }
+  }
+
+  async function stopVoiceSession() {
+    try { await JevVoice.stop(); } catch (_) {}
+    voiceRun = null;
+    voiceMicWanted = false;
+    btnVoiceMic.classList.remove('active');
+    btnVoiceMic.textContent = '🎙 MIC OFF';
+    btnVoice.classList.remove('on');
+  }
+
+  if (btnVoice) {
+    btnVoice.addEventListener('click', async () => {
+      voiceOverlay.classList.toggle('visible');
+      if (voiceOverlay.classList.contains('visible') && !JevVoice.isActive() && !voiceStarting) {
+        await startVoiceSession();
+      }
+    });
+  }
+  if (btnVoiceStop) btnVoiceStop.addEventListener('click', stopVoiceSession);
+  if (btnVoiceClose) btnVoiceClose.addEventListener('click', () => voiceOverlay.classList.remove('visible'));
+  if (btnVoiceMic) {
+    btnVoiceMic.addEventListener('click', async () => {
+      // Mic needs a fresh getUserMedia: restart the session with voice input
+      voiceMicWanted = !voiceMicWanted;
+      if (voiceMicWanted) {
+        await stopVoiceSession();
+        voiceMicWanted = true;
+        await startVoiceSession();
+      } else {
+        // Soft-mute without renegotiating
+        if (voiceRun) voiceRun.setMic(false);
+        btnVoiceMic.classList.remove('active');
+        btnVoiceMic.textContent = '🎙 MIC OFF';
+      }
+    });
+  }
+  async function sendVoiceText() {
+    const text = voiceTextInput.value.trim();
+    if (!text) return;
+    if (!voiceRun) { await startVoiceSession(); }
+    if (voiceRun && voiceRun.sendText(text)) {
+      addVoiceLine('user', text, false);
+      voiceTextInput.value = '';
+      setVoiceStatus('busy', 'thinking…');
+    } else {
+      addVoiceLine('error', 'Typed input is not supported by this model/session — enable the mic and speak.');
+    }
+  }
+  if (btnVoiceSend) btnVoiceSend.addEventListener('click', sendVoiceText);
+  if (voiceTextInput) voiceTextInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendVoiceText(); });
+
+  // Voice model placeholder follows the selected voice provider
+  if (inputVoiceProvider) {
+    inputVoiceProvider.addEventListener('change', () => {
+      const d = VOICE_PROVIDER_DEFAULTS[inputVoiceProvider.value] || VOICE_PROVIDER_DEFAULTS.google;
+      if (!inputVoiceModel.value.trim()) inputVoiceModel.value = d.model;
+      if (!inputVoiceName.value.trim()) inputVoiceName.value = d.voice;
+    });
+  }
 
   // Provider switch rewrites the API base URL to that provider's default and
   // invalidates the model list until the key is re-validated (v0.2.59)

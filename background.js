@@ -37,7 +37,7 @@ const Storage = {
       return keys;
     } catch (err) {
       console.error('[BG] getKeys error:', err);
-      return { zaiKey: '', typesafeKey: '', jevskiKey: '', cmdKey: '', ocKey: '' };
+      return { zaiKey: '', typesafeKey: '', jevskiKey: '', cmdKey: '', ocKey: '', geminiKey: '', openaiKey: '' };
     }
   },
   async saveKeys(keys) {
@@ -86,6 +86,12 @@ const Storage = {
         apiBaseUrl: 'https://api.z.ai/api/coding/paas/v4',
         llmProvider: 'zai',
         cmdModel: 'z-ai/glm-5.3-flash',
+        // Voice (v0.2.93): duplex voice sessions via WebRTC from the panel
+        voiceProvider: 'google',
+        voiceModel: 'gemini-live-duplex-1',
+        voiceName: 'Fola',
+        voiceLanguage: 'ru-RU',
+        voiceInstruction: '',
         ...(result.jev_settings || {})
       };
     } catch (err) {
@@ -98,7 +104,12 @@ const Storage = {
         confirmActions: true,
         apiBaseUrl: 'https://api.z.ai/api/coding/paas/v4',
         llmProvider: 'zai',
-        cmdModel: 'z-ai/glm-5.3-flash'
+        cmdModel: 'z-ai/glm-5.3-flash',
+        voiceProvider: 'google',
+        voiceModel: 'gemini-live-duplex-1',
+        voiceName: 'Fola',
+        voiceLanguage: 'ru-RU',
+        voiceInstruction: ''
       };
     }
   },
@@ -5578,6 +5589,86 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         case 'PING': {
           sendResponse({ success: true, pong: true });
+          break;
+        }
+
+        case 'VOICE_PREPARE': {
+          // v0.2.93: mint a duplex voice session for voice.js (side panel,
+          // WebRTC). The extension acts as its own "backend": the long-lived
+          // provider key stays in the service worker — the panel only ever
+          // receives short-lived credentials (Gemini interaction-scoped
+          // auth_token / OpenAI ephemeral client secret).
+          const vs = await Storage.getSettings();
+          const vKeys = await Storage.getKeys();
+          const provider = vs.voiceProvider === 'openai' ? 'openai' : 'google';
+          const model = vs.voiceModel || (provider === 'google' ? 'gemini-live-duplex-1' : 'gpt-realtime-2.1');
+          const voice = vs.voiceName || (provider === 'google' ? 'Fola' : 'alloy');
+          const language = vs.voiceLanguage || 'ru-RU';
+          const pageCtx = typeof message.context === 'string' ? message.context.trim().slice(0, 1500) : '';
+          const custom = typeof vs.voiceInstruction === 'string' ? vs.voiceInstruction.trim() : '';
+          const instructions = [
+            'You are Jevski, a concise voice assistant inside a Chrome extension. Answer briefly, in the user\'s language.',
+            custom,
+            pageCtx ? `The user is currently on this page: ${pageCtx}` : ''
+          ].filter(Boolean).join('\n');
+          try {
+            if (provider === 'google') {
+              if (!vKeys.geminiKey) throw new Error('No Gemini API key — add it in settings (VOICE section), get one at aistudio.google.com/apikey');
+              const body = {
+                model,
+                store: false, // required by Live Interactions API
+                system_instruction: instructions,
+                generation_config: {
+                  thinking_level: String(model).includes('duplex') ? 'medium' : 'minimal',
+                  speech_config: [{ voice, language }]
+                }
+              };
+              const r1 = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+                method: 'POST',
+                headers: { 'x-goog-api-key': vKeys.geminiKey, 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+              });
+              if (!r1.ok) {
+                const errBody = await r1.text().catch(() => '');
+                if (r1.status === 401 || r1.status === 403) throw new Error(`Gemini: key rejected (HTTP ${r1.status}) — check the key in settings`);
+                throw new Error(`Gemini interactions failed (HTTP ${r1.status})${errBody ? ': ' + errBody.slice(0, 140) : ''}`);
+              }
+              const interaction = await r1.json();
+              const r2 = await fetch(`https://generativelanguage.googleapis.com/v1beta/interactions/${encodeURIComponent(interaction.id)}/auth_tokens`, {
+                method: 'POST',
+                headers: { 'x-goog-api-key': vKeys.geminiKey, 'Content-Type': 'application/json' },
+                body: '{}'
+              });
+              if (!r2.ok) throw new Error(`Gemini auth_token mint failed (HTTP ${r2.status})`);
+              const tok = await r2.json();
+              sendResponse({ success: true, provider, model, voice, language, instructions, interactionId: interaction.id, authToken: tok.auth_token, expiresAt: tok.expires_at || null });
+            } else {
+              if (!vKeys.openaiKey) throw new Error('No OpenAI API key — add it in settings (VOICE section), get one at platform.openai.com');
+              const body = {
+                session: {
+                  type: 'realtime',
+                  model,
+                  instructions,
+                  audio: { output: { voice } }
+                }
+              };
+              const r = await fetch('https://api.openai.com/v1/realtime/client_secrets', {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${vKeys.openaiKey}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+              });
+              if (!r.ok) {
+                const errBody = await r.text().catch(() => '');
+                if (r.status === 401) throw new Error('OpenAI: invalid API key (401) — check the key in settings');
+                throw new Error(`OpenAI client_secrets failed (HTTP ${r.status})${errBody ? ': ' + errBody.slice(0, 140) : ''}`);
+              }
+              const data = await r.json();
+              sendResponse({ success: true, provider, model, voice, language, instructions, clientSecret: data.value, expiresAt: data.expires_at || null });
+            }
+          } catch (err) {
+            console.error('[BG] VOICE_PREPARE error:', err.message);
+            sendResponse({ success: false, error: err.message });
+          }
           break;
         }
 
