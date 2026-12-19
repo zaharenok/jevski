@@ -5613,6 +5613,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               sendResponse({ success: true, suggestions: [], disabled: true });
               break;
             }
+            // No LLM key yet (fresh install) → predictions are silently off.
+            // Effective keys cover every provider: zaiKey is synthesized from
+            // cmdKey/ocKey when that provider is active; the Jevski relay
+            // works with jevskiKey alone.
+            const pKeys = await Storage.getEffectiveKeys();
+            if (!(pKeys.zaiKey || pKeys.jevskiKey)) {
+              sendResponse({ success: true, suggestions: [], noKey: true });
+              break;
+            }
             const mode = message.mode === 'suggest' ? 'suggest' : 'complete';
             const input = typeof message.input === 'string' ? message.input.trim() : '';
             if (mode === 'complete' && input.length < 3) {
@@ -5668,7 +5677,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             sendResponse({ success: true, suggestions });
           } catch (err) {
             // Predictions are best-effort: never surface errors to the chat
-            console.error('[BG] PREDICT_INPUT error:', err.message);
+            console.log('[BG] PREDICT_INPUT: provider call failed —', err.message);
             sendResponse({ success: true, suggestions: [] });
           }
           break;

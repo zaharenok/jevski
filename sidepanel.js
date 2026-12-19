@@ -521,6 +521,7 @@
         inputOcKey.dataset.hasKey === 'true' ||
         inputTypesafeKey.dataset.hasKey === 'true' ||
         inputJevskiKey.dataset.hasKey === 'true');
+      llmKeyPresent = anyKey;
       if (anyKey) {
         const onboardingState = await readOnboardingState();
         if (!onboardingState?.done) {
@@ -1412,9 +1413,13 @@
   const predictChipsEl = document.getElementById('predict-chips');
   let predictEnabled = true; // true until settings say otherwise
   let predictSeq = 0;
+  let llmKeyPresent = null; // null = unknown; set from GET_KEYS/SAVE flows
 
   function requestPredictions(mode, input, cb) {
-    if (!predictEnabled) return;
+    if (!predictEnabled || llmKeyPresent === false) {
+      cb([]);
+      return;
+    }
     const seq = ++predictSeq;
     const history = mode === 'complete'
       ? chatHistory.filter(m => m.role === 'user').slice(-6).map(m => m.content)
@@ -1596,6 +1601,15 @@
         }
       }
     } catch (_) { /* default stays on */ }
+    // key-aware gating: don't call PREDICT_INPUT before any LLM key exists
+    try {
+      const resp = await sendMessage({ type: 'GET_KEYS' });
+      if (resp && resp.success) {
+        const k = resp.keys || {};
+        llmKeyPresent = !!(k.zaiKey || k.cmdKey || k.ocKey || k.jevskiKey);
+        if (!llmKeyPresent) { chipSuggestions = []; updateChipsVisibility(); }
+      }
+    } catch (_) { /* unknown → still try */ }
   }
   if (btnPredict) {
     btnPredict.addEventListener('click', async () => {
