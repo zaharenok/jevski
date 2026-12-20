@@ -1,6 +1,6 @@
 {
   "name": "jevski-mcp",
-  "version": "0.2.121",
+  "version": "0.2.122",
   "description": "Jevski MCP bridge: give Claude, Cursor, Windsurf or any MCP client a real Chrome — 26 tools to read pages, click, type and extract data",
   "homepage": "https://jevski.com",
   "bugs": "https://github.com/zaharenok/jevski/issues",
@@ -35,7 +35,12 @@
     "llm-agent",
     "computer-use",
     "chrome-extension",
-    "skydive-alternative"
+    "skydive-alternative",
+    "web-automation",
+    "rpa",
+    "playwright-alternative",
+    "puppeteer-alternative",
+    "browser-control"
   ],
   "license": "MIT"
 }
