@@ -31,6 +31,24 @@ Runs inside Chrome on macOS, Windows, and Linux (works in the EU, UK, and worldw
 | One vendor's cloud, one model, macOS-only or geo-blocked | Bring your own key (z.ai, OpenCode Go, Command Code, TypeSafe), run locally with Ollama, or use a Jevski key |
 | Closed binary with OS-wide admin permissions | MIT-licensed Chrome MV3 extension with zero dependencies and no access outside your browser |
 
+## Jevski vs OpenAI Skydive
+
+If you are looking for an open-source Skydive alternative for web work, here is how Jevski compares:
+
+| | OpenAI Skydive | Jevski |
+|---|---|---|
+| **Platform** | macOS desktop app | Chrome extension on macOS, Windows, and Linux |
+| **Availability** | Geo-restricted in EU, UK, and Switzerland | Works worldwide |
+| **Pricing & limits** | Tied to paid ChatGPT plans with weekly hour caps | Free, MIT open source; BYOK, Ollama ($0 local), or Jevski Cloud |
+| **Models** | OpenAI models only | Any model: z.ai, OpenCode Go, Command Code, TypeSafe, Ollama, LM Studio |
+| **Permissions & privacy** | OS-wide Screen Recording and Accessibility access | Sandboxed to Chrome tabs; never touches desktop files or `chrome://` |
+| **How it acts** | Full-screen video stream and pixel clicks | DOM-first (buttons, fields, links, Shadow DOM), plus 2x2 visual grounding for canvas and icons |
+| **Multitasking** | Shares your physical mouse cursor | Runs in background tabs (up to 3 parallel tasks) without taking over your mouse |
+| **Safety controls** | Built-in prompts | Guide (Dry-Run) outline mode, `Esc x2` instant stop, login/CAPTCHA pause, confirmation on destructive submits |
+| **Coding agents (MCP)** | Closed app | 27-tool MCP server (`npx -y jevski-mcp`) for Claude Code, Cursor, Codex, and Windsurf |
+
+For full desktop apps outside the browser (like Finder, Blender, or Premiere Pro), a native OS agent makes sense. For everything that happens in Chrome, Jevski stays faster, cheaper, and sandboxed to your browser.
+
 ## ⚡ Features
 
 - **Auto mode:** give a goal and Jevski runs read, decide, act, and check until the task finishes, verifying page changes before reporting Done.
