@@ -5731,6 +5731,32 @@ async function runOneCallStep(state, dom, ctx) {
       JevLog('ONECALL', `plan: ${oc.actions.length} action(s)${oc.done ? ' +done' : ''}${oc.blocked ? ' +blocked' : ''}${oc.needRead ? ' +read' : ''}${oc.needSee ? ' +see' : ''}${oc.escalateHard ? ' +hard' : ''}${oc.notes?.length ? ` +note${oc.notes.length}` : ''}`,
         { thought: oc.thought || undefined, ms: JevLogDuration(ocStart) });
     }
+    // L1 → L2 Quadtree visual grounding bridge: `see "visual target"` locates
+    // and clicks a visual-only target (canvas/icon/chart) via 2×2 sector
+    // narrowing without sending screenshots on normal DOM turns.
+    if (oc && oc.needSee && oc.seeTarget && typeof visualLocateOnTab === 'function') {
+      JevLog('ONECALL', `see "${oc.seeTarget}" → L2 quadtree visual locate`);
+      const vRes = await visualLocateOnTab(state.tabId, { target: oc.seeTarget, click: true });
+      if (!state.running) return { directive: 'break' };
+      if (vRes && vRes.success && vRes.found && vRes.clicked) {
+        state.step = (state.step || 0) + 1;
+        const stepEntry = {
+          step: state.step,
+          operation: 'VISUAL_CLICK',
+          target: oc.seeTarget,
+          x: vRes.x,
+          y: vRes.y,
+          executed: true,
+          pageChanged: true,
+          reason: `L2 quadtree (${vRes.levelsRun || 2} levels, ${vRes.ms || 0}ms)`
+        };
+        if (Array.isArray(state.stepLog)) state.stepLog.push(stepEntry);
+        if (Array.isArray(state.history)) state.history.push(stepEntry);
+        if (typeof broadcastAutoStep === 'function') broadcastAutoStep(state, stepEntry);
+        return { directive: 'continue' };
+      }
+      JevLog('ONECALL', `see "${oc.seeTarget}" → L2 miss (${vRes?.error || 'not found'}), falling back to text re-decide`);
+    }
     // Lazy read/see (osmodive): the model asked for the hidden page text —
     // max ONE re-decide per step, so a read loop can never spin.
     if (oc && (oc.needRead || oc.needSee) && !includeTextSent) {

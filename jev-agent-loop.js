@@ -174,7 +174,7 @@
     'type N "text" — fill field N with the text you compose from the goal. type 0 "fieldLabel" "text" — fill a field expected after the previous step. A fill presses Enter (submits) only when the NEXT line is key Enter or key return; otherwise it stays unsubmitted.',
     'select N "value" — set element N to exactly one of its listed option values.',
     'key Enter | key Escape | key ArrowDown (return means Enter, esc means Escape). scroll down [px] | scroll up [px].',
-    'read — the page text may be hidden to save tokens; reply read alone and you get a fresh turn with the full text. see — ask for a screenshot-based re-plan turn.',
+    'read — the page text may be hidden to save tokens; reply read alone and you get a fresh turn with the full text. see "visual target" — locate and click a visual-only target (canvas, icon, chart, map) via L2 2x2 quadtree vision when not in ELEMENTS; bare see asks for a re-plan turn.',
     'note "text" — store a persistent memory note (survives history truncation). say "text" — short user-facing progress message.',
     'hard — this turn needs the stronger escalation model; reply hard alone to hand it back.',
     'done — every goal requirement is visibly satisfied (for question goals add say "<answer>" before done). blocked — no listed element can progress. done/blocked take the whole turn: no other commands.',
@@ -427,10 +427,15 @@
           if (rest) return null;
           result.needRead = true;
           break;
-        case 'see':
-          if (rest) return null;
+        case 'see': {
+          if (rest) {
+            const args = quotedArgs(rest);
+            if (args === null || args.length !== 1 || !args[0].trim()) return null;
+            result.seeTarget = args[0].trim();
+          }
           result.needSee = true;
           break;
+        }
         case 'note': {
           const args = quotedArgs(rest);
           if (args === null || args.length !== 1 || !args[0].trim()) return null;

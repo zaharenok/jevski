@@ -507,3 +507,36 @@ test('runOneCallStep: speculative fill resolves on the fresh DOM via typing filt
   assert.equal(res.directive, 'continue');
   assert.deepEqual({ ...executed[1] }, { node: 31, kind: 'fill', value: 'jevski', submit: false }, 'prefix "Search" → "Search the site" resolved as a fill');
 });
+
+test('parseDslLines: see "visual target" carries seeTarget for L2 quadtree grounding', () => {
+  const r = JevAgentLoop.parseDslLines('see "red close icon"', makeDom());
+  assert.ok(r);
+  assert.equal(r.needSee, true);
+  assert.equal(r.seeTarget, 'red close icon');
+  assert.equal(JevAgentLoop.parseDslLines('see ""', makeDom()), null);
+  assert.equal(JevAgentLoop.parseDslLines('see unquoted', makeDom()), null);
+});
+
+test('runOneCallStep: see "visual target" dispatches to L2 visualLocateOnTab and records VISUAL_CLICK', async () => {
+  const prevLocate = ctx.visualLocateOnTab;
+  const calls = [];
+  ctx.visualLocateOnTab = async (tabId, opts) => {
+    calls.push({ tabId, ...opts });
+    return { success: true, found: true, clicked: true, x: 420, y: 210, levelsRun: 2, ms: 35 };
+  };
+  ctx.callZaiAPI = async () => ({ content: 'see "red close icon"' });
+  stubTabUrl('https://example.com/canvas');
+  try {
+    const state = makeState();
+    const res = await X.runOneCallStep(state, makeDom(), makeCtx());
+    assert.equal(res.directive, 'continue');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].target, 'red close icon');
+    assert.equal(calls[0].click, true);
+    assert.equal(state.history.at(-1).operation, 'VISUAL_CLICK');
+    assert.equal(state.history.at(-1).x, 420);
+    assert.equal(state.history.at(-1).y, 210);
+  } finally {
+    ctx.visualLocateOnTab = prevLocate;
+  }
+});
