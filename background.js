@@ -134,6 +134,9 @@ const Storage = {
         // Vision (gesture pipeline): screenshots to a vision model — off by
         // default, DOM-only verification is token-cheap
         gestureVision: false,
+        // Guide / dry-run mode (DRY toggle): highlight targets without
+        // clicking — auto runs stop cleanly on the first would-be action
+        dryRun: false,
         // Voice wake word: spoken commands must start with «джевски»/«jevski»
         voiceWakeWord: false,
         skillUpdates: 'bundled',
@@ -159,6 +162,7 @@ const Storage = {
         voiceInstruction: '',
         predictEnabled: true,
         gestureVision: false,
+        dryRun: false,
         voiceWakeWord: false
       };
     }
@@ -5732,26 +5736,33 @@ async function runOneCallStep(state, dom, ctx) {
   // osmodive lazy text: normal action turns ship ELEMENTS without the 1500
   // chars of page text; a `read`/`see` reply re-decides ONCE with full text.
   let includeTextSent = false;
+  // True when this step already consumed an extra decision round (read/see
+  // re-decide or hard escalation) — the verify-before-done gate stays armed
+  // only for the step's PRIMARY decision.
+  let reDecidedThisStep = false;
+  // One decision round (full page text when includeTextSent) — shared by the
+  // initial call, the read/see re-decide, the hard escalation and the
+  // verify-before-done gate below.
+  const decideOnce = async () => {
+    const messages = JevAgentLoop.buildOneCallMessages({
+      goal: state.goal,
+      dom,
+      history: state.history,
+      notes: state.agentNotes || [], // persistent DSL memory (survives truncation)
+      skills: ctx.skillPayload !== undefined ? ctx.skillPayload : buildSkillPayload(ctx.skillContext),
+      siteHints: ctx.siteHints !== undefined ? ctx.siteHints : (typeof matchSiteProfile === 'function' ? (matchSiteProfile(dom.url)?.hints || null) : null),
+      selectedRegion: state.selectedRegion || null,
+      oscWarn: state.oscWarn === true,
+      includeText: includeTextSent,
+      questionGoal: isQuestionGoal(state.goal)
+    });
+    const settings = ocSettings || await Storage.getSettings();
+    // Plain-text call (no response_format): the compact DSL is the
+    // preferred reply and json_object mode would forbid it — the dual
+    // parser still accepts a STRICT JSON reply from any model.
+    return callZaiAPI(messages, settings, {});
+  };
   try {
-    const decideOnce = async () => {
-      const messages = JevAgentLoop.buildOneCallMessages({
-        goal: state.goal,
-        dom,
-        history: state.history,
-        notes: state.agentNotes || [], // persistent DSL memory (survives truncation)
-        skills: ctx.skillPayload !== undefined ? ctx.skillPayload : buildSkillPayload(ctx.skillContext),
-        siteHints: ctx.siteHints !== undefined ? ctx.siteHints : (typeof matchSiteProfile === 'function' ? (matchSiteProfile(dom.url)?.hints || null) : null),
-        selectedRegion: state.selectedRegion || null,
-        oscWarn: state.oscWarn === true,
-        includeText: includeTextSent,
-        questionGoal: isQuestionGoal(state.goal)
-      });
-      const settings = ocSettings || await Storage.getSettings();
-      // Plain-text call (no response_format): the compact DSL is the
-      // preferred reply and json_object mode would forbid it — the dual
-      // parser still accepts a STRICT JSON reply from any model.
-      return callZaiAPI(messages, settings, {});
-    };
     let raw = await decideOnce();
     if (!state.running) return { directive: 'break' }; // stopped while thinking
     oc = JevAgentLoop.parseOneCallResponse(raw && raw.content, dom);
@@ -5800,6 +5811,7 @@ async function runOneCallStep(state, dom, ctx) {
     // max ONE re-decide per step, so a read loop can never spin.
     if (oc && (oc.needRead || oc.needSee) && !includeTextSent) {
       includeTextSent = true;
+      reDecidedThisStep = true;
       JevLog('ONECALL', oc.needRead ? 'read → re-decide with full page text' : 'see → re-decide with full page text (vision re-plan unavailable)');
       raw = await decideOnce();
       if (!state.running) return { directive: 'break' };
@@ -5813,6 +5825,7 @@ async function runOneCallStep(state, dom, ctx) {
       if (s && s.escalationModel) {
         state.ocHardTried = true; // one self-escalation per run
         ocSettings = { ...(ocSettings || s), model: s.escalationModel };
+        reDecidedThisStep = true;
         JevLog('ONECALL', `hard → retry on escalation model ${s.escalationModel}`);
         raw = await decideOnce();
         if (!state.running) return { directive: 'break' };
@@ -5905,6 +5918,43 @@ async function runOneCallStep(state, dom, ctx) {
     return { directive: 'break' };
   }
 
+  // Verify-before-done gate — fast models sometimes emit `done` on an ACTION
+  // task before any verified state change happened (benchmark finding). When
+  // no executed step carries verified/pageChanged progress yet, re-decide ONCE
+  // with the full page text (on the escalation model when one is configured);
+  // actions from that re-check execute below, a confirmed done is accepted.
+  // Question goals are read-only and exempt; `ocDoneVerified` hard-caps the
+  // gate at one re-check per run so it can never loop. A step that already
+  // re-decided (read/see full text or a hard escalation) skips the gate: the
+  // re-check would replay the same prompt on the same model for zero new
+  // information — the gate stays armed for the next step's done instead.
+  if (oc.done && !isQuestionGoal(state.goal) && !state.ocDoneVerified && !reDecidedThisStep) {
+    const verifiedProgress = Array.isArray(state.history) && state.history.some(
+      h => h && h.executed === true && (h.verified === true || h.pageChanged === true));
+    if (!verifiedProgress) {
+      state.ocDoneVerified = true; // max 1 re-check per run — never loops
+      try {
+        const sVerify = ocSettings || await Storage.getSettings();
+        if (sVerify && sVerify.escalationModel) {
+          ocSettings = { ...sVerify, model: sVerify.escalationModel };
+        }
+        JevLog('ONECALL', `unverified done — one verify re-check with full page text${ocSettings?.model ? ` on ${ocSettings.model}` : ''}`);
+        includeTextSent = true;
+        const rawVerify = await decideOnce();
+        if (!state.running) return { directive: 'break' };
+        const ocVerify = JevAgentLoop.parseOneCallResponse(rawVerify && rawVerify.content, dom);
+        if (ocVerify) {
+          oc = ocVerify;
+          JevLog('ONECALL', `verify re-check: ${oc.done ? 'done confirmed' : `${oc.actions.length} action(s) — executing`}`);
+        }
+        // unparseable re-check → keep the original done (accepted below)
+      } catch (err) {
+        if (JevGuards.isFatalProviderError(err)) throw err; // outer per-step catch stops the run
+        console.warn('[BG] Verify-before-done re-check failed:', err.message); // keep the original done
+      }
+    }
+  }
+
   // Terminal decisions
   if (oc.done) {
     // Subtask progression mirrors System One DONE: a confirmed non-final
@@ -5949,6 +5999,11 @@ async function runOneCallStep(state, dom, ctx) {
   // ── Execute the batch ──
   const snapOrigin = urlOriginOf(dom.url);
   state.prevFingerprint = lastFingerprint;
+  // Guide / dry-run mode (settings.dryRun | state.dryRun) — resolved once per
+  // step: interactive targets get the neon highlight, never executed (the
+  // loop below stops cleanly on the first would-be click/fill/select).
+  const drySettings = ocSettings || await Storage.getSettings().catch(() => null);
+  const dryRunActive = (drySettings && drySettings.dryRun === true) || state.dryRun === true;
   let scrolled = false;
   for (let bi = 0; bi < oc.actions.length; bi++) {
     let act = oc.actions[bi];
@@ -6031,9 +6086,40 @@ async function runOneCallStep(state, dom, ctx) {
     };
     if (elMeta?.label) stepLog.label = elMeta.label;
 
+    // Guide / dry-run mode: show, don't click. Interactive targets
+    // (click/fill/select) get the VIS-01 hand-drawn highlight and the run
+    // stops cleanly — the user stays 100% in control. scroll/key stay
+    // executable so guide mode can still move around a lazy page.
+    if (dryRunActive && (act.kind === 'click' || act.kind === 'fill' || act.kind === 'select')) {
+      const dryLabel = elMeta?.label || act.expectedLabel || `node ${act.node ?? '?'}`;
+      if (elMeta?.rect) {
+        try {
+          const hint = await executeActionOnTab(state.tabId, {
+            kind: 'hint',
+            target: { x: elMeta.rect.x, y: elMeta.rect.y, width: elMeta.rect.w, height: elMeta.rect.h },
+            frame: true, circle: true, style: 'handdrawn', durationMs: 12000
+          });
+          if (!hint?.success) console.warn('[BG] Dry-run highlight failed:', hint?.error || 'overlay unavailable');
+        } catch (err) {
+          console.warn('[BG] Dry-run highlight failed:', err.message);
+        }
+      }
+      stepLog.operation = 'GUIDE';
+      stepLog.explanation = `DRY-RUN: would ${act.kind} "${dryLabel}"`;
+      stepLog.executed = true;
+      stepLog.pageChanged = false;
+      stepLog.done = true;
+      state.history.push(stepLog);
+      emitAutoProgress(state, { operation: 'GUIDE', target: stepLog.target, explanation: stepLog.explanation, executed: true });
+      state.stopReason = 'dry_run';
+      console.log('[BG] Dry-run guide:', stepLog.explanation);
+      return { directive: 'break' };
+    }
+
     const execResult = await executeActionOnTab(state.tabId, action);
     const stepOk = execResult.success && execResult.verified !== false;
     stepLog.executed = stepOk;
+    if (execResult.verified === true) stepLog.verified = true;
     stepLog.error = execResult.error ||
       (execResult.verified === false ? 'step had no effect: value/checked unchanged (verified=false)' : null);
     if (execResult.actualValue != null) stepLog.actualValue = execResult.actualValue;
@@ -6873,6 +6959,36 @@ async function autoExecuteLoop(state) {
         }
         // Auto mode: submit search/filter fields so the page actually reacts
         const targetAction = parsedTargetAction(dom, parsed);
+        // Guide / dry-run mode (settings.dryRun | state.dryRun): highlight the
+        // target with the VIS-01 hand-drawn overlay instead of executing —
+        // same contract as the one-call path (GUIDE step + clean dry_run stop).
+        const drySettingsTs = await Storage.getSettings().catch(() => null);
+        if ((drySettingsTs && drySettingsTs.dryRun === true) || state.dryRun === true) {
+          const tsKind = parsed.action?.kind;
+          if (tsKind === 'click' || tsKind === 'fill' || tsKind === 'select') {
+            const dryLabel = targetAction?.label || parsed.action.label || `node ${parsed.action.node ?? '?'}`;
+            if (targetAction?.rect) {
+              try {
+                const hint = await executeActionOnTab(state.tabId, {
+                  kind: 'hint',
+                  target: { x: targetAction.rect.x, y: targetAction.rect.y, width: targetAction.rect.w, height: targetAction.rect.h },
+                  frame: true, circle: true, style: 'handdrawn', durationMs: 12000
+                });
+                if (!hint?.success) console.warn('[BG] Dry-run highlight failed:', hint?.error || 'overlay unavailable');
+              } catch (err) {
+                console.warn('[BG] Dry-run highlight failed:', err.message);
+              }
+            }
+            stepLog.operation = 'GUIDE';
+            stepLog.explanation = `DRY-RUN: would ${tsKind} "${dryLabel}"`;
+            stepLog.executed = true;
+            stepLog.done = true;
+            emitAutoProgress(state, { operation: 'GUIDE', target: stepLog.target, explanation: stepLog.explanation, executed: true });
+            state.stopReason = 'dry_run';
+            console.log('[BG] Dry-run guide:', stepLog.explanation);
+            break;
+          }
+        }
         if (parsed.operation === 'TYPE_TEXT') { parsed.action.submit = true; stepLog.submitted = true; }
         const execResult = await executeActionOnTab(state.tabId, parsed.action);
         // FIX-03 (v0.2.127): executeAction reports the real effect of the step
@@ -6881,6 +6997,7 @@ async function autoExecuteLoop(state) {
         // executed step — no false step success (DemoQA № 30).
         const stepOk = execResult.success && execResult.verified !== false;
         stepLog.executed = stepOk;
+        if (execResult.verified === true) stepLog.verified = true;
         stepLog.error = execResult.error ||
           (execResult.verified === false ? 'step had no effect: value/checked unchanged (verified=false)' : null);
         if (execResult.actualValue != null) stepLog.actualValue = execResult.actualValue;
@@ -7838,6 +7955,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           for (const t of (stoppedTabs.length ? stoppedTabs : [stopTabId ?? autoExecuteState?.tabId ?? null])) {
             cancelledGestures.push(...await cancelActiveGestures(t, 'stopped'));
             if (!runPool.activeRun(t)) releaseTabLock(t); // no survivor on the tab — free its lock
+          }
+          // Esc×2 emergency kill switch (content script / side panel): mark
+          // the stop visibly on the step channel so the panel's process block
+          // closes with the kill-switch explanation.
+          if (message.reason === 'esc_kill') {
+            try {
+              chrome.runtime.sendMessage({
+                type: 'AUTO_EXECUTE_STEP', step: 0, operation: 'STOPPED', target: null,
+                explanation: '⏹ Stopped by Esc×2', executed: true, error: null, value: null,
+                confidence: 1, durationMs: null
+              }).catch(() => {});
+            } catch {}
           }
           sendResponse({ success: true, stopped: true, cancelledGestures,
             stoppedRuns: stopRes.stopped.map(r => ({ sessionId: r.sessionId, tabId: r.tabId, goal: r.goal || '' })),

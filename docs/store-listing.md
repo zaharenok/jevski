@@ -1,125 +1,127 @@
 # Chrome Web Store listing — Jevski
 
-Ready-to-paste copy for the Chrome Web Store developer dashboard, written with a human voice (no AI hype, no em-dash spam, concrete examples, honest limits) and tuned for organic CWS search around `AI browser agent`, `browser automation`, `Skydive alternative`, `Chrome side panel agent`, `MCP server for Chrome`, `Claude`, `Cursor`, and `автоматизация браузера`.
+Ready-to-paste copy for the Chrome Web Store developer dashboard, written with a human voice (concrete facts, honest limits, zero fluff) and tuned for organic search around `AI browser agent`, `open source Skydive alternative`, `unleashed Skydive alternative`, `browser automation`, `Chrome side panel agent`, `voice browser control`, `Ollama Chrome agent`, `MCP server for Chrome`, `Claude`, `Cursor`, `Codex`, and `автоматизация браузера`.
 
-> **CWS policy note:** Competitor names ("Skydive", "OpenAI") are kept **out** of the Name and Short Description to avoid trademark rejection, and used once naturally in the Full Description as honest product context.
+> **CWS policy note:** Competitor names ("Skydive", "OpenAI") are kept **out** of the Name and Short Description to avoid trademark rejection, and used naturally in the opening of the Full Description as honest product context.
 
 ---
 
-## Name (EN, 25/75)
+## Name (EN, 37/75)
 
 ```
-Jevski — AI Browser Agent
+Jevski — Open-Source AI Browser Agent
 ```
 
-## Short description (EN, 131/132)
+## Short description (EN, 128/132)
 
 ```
-AI browser agent in Chrome's side panel. Clicks, fills forms, scrapes data, draws, works with Claude & Cursor via MCP. Open source.
+Unleashed open-source AI browser agent for Chrome. Voice, DOM-first + vision, Ollama, background tabs & 27 MCP tools for Claude.
 ```
 
 ## Full description (EN)
 
 ```
-Give Jevski a task in Chrome's side panel, switch back to your own tabs, and come back to a checked result.
+Jevski is the unleashed open-source Skydive alternative to control your browser. Give it a task by voice or text in Chrome's side panel, keep working in your own tabs, and come back to a verified result.
 
-If you have been looking for a Skydive-style browser agent that runs right inside your normal Chrome, with your open tabs and existing logins, that is what Jevski is built for. No separate browser to install. No desktop driver. No black-box screenshot guessing.
+Works on macOS, Windows, and Linux. Available in the EU, UK, US, and worldwide. No $100/mo cap, no separate browser to install, and no invasive OS-wide admin permissions.
 
-HOW IT ACTUALLY WORKS
-Most browser agents take a screenshot and hope their click lands near a button. Jevski reads the real page structure (labels, fields, links, dialogs, Shadow DOM), picks an action, and checks whether the page actually changed afterward. When you are watching the tab, a small green cursor shows every move. You can hit Stop at any moment.
+HOW IT ACTUALLY WORKS (FAST DOM + L2 VISION)
+Most computer-use agents stream your whole desktop and guess pixel coordinates. Jevski reads the real page structure first (buttons, inputs, links, Shadow DOM, iframes) so everyday actions run in milliseconds. When a page uses a canvas, chart, map, or unnamed icon, Jevski switches to recursive 2x2 quadtree visual grounding from a single screenshot to pinpoint the exact target.
 
 WHAT PEOPLE USE IT FOR
-- Everyday web tasks: find the cheapest direct train on ÖBB, compare laptop prices across shops, check a status page, or pull ten article links and dates into clean JSON.
-- Forms and filters: type into inputs, pick dropdowns, toggle checkboxes, and stop before payments, deletions, or sending an email so you approve the final click.
-- Whiteboards and quick sketches: draw shapes, faces, and labels on Excalidraw or JS Paint directly from chat.
-- Reading and answers: ask a question about the page you are on and get plain facts instead of raw markup.
-- Voice mode: talk to the agent over WebRTC when you do not want to type.
+- Everyday web tasks: find the cheapest direct train on ÖBB, compare prices across shops, check a status page, or extract structured lists into clean JSON.
+- Forms and filters: fill inputs, pick dropdowns, toggle checkboxes, and stop before payments, deletions, or sending messages so you approve the final click.
+- Save repeatable workflows: turn any successful run into a 1-click saved workflow chip (or launch it by voice).
+- Guide / Dry-Run mode: highlight the next button on the page with a hand-drawn neon outline without clicking — ideal for learning new apps or working on sensitive tabs.
+- Voice control & whiteboards: talk to your browser over WebRTC (with optional wake word and Push-to-Talk), circle any area on the page for context, or sketch on Excalidraw and JS Paint.
 
-BUILT FOR REAL BROWSING, NOT DEMOS
-- Stays in its tab. The tab Jevski works in is marked green so you always know where it is operating.
-- Pauses for logins and CAPTCHAs. Jevski never tries to bypass CAPTCHAs. It pauses, lets you sign in or solve the check, and picks up where it left off.
-- Never touches chrome:// pages, the Chrome Web Store, or anything outside your browser.
-- Honest about unfinished work. If a site blocks an action or a result cannot be verified, Jevski tells you what worked and where it stopped instead of claiming "Done".
+BUILT FOR REAL BROWSING & SAFETY
+- Browser-sandboxed by design. Never touches your desktop, local files, chrome:// pages, or the Chrome Web Store.
+- Instant Esc×2 kill switch. Press Escape twice anywhere to halt the agent and every gesture immediately.
+- Background tabs, zero mouse hijacking. The tab Jevski drives is marked green while you keep using your mouse normally in other tabs (up to 3 parallel runs).
+- Pauses for logins and CAPTCHAs. Jevski never bypasses CAPTCHAs — it pauses, lets you sign in or solve the check, and resumes automatically.
+- Honest about unfinished work. Jevski checks post-action page changes and verifies before claiming "Done".
 
-USE YOUR OWN KEYS (OR OURS)
-Connect z.ai, OpenCode Go, Command Code, or TypeSafe with your own API key, or use a Jevski key. Your keys stay stored locally in Chrome.
+ANY MODEL, ANY KEY, OR 100% LOCAL
+Bring your own API key (z.ai, OpenCode Go, Command Code, TypeSafe, or any OpenAI-compatible endpoint), run 100% locally with Ollama or LM Studio for $0, or use a Jevski key. Your keys stay stored locally in Chrome.
 
 OPTIONAL MCP SERVER FOR CLAUDE, CURSOR & CODEX
-Want your coding agent to drive a real Chrome browser? Run one command:
+Want your coding agent to drive your real logged-in Chrome? Run one command:
 npx -y jevski-mcp
 
-That gives Claude Desktop, Cursor, Windsurf, VS Code, or any MCP client 26 browser tools (list tabs, snapshot DOM, click, fill, select, scroll, drag, scrape, run full tasks). Works locally on localhost or across your own machines over Tailscale. You do not need MCP at all to use Jevski from the Chrome side panel.
+That gives Claude Desktop, Claude Code, Cursor, Windsurf, VS Code, or Codex 27 browser tools (tabs, DOM snapshot, click, fill, select, scroll, batch gestures, L2 visual locate, scrape, and full autonomous runs). Works locally on localhost or across your own machines over Tailscale. MCP is completely optional.
 
 OPEN SOURCE, ZERO MAGIC
-Plain JavaScript, MIT license, no bundler, no hidden telemetry. Read every line at github.com/zaharenok/jevski.
+Plain JavaScript (Chrome MV3), MIT license, no bundler, no hidden telemetry. Inspect every line at github.com/zaharenok/jevski.
 
-Works in English, Russian, German, Chinese, and other languages. Just write in the language you prefer.
+Works in English, Russian, German, Chinese, and other languages.
 ```
 
 ---
 
-## Название (RU, 30/75)
+## Название (RU, 37/75)
 
 ```
-Jevski — AI-агент для браузера
+Jevski — Open-Source AI-агент браузера
 ```
 
-## Короткое описание (RU, 123/132)
+## Короткое описание (RU, 127/132)
 
 ```
-AI-агент в боковой панели Chrome: кликает, заполняет формы, собирает данные, рисует. MCP для Claude и Cursor. Открытый код.
+Открытый AI-агент для Chrome: голос, быстрый DOM + vision, локальный Ollama, фоновые вкладки и 27 MCP-инструментов для Claude.
 ```
 
 ## Полное описание (RU)
 
 ```
-Дай Jevski задачу в боковой панели Chrome, переключись на свои вкладки и вернись к проверенному результату.
+Jevski — открытый и свободный аналог Skydive для управления твоим браузером. Дай задачу голосом или текстом в боковой панели Chrome, продолжай работать в своих вкладках и вернись к проверенному результату.
 
-Если ты искал открытый аналог Skydive, который работает прямо в твоём обычном Chrome, с твоими вкладками и открытыми сессиями, Jevski сделан ровно для этого. Не нужно ставить отдельный браузер, системный драйвер или давать доступ к рабочему столу.
+Работает на macOS, Windows и Linux, в ЕС, UK и по всему миру — без гео-блокировок, без лимита часов за $100/мес, без отдельного браузера и без прав администратора на всю ОС.
 
-КАК ЭТО РАБОТАЕТ
-Большинство браузерных агентов делают скриншот и наугад тыкают в пиксели. Jevski читает реальную структуру страницы (кнопки, поля, ссылки, модальные окна, Shadow DOM), выполняет действие и проверяет, что на странице реально изменилось. Пока ты смотришь на вкладку, зелёный курсор показывает каждый шаг. Остановить агента можно в любой момент одной кнопкой.
+КАК ЭТО РАБОТАЕТ (БЫСТРЫЙ DOM + L2 VISION)
+Большинство агентов стримят весь экран и наугад тыкают в пиксели. Jevski сначала читает реальную структуру страницы (кнопки, поля, ссылки, Shadow DOM, iframe), поэтому обычные шаги выполняются за доли секунды. А для канваса, графиков, карт и безымянных иконок включается рекурсивный визуальный поиск по сетке 2×2 с одного скриншота.
 
 ЧТО ОН ДЕЛАЕТ КАЖДЫЙ ДЕНЬ
-- Повседневные задачи на сайтах: найти самый дешёвый прямой поезд на ÖBB, сравнить цены на ноутбуки, собрать заголовки, даты и ссылки статей в JSON.
-- Формы и фильтры: заполнить поля, выбрать пункты из списков, отметить чекбоксы и обязательно остановиться перед оплатой, удалением или отправкой письма, чтобы ты подтвердил финальный шаг.
-- Доски и наброски: нарисовать фигуры, лицо или подписи в Excalidraw и JS Paint прямо из чата.
-- Ответы по странице: задай вопрос по открытому сайту и получи короткий ответ фактами, без лишней воды.
-- Голосовой режим: можно диктовать задачи голосом через WebRTC.
+- Повседневные задачи: найти самый дешёвый прямой поезд на ÖBB, сравнить цены, собрать заголовки, даты и ссылки в чистый JSON.
+- Формы и фильтры: заполнить поля, выбрать пункты из списков, отметить чекбоксы и обязательно остановиться перед оплатой, удалением или отправкой письма.
+- Сохранение сценариев в 1 клик (★ SAVE): любой удачный прогон сохраняется как быстрая кнопка или запускается по имени голосом.
+- Режим Guide / Dry-Run: обводит нужную кнопку на странице неоновой линией, но не кликает — удобно для банковских/рабочих вкладок и обучения интерфейсам.
+- Голос и обводка: диктовка через WebRTC (wake word + Push-to-Talk), выделение области на странице лассо и рисование в Excalidraw / JS Paint.
 
-СДЕЛАНО ДЛЯ РЕАЛЬНОЙ РАБОТЫ
-- Не мешает в других вкладках. Вкладка, с которой работает Jevski, помечена зелёным, чтобы ты всегда видел границу его действий.
-- Ставит паузу на логинах и CAPTCHA. Jevski не обходит капчи: он останавливается, ждёт, пока ты войдёшь или пройдёшь проверку, и спокойно продолжает дальше.
-- Никогда не трогает системные страницы chrome://, магазин Chrome и рабочий стол.
-- Не врёт про «готово». Если сайт заблокировал действие или результат не подтвердился, агент честно пишет, что успел сделать и почему остановился.
+БЕЗОПАСНОСТЬ И КОНТРОЛЬ
+- Песочница Chrome MV3: никакого доступа к рабочему столу, файлам ОС, chrome:// и магазину Chrome.
+- Экстренный стоп Esc×2: два быстрых нажатия Escape мгновенно останавливают агента и любые жесты.
+- Фоновые вкладки без перехвата мышки: управляемая вкладка помечена зелёным, до 3 параллельных задач одновременно.
+- Пауза на логинах и CAPTCHA: Jevski не обходит капчи — он ждёт, пока ты войдёшь или пройдёшь проверку, и продолжает дальше.
+- Честность вместо ложных «Готово»: проверяет реальный эффект действий и перепроверяет результат перед завершением.
 
-СВОИ КЛЮЧИ ИЛИ НАШИ
-Подключай свои API-ключи z.ai, OpenCode Go, Command Code или TypeSafe, либо используй ключ Jevski. Ключи хранятся локально в Chrome.
+ЛЮБЫЕ МОДЕЛИ ИЛИ 100% ЛОКАЛЬНО
+Подключай свои ключи (z.ai, OpenCode Go, Command Code, TypeSafe), запускай полностью локально через Ollama / LM Studio за $0 или используй ключ Jevski. Ключи хранятся локально в Chrome.
 
 MCP-СЕРВЕР ДЛЯ CLAUDE, CURSOR И CODEX (ПО ЖЕЛАНИЮ)
 Хочешь дать своему AI-агенту управление настоящим Chrome? Одна команда:
 npx -y jevski-mcp
 
-Claude Desktop, Cursor, Windsurf, VS Code и любой MCP-клиент получают 26 инструментов: вкладки, снимок DOM, клик, ввод, выбор, скролл, перетаскивание, сбор данных и автономные задачи. Работает локально или между твоими машинами через Tailscale. Для обычной работы из боковой панели Chrome MCP вообще не нужен.
+Claude Desktop, Claude Code, Cursor, Windsurf, VS Code и Codex получают 27 инструментов браузера: вкладки, снимок DOM, клик, ввод, выбор, скролл, пакетные жесты, визуальный поиск по сетке, сбор данных и автономные прогоны. Работает локально или через Tailscale. Для обычной работы в сайдпанели MCP не нужен.
 
 ОТКРЫТЫЙ КОД
-Чистый JavaScript, лицензия MIT, без сборщиков и скрытой телеметрии. Весь код открыт на github.com/zaharenok/jevski.
-
-Понимает русский, английский, немецкий, китайский и другие языки.
+Чистый JavaScript (Chrome MV3), лицензия MIT, без сборщиков и скрытой телеметрии. Весь код открыт на github.com/zaharenok/jevski.
 ```
+
+---
+
+## GitHub / Reddit / Product Hunt Tagline
+
+- **One-liner:** `Jevski — The Unleashed Open-Source Skydive Alternative for Your Browser`
+- **Short pitch:** `Sandboxed Chrome MV3 extension (Mac/Win/Linux, works in EU/UK/worldwide): DOM-first speed + L2 2x2 visual grounding, background tabs without mouse hijacking, duplex voice, Ollama/BYOK, Guide/Dry-Run mode, Esc×2 kill switch & 27 MCP tools.`
 
 ---
 
 ## SEO & CWS Checklist
 
-- **Primary EN keywords covered naturally:** `AI browser agent`, `Chrome side panel`, `Skydive-style browser agent`, `browser automation`, `fill forms`, `scrape data`, `MCP server`, `Claude Desktop`, `Cursor`, `Codex`, `open source`.
-- **Primary RU keywords covered naturally:** `AI-агент для браузера`, `аналог Skydive`, `автоматизация браузера`, `боковая панель Chrome`, `заполняет формы`, `собирает данные`, `MCP-сервер`, `Claude`, `Cursor`, `открытый код`.
+- **Primary EN keywords:** `AI browser agent`, `open source Skydive alternative`, `unleashed Skydive alternative`, `Chrome side panel`, `browser automation`, `voice browser control`, `Ollama`, `MCP server`, `Claude Desktop`, `Claude Code`, `Cursor`, `Codex`, `background tabs`, `dry run`.
+- **Primary RU keywords:** `AI-агент для браузера`, `аналог Skydive`, `автоматизация браузера`, `боковая панель Chrome`, `локальный Ollama`, `MCP-сервер`, `Claude`, `Cursor`, `открытый код`.
 - **Limits verified:**
-  - Name EN: 25/75, RU: 30/75.
-  - Short description EN: 131/132, RU: 123/132.
-  - Full description EN: 2,793/16,000, RU: 2,708/16,000.
-- **Store dashboard fields:**
-  - Category: **Productivity → Workflow & Planning** (or **Tools**).
-  - Languages: Primary **English**, add **Russian**.
-  - Screenshots (1280×800): (1) Side panel running a task + green cursor on a real site; (2) Form fill + confirmation prompt; (3) JSON data extraction; (4) Excalidraw drawing; (5) MCP with Claude/Cursor.
-  - Promo tile (440×280): `icons/logo-neon.jpg`.
+  - Name EN: 37/75, RU: 37/75.
+  - Short description EN: 128/132, RU: 127/132.
+  - Full description EN: ~3,200/16,000, RU: ~3,100/16,000.

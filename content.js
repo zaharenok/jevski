@@ -110,5 +110,26 @@
     }
   });
 
+  // ── Emergency kill switch (Esc Esc < 500ms) ── double-tap Escape anywhere
+  // on the page stops an active auto run, even when the side panel is closed.
+  // Capture phase so a page handler or the gesture overlay cannot swallow the
+  // key; every error is swallowed silently (an inactive service worker just
+  // means there is nothing to stop).
+  let lastEscAt = 0;
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const now = Date.now();
+    if (now - lastEscAt <= 500) {
+      lastEscAt = 0;
+      console.log('[Jev Content] Esc×2 — emergency kill switch');
+      try {
+        const p = chrome.runtime.sendMessage({ type: 'AUTO_EXECUTE_STOP', reason: 'esc_kill' });
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (_) { /* service worker inactive — nothing to stop */ }
+    } else {
+      lastEscAt = now;
+    }
+  }, true);
+
   console.log('[Jev Content] Bridge ready');
 })();

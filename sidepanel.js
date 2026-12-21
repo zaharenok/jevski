@@ -1498,6 +1498,23 @@
     setStatus('connected', 'stopped');
   });
 
+  // ── Emergency kill switch (Esc Esc < 500ms) ── double-tap Escape in the
+  // panel stops an active run even when focus sits in the chat input; the
+  // capture-phase listener on document wins over every target handler.
+  let lastPanelEscAt = 0;
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const now = Date.now();
+    if (now - lastPanelEscAt <= 500) {
+      lastPanelEscAt = 0;
+      userStopped = true;
+      sendMessage({ type: 'AUTO_EXECUTE_STOP', reason: 'esc_kill' }).catch(() => {});
+      setStatus('connected', '⏹ STOPPED (Esc×2)');
+    } else {
+      lastPanelEscAt = now;
+    }
+  }, true);
+
   userInput.addEventListener('keydown', (e) => {
     // prompt prediction first: Tab/→ accept+cycle, Esc dismisses ghost only
     if (mainPredictor.onKeydown(e)) return;
@@ -2145,6 +2162,33 @@
     });
   }
   loadVisionToggle();
+
+  // ── DRY toggle (guide mode) ── header button next to AUTO. OFF by default;
+  // persisted as settings.dryRun. When ON, auto runs show the target with the
+  // neon hand-drawn highlight instead of clicking — the run stops cleanly on
+  // the first would-be action (stopReason 'dry_run'), the user stays in
+  // 100% control.
+  const btnDryToggle = document.getElementById('btn-dry-toggle');
+  let dryRun = false; // false until settings say otherwise
+
+  async function loadDryToggle() {
+    try {
+      const resp = await sendMessage({ type: 'GET_SETTINGS' });
+      if (resp && resp.success) {
+        dryRun = resp.settings.dryRun === true;
+        if (btnDryToggle) btnDryToggle.classList.toggle('on', dryRun);
+      }
+    } catch (_) { /* default stays off */ }
+  }
+  if (btnDryToggle) {
+    btnDryToggle.addEventListener('click', async () => {
+      dryRun = !dryRun;
+      btnDryToggle.classList.toggle('on', dryRun);
+      await sendMessage({ type: 'SAVE_SETTINGS', settings: { dryRun } }).catch(() => {});
+      setStatus('connected', dryRun ? 'guide mode ON (dry-run)' : 'guide mode OFF');
+    });
+  }
+  loadDryToggle();
 
   // chips refresh on focus + after page context updates
   userInput.addEventListener('focus', maybeSuggestChips);

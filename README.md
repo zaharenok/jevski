@@ -4,16 +4,16 @@
 
 # jevski
 
-**The open-source AI agent for Chrome. Give it a task and watch the green cursor do it.**
+**The unleashed open-source Skydive alternative to control your browser.**
 
-One side panel. Any website. Your keys or ours.
+Sandboxed Chrome MV3 side panel · Mac, Windows & Linux · Works in EU/UK & worldwide · DOM-first + L2 vision · Voice · Ollama/BYOK · 27 MCP tools.
 
 [Install](#-install) · [What it does](#-what-it-does) · [Demo](#-see-it-work) · [MCP](#-mcp-bridge) · [Safety](#-safety-and-privacy)
 
 **English** · [Русский](README.ru.md) · [Deutsch](README.de.md) · [中文](README.zh.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-00330d?labelColor=0a0a0a&style=flat-square)](LICENSE)
-[![MCP](https://img.shields.io/badge/MCP-26_tools-00330d?labelColor=0a0a0a&style=flat-square)](#-mcp-bridge)
+[![MCP](https://img.shields.io/badge/MCP-27_tools-00330d?labelColor=0a0a0a&style=flat-square)](#-mcp-bridge)
 [![Chrome](https://img.shields.io/badge/Chrome-extension-00330d?labelColor=0a0a0a&style=flat-square)](#-install)
 [![Node](https://img.shields.io/badge/node-18%2B-00330d?labelColor=0a0a0a&style=flat-square)](MCP_CONFIG.md)
 
