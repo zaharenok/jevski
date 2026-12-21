@@ -232,6 +232,27 @@
     };
   }
 
+  // ── Wake word filter (pure, unit-testable) ────────────────────────────
+  // When voiceWakeWord is enabled in settings, a spoken phrase is accepted as
+  // a command only if it STARTS with the wake word — «джевски» / "jevski",
+  // case-insensitive, optionally preceded by quotes/whitespace. The prefix
+  // plus the punctuation/whitespace right after it is stripped and the clean
+  // command is returned. Anything else → null: the utterance is ignored
+  // (plain dictation not meant for Jevski must not reach the agent).
+  //   'Джевски, открой YouTube' → 'открой YouTube'
+  //   'jevski: open settings'   → 'open settings'
+  //   'открой YouTube'          → null (no wake prefix)
+  //   'скажи джевски привет'    → null (wake word not at the start)
+  const WAKE_WORD_RE = /^(?:[\p{P}\p{Zs}\p{Cf}])*?(?:джевски|jevski)(?=[\p{P}\p{Zs}\p{Cf}]|$)[\p{P}\p{Zs}\p{Cf}]*/iu;
+
+  function stripWakeWord(transcript) {
+    const raw = String(transcript == null ? '' : transcript);
+    const m = raw.match(WAKE_WORD_RE);
+    if (!m) return null;
+    const rest = raw.slice(m[0].length).trim();
+    return rest || null; // a bare wake word without a command → ignore too
+  }
+
   // ── public API ──
   // opts comes from the VOICE_PREPARE background response:
   //   google: {interactionId, authToken, model}
@@ -259,5 +280,5 @@
     if (active) await active.stop();
   }
 
-  window.JevVoice = { start, stop, get, isActive };
+  window.JevVoice = { start, stop, get, isActive, stripWakeWord };
 })();

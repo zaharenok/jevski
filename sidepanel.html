@@ -14,6 +14,7 @@
       <h1>JEVSKI://</h1>
       <div class="controls">
         <button id="btn-auto" title="Auto-execute mode">▶ AUTO</button>
+        <button id="btn-vision-toggle" title="Смотреть на картинку (Vision) — вкл/выкл">👁</button>
         <button id="btn-predict" title="Prompt prediction (Tab to accept suggestions)">⚡</button>
         <button id="btn-dom" title="Get DOM snapshot">DOM</button>
         <button id="btn-skills" title="Skills">SKILLS</button>
@@ -294,6 +295,15 @@
       <span class="hint">Appended to Jevski's base voice prompt. The current page URL/title and a text excerpt are included automatically.</span>
     </div>
 
+    <div class="field" id="field-voice-wake-word">
+      <label>WAKE WORD ("Jevski" / "Джевски")</label>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <input type="checkbox" id="input-voice-wake-word" style="width:auto;margin:0;cursor:pointer;">
+        <label for="input-voice-wake-word" style="margin:0;cursor:pointer;font-size:11px;color:#00ff41;">ПРИНИМАТЬ КОМАНДЫ ТОЛЬКО С ПРЕФИКСОМ</label>
+      </div>
+      <span class="hint">Когда включено, голосовые команды начинаются с «Джевски» / "Jevski" («Джевски, открой YouTube») — префикс обрезается, остальная диктовка игнорируется. Alt+Space в панели — старт/стоп микрофона.</span>
+    </div>
+
     <div class="field">
       <label>LLM PROVIDER</label>
       <select id="input-llm-provider">
@@ -382,7 +392,7 @@
     </div>
     <div id="voice-transcript"></div>
     <div id="voice-controls">
-      <button id="btn-voice-mic" title="Toggle microphone (grants voice input, restarts session)">🎙 MIC OFF</button>
+      <button id="btn-voice-mic" title="Toggle microphone (grants voice input, restarts session). Hotkey: Alt+Space">🎙 MIC OFF</button>
       <button id="btn-voice-stop" title="Завершить голосовой сеанс">■ СТОП</button>
       <button id="btn-voice-close" title="Close panel (session keeps running)">✕</button>
     </div>
@@ -390,7 +400,7 @@
       <input type="text" id="voice-text-input" placeholder="Type instead of speaking…">
       <button id="btn-voice-send">SEND</button>
     </div>
-    <span class="hint">Дуплексный голос через WebRTC. Работает и без микрофона — можно писать текст. Включение МИК перезапускает сеанс с голосовым вводом. Tab принимает подсказки для текста.</span>
+    <span class="hint">Дуплексный голос через WebRTC. Работает и без микрофона — можно писать текст. Alt+Space — старт/стоп микрофона (работает при фокусе в панели). Tab принимает подсказки для текста.</span>
   </div>
 
   <!-- Logs Overlay (structured execution log, v0.2.103) -->
