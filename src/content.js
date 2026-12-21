@@ -4,29 +4,10 @@
   window.__jevContentLoaded = true;
   console.log('[Jev Content] Loaded on:', window.location.href);
 
-  // ── MAIN world script injection (primarily done by background.js via chrome.scripting) ──
-  // Fallback: if background didn't inject, try script tag
-  if (!window.__jevSnapshotReady) {
-    const script = document.createElement('script');
-    script.src = chrome.runtime.getURL('src/core/jev-snapshot.js');
-    script.onload = () => { script.remove(); console.log('[Jev Content] snapshot.js injected (fallback)'); };
-    script.onerror = () => { console.warn('[Jev Content] snapshot.js injection blocked by CSP'); };
-    (document.head || document.documentElement).appendChild(script);
-  }
-  // jev-visual.js — pure helpers (handdrawn outlines, region geometry) used by
-  // jev-gesture.js; injected first so it is defined before the gesture module.
-  if (!window.__jevVisualLoaded) {
-    window.__jevVisualLoaded = true;
-    const visual = document.createElement('script');
-    visual.src = chrome.runtime.getURL('src/core/jev-visual.js');
-    visual.onload = visual.onerror = () => visual.remove();
-    (document.head || document.documentElement).appendChild(visual);
-  }
-
-  const inputScript = document.createElement('script');
-  inputScript.src = chrome.runtime.getURL('src/core/jev-gesture.js');
-  inputScript.onload = inputScript.onerror = () => inputScript.remove();
-  (document.head || document.documentElement).appendChild(inputScript);
+  // ── MAIN-world scripts (jev-visual, jev-snapshot, jev-gesture) are injected
+  // on demand by background.js via chrome.scripting.executeScript({ world: 'MAIN' }),
+  // which bypasses page CSP cleanly without triggering console/Extensions errors
+  // on strict-CSP sites like GitHub, Gmail, or banking portals. ──
 
   // ── Bridge: postMessage to/from page world ──
   let messageCounter = 0;

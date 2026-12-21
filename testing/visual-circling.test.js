@@ -284,7 +284,8 @@ test('region messages are relayed through content.js', () => {
   assert.match(content, /message\.type === 'REGION_SELECT'/);
   assert.match(content, /JEV_REGION_SELECT.*150000/s, 'long relay timeout for user interaction');
   assert.match(content, /message\.type === 'REGION_CANCEL'/);
-  assert.match(content, /jev-visual\.js/, 'visual helpers injected into the MAIN world');
+  const bg = fs.readFileSync(require.resolve('../src/background.js'), 'utf8');
+  assert.match(bg, /src\/core\/jev-visual\.js/, 'visual helpers injected into the MAIN world via chrome.scripting');
 });
 
 // ── End-to-end routing over the real background.js (vm harness) ─────────
