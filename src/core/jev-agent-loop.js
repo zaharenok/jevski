@@ -218,6 +218,12 @@
       user.push('PAGE TEXT: (hidden this turn to save tokens — reply "read" alone to receive the full page text)');
     }
     user.push('ELEMENTS:\n' + (elementLines(actions).join('\n') || '(none)'));
+    if (opts.axTree && typeof opts.axTree === 'string') {
+      user.push('AX TREE (indented hierarchy, [ref=eN] uses the same node id N as ELEMENTS):\n' + clip(opts.axTree, 4500));
+    }
+    if (opts.lastDiff && typeof opts.lastDiff === 'string') {
+      user.push('LAST ACTION DIFF (what changed after your previous action):\n' + clip(opts.lastDiff, 1400));
+    }
     if (sc || Number.isFinite(opts.elapsedSec)) {
       const stateParts = [];
       if (sc) stateParts.push(`scroll y=${sc.y} page_height=${sc.height} viewport=${vp} more_below=${moreBelow}`);

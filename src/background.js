@@ -5801,10 +5801,30 @@ async function runOneCallStep(state, dom, ctx) {
   // One decision round (full page text when includeTextSent) — shared by the
   // initial call, the read/see re-decide, the hard escalation and the
   // verify-before-done gate below.
+  // v0.3.1: capture indented AX tree (same window.__jevFast node IDs) so the
+  // side-panel chat loop gets the exact same structural precision + post-action
+  // diff feedback as the v0.3.0 MCP pipeline.
+  let currentAxSnap = null;
+  try {
+    const [axRes] = await chrome.scripting.executeScript({
+      target: { tabId: state.tabId },
+      world: 'MAIN',
+      func: () => {
+        if (!window.__jevBuildAxTree) return null;
+        const snap = window.__jevBuildAxTree({ visual: false, maxNodes: 800, maxLines: 220 });
+        window.__jevLastAx = snap;
+        return { tree: snap.tree, refsCount: snap.refsCount };
+      }
+    });
+    currentAxSnap = axRes?.result || null;
+  } catch {}
+
   const decideOnce = async () => {
     const messages = JevAgentLoop.buildOneCallMessages({
       goal: state.goal,
       dom,
+      axTree: currentAxSnap?.tree || null,
+      lastDiff: state.lastAxDiff || null,
       history: state.history,
       notes: state.agentNotes || [], // persistent DSL memory (survives truncation)
       skills: ctx.skillPayload !== undefined ? ctx.skillPayload : buildSkillPayload(ctx.skillContext),
@@ -6190,6 +6210,29 @@ async function runOneCallStep(state, dom, ctx) {
     // Auto-mode contract: a submitted fill carries Enter (submit defaults to
     // true — the model sets false explicitly on mid-batch fills).
     if (act.kind === 'fill' && action.submit) stepLog.submitted = true;
+
+    // v0.3.1: capture post-action AX diff so the next ONECALL turn sees what
+    // actually changed on the page (e.g. text entered, Send button enabled).
+    if (stepOk) {
+      try {
+        const [dRes] = await chrome.scripting.executeScript({
+          target: { tabId: state.tabId },
+          world: 'MAIN',
+          func: () => {
+            if (!window.__jevBuildAxTree || !window.__jevDiffAx) return null;
+            const prev = window.__jevLastAx;
+            const curr = window.__jevBuildAxTree({ visual: false, maxNodes: 800, maxLines: 220 });
+            const diff = window.__jevDiffAx(prev, curr, 1200);
+            window.__jevLastAx = curr;
+            return { diff, url: curr.url, refsCount: curr.refsCount };
+          }
+        });
+        if (dRes?.result?.diff) {
+          state.lastAxDiff = dRes.result.diff;
+          if (dRes.result.diff !== '(no changes)') stepLog.pageChanged = true;
+        }
+      } catch {}
+    }
 
     state.history.push(stepLog);
     JevLog('ONECALL', `batch ${bi + 1}/${oc.actions.length}: ${stepLog.operation} → ${stepOk ? 'ok' : 'failed: ' + (stepLog.error || '?')}`,
