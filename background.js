@@ -97,6 +97,13 @@ const Storage = {
     if (out.effectiveProvider !== 'commandcode' && opencodeActive(out, await this.getSettings())) {
       out = { ...out, zaiKey: out.ocKey, typesafeKey: out.ocKey, effectiveProvider: 'opencode' };
     }
+    // Local preset: no real key — a 'local' placeholder fills the z.ai role so
+    // every keys.zaiKey gate passes. typesafeKey is NOT synthesized: there is
+    // no System One endpoint on localhost, decisions keep the user's own key.
+    if (out.effectiveProvider !== 'commandcode' && out.effectiveProvider !== 'opencode' &&
+        localActive(out, await this.getSettings())) {
+      out = { ...out, zaiKey: out.zaiKey || 'local', effectiveProvider: 'local' };
+    }
     return out;
   },
   async getSettings() {
@@ -111,6 +118,9 @@ const Storage = {
         apiBaseUrl: 'https://api.z.ai/api/coding/paas/v4',
         llmProvider: 'zai',
         cmdModel: 'z-ai/glm-5.3-flash',
+        // Escalation (osmodive): stronger chat model for stuck auto runs —
+        // empty = provider default (glm-5.4 / z-ai/glm-5.4 on Command Code)
+        escalationModel: '',
         // Voice (v0.2.93): duplex voice sessions via WebRTC from the panel
         voiceProvider: 'google',
         voiceModel: 'gemini-live-duplex-1',
@@ -137,6 +147,7 @@ const Storage = {
         apiBaseUrl: 'https://api.z.ai/api/coding/paas/v4',
         llmProvider: 'zai',
         cmdModel: 'z-ai/glm-5.3-flash',
+        escalationModel: '',
         voiceProvider: 'google',
         voiceModel: 'gemini-live-duplex-1',
         voiceName: 'Fola',
@@ -504,6 +515,9 @@ async function callViaRelay(settings, jevskiKey, { provider, body, path }) {
 const CMD_BASE = 'https://api.commandcode.ai/provider/v1';
 const ZAI_BASE = 'https://api.z.ai/api/coding/paas/v4';
 const OC_BASE = 'https://opencode.ai/inference/go';
+// Local preset (Ollama / LM Studio): OpenAI-compatible server on localhost —
+// the URL the settings UI fills in when the Local provider is selected.
+const LOCAL_BASE = 'http://localhost:11434/v1';
 // Stall guard (v0.2.112): a provider that accepts the connection but never
 // answers used to hang plain-awaited calls (task analysis, final answers) for
 // minutes. Every LLM fetch now dies after 90s — goalModel paths already
@@ -525,7 +539,7 @@ const predictCache = new Map();
 // OpenCode only when ocKey is the sole LLM key.
 function resolveLLMProvider(keys, settings) {
   const p = settings?.llmProvider;
-  if (p === 'commandcode' || p === 'zai' || p === 'opencode') return p;
+  if (p === 'commandcode' || p === 'zai' || p === 'opencode' || p === 'local') return p;
   if (keys.cmdKey && !keys.zaiKey) return 'commandcode';
   if (keys.ocKey && !keys.zaiKey) return 'opencode';
   return 'zai';
@@ -535,6 +549,57 @@ function commandCodeActive(keys, settings) {
 }
 function opencodeActive(keys, settings) {
   return resolveLLMProvider(keys, settings) === 'opencode' && !!keys.ocKey;
+}
+// Local is explicit-only (never auto-selected — a localhost server must not
+// silently take over) and needs no key at all.
+function localActive(keys, settings) {
+  return resolveLLMProvider(keys, settings) === 'local';
+}
+// Base URL for the local provider: the stored URL is respected unless it is a
+// stale remote provider default (provider switched before the URL field
+// followed — same rule FETCH_MODELS applies).
+function localApiBaseUrl(settings) {
+  const custom = String(settings?.apiBaseUrl || '').trim().replace(/\/+$/, '');
+  const remoteDefaults = [ZAI_BASE, CMD_BASE, OC_BASE];
+  return (custom && !remoteDefaults.includes(custom)) ? custom : LOCAL_BASE;
+}
+
+// ── Model escalation on stuck runs (osmodive feature) ──
+// After an oscillation recovery or two no-change steps in a row, the next
+// decision step escalates the CHAT model (segment resolver / text helper) to a
+// stronger one. System One decision models are provider-fixed (opencode and
+// commandcode branches force their own ids) — an escalation model from the
+// System One namespace ('jev…') additionally overrides the decision payload on
+// the direct typesafe.ai path, which forwards payload.model as-is.
+function escalationModelFor(settings, keys) {
+  if (settings?.escalationModel) return settings.escalationModel;
+  const provider = resolveLLMProvider(keys || {}, settings || {});
+  if (provider === 'commandcode') return 'z-ai/glm-5.4';
+  return 'glm-5.4'; // zai + opencode
+}
+// Stuck signal #2: the current step measured no page change AND the previous
+// step also measured none — two consecutive pageChanged === false.
+function shouldEscalateAuto(state, pageChanged) {
+  if (!state || state.escalated || state.escalationDone) return false;
+  if (pageChanged !== false) return false;
+  const prev = state.history[state.history.length - 1];
+  return !!(prev && prev.pageChanged === false);
+}
+// Marks the run escalated (one attempt per run): the NEXT decision step uses
+// the escalation model. Logs + a short NOTE in the panel progress.
+async function escalateAutoModel(state) {
+  if (!state || state.escalated || state.escalationDone) return false;
+  try {
+    const [settings, keys] = await Promise.all([Storage.getSettings(), Storage.getEffectiveKeys()]);
+    const model = escalationModelFor(settings, keys);
+    if (!model || model === settings.model) return false; // already the model in use
+    state.escalated = true;
+    state.escalationDone = true;
+    state.escalationModel = model;
+    JevLog('AUTO', `model escalation → ${model} (stuck run)`, { step: state.step });
+    emitAutoProgress(state, { operation: 'NOTE', explanation: `⚡ эскалация модели → ${model}` });
+    return true;
+  } catch { return false; } // best-effort garnish — never break the run
 }
 async function callZaiAPI(messages, settings, options = {}) {
   try {
@@ -639,6 +704,40 @@ async function callZaiAPINative(messages, settings, options = {}) {
       return { content: data.choices[0].message.content, usage: data.usage || null };
     }
     throw new Error('No choices in Command Code response');
+  }
+  if (keys.effectiveProvider === 'local') {
+    // Local preset (Ollama / LM Studio): OpenAI-compatible server on
+    // localhost. The key is optional — a 'Bearer local' placeholder is sent
+    // when none is stored (Ollama ignores auth; LM Studio accepts any string).
+    const base = localApiBaseUrl(settings);
+    const model = settings.model || 'llama3.2';
+    const __t0 = Date.now(); JevLog('API', 'chat → local', { model, base, messages: messages.length });
+    const response = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(LLM_FETCH_TIMEOUT_MS),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${keys.zaiKey || 'local'}`
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        max_tokens: settings.maxTokens || 1024,
+        temperature: settings.temperature || 0.7,
+        stream: false,
+        ...(options.json ? { response_format: { type: 'json_object' } } : {})
+      })
+    });
+    if (!response.ok) {
+      const errorBody = await response.text();
+      throwProviderHttpError('local', response.status, errorBody, 'Local model server');
+    }
+    const data = await response.json();
+    JevLog('API', 'chat ok', { ms: JevLogDuration(__t0), usage: data.usage?.total_tokens ?? null });
+    if (data.choices && data.choices.length > 0) {
+      return { content: data.choices[0].message.content, usage: data.usage || null };
+    }
+    throw new Error('No choices in local model response');
   }
   if (!keys.zaiKey) {
     throw new Error('No LLM key configured. Open settings and add a Command Code key (recommended), an OpenCode key or a z.ai API key.');
@@ -5679,7 +5778,18 @@ async function autoExecuteLoop(state) {
       }
 
       const curSubtask = subtasks.length ? subtasks[subtaskIndex] : null;
-      const tsPayload = buildTypesafeRequest(dom, state.goal, state.history, state.taskAnalysis, curSubtask, skillContext, { oscWarn: state.oscWarn === true });
+      // Escalated step (osmodive): one-shot — this step's resolver and text
+      // helper run on the stronger chat model. A 'jev…' escalation model
+      // (System One namespace) also overrides the decision payload; the
+      // provider-fixed decision models in the opencode/commandcode branches
+      // safely ignore the override.
+      let escalateModel = null;
+      if (state.escalated) {
+        state.escalated = false;
+        escalateModel = state.escalationModel || null;
+      }
+      let tsPayload = buildTypesafeRequest(dom, state.goal, state.history, state.taskAnalysis, curSubtask, skillContext, { oscWarn: state.oscWarn === true });
+      if (escalateModel && /^jev/i.test(escalateModel)) tsPayload = { ...tsPayload, model: escalateModel };
       state.oscWarn = false; // the warning applies to exactly one decision
       const tsResult = await callTypesafeAPI(tsPayload);
       let parsed = parseTypesafeResponse(tsResult, dom);
@@ -5704,7 +5814,9 @@ async function autoExecuteLoop(state) {
       const LOW_CONF = 0.55; // 50%-confidence wrong clicks (willhaben Marktplatz flip) escape a strict <0.5 gate — let the resolver correct them
       if (parsed.type !== 'DONE' && parsed.operation !== 'KEYPRESS' &&
           (parsed.type === 'BLOCKED' || parsed.confidence < LOW_CONF) && keys.zaiKey) {
-        const resolved = await resolveElementByText(state.goal, dom, await Storage.getSettings(), state.history, state.taskAnalysis, curSubtask);
+        let resolverSettings = await Storage.getSettings();
+        if (escalateModel) resolverSettings = { ...resolverSettings, model: escalateModel };
+        const resolved = await resolveElementByText(state.goal, dom, resolverSettings, state.history, state.taskAnalysis, curSubtask);
         // FIX-09 (v0.2.128): the resolver is an LLM call — the user may have
         // pressed stop while it was thinking; never execute after a stop.
         if (!state.running) break;
@@ -5754,6 +5866,9 @@ async function autoExecuteLoop(state) {
       } else {
         pageChanged = true; // First step always counts
       }
+      // Stuck-run escalation (osmodive): two consecutive no-change steps hand
+      // the next decision to the stronger escalation model (once per run).
+      if (shouldEscalateAuto(state, pageChanged)) await escalateAutoModel(state);
 
       // Guard: question goal DONE right after TYPE_TEXT only. If Enter already
       // submitted the search, never submit a second time. Without Enter, allow
@@ -5854,6 +5969,7 @@ async function autoExecuteLoop(state) {
           stepLog.explanation = 'Oscillation — one recovery attempt: decision model warned to go deeper';
           JevLog('AUTO', 'oscillation — recovery attempt (state flip-flop)', { step: state.step });
           emitAutoProgress(state, { operation: 'NOTE', explanation: '↺ цикление — попытка выхода: модели дана подсказка идти вглубь' });
+          await escalateAutoModel(state); // first exit from oscillation → escalate (once per run)
           continue;
         }
         console.log('[BG] Auto-execute: oscillation detected, stopping');
@@ -5875,6 +5991,7 @@ async function autoExecuteLoop(state) {
           stepLog.explanation = 'URL oscillation — one recovery attempt: decision model warned to go deeper';
           JevLog('AUTO', 'oscillation — recovery attempt (URL A,B,A)', { step: state.step });
           emitAutoProgress(state, { operation: 'NOTE', explanation: '↺ прыжки между страницами — попытка выхода: модели дана подсказка идти вглубь' });
+          await escalateAutoModel(state); // first exit from oscillation → escalate (once per run)
           continue;
         }
         console.log('[BG] Auto-execute: URL oscillation detected, stopping');
@@ -5942,7 +6059,9 @@ async function autoExecuteLoop(state) {
 
       // 5. If TYPE_TEXT, get text from z.ai
       if (parsed.operation === 'TYPE_TEXT' && parsed.action) {
-        const textResult = await callZaiTextHelper(state.goal, parsed, dom, state.history, await Storage.getSettings(),state.taskAnalysis);
+        let helperSettings = await Storage.getSettings();
+        if (escalateModel) helperSettings = { ...helperSettings, model: escalateModel };
+        const textResult = await callZaiTextHelper(state.goal, parsed, dom, state.history, helperSettings, state.taskAnalysis);
         // FIX-09 (v0.2.128): second LLM call in the step — re-check the stop
         // flag so a stop that landed during the helper never executes.
         if (!state.running) break;
@@ -6540,28 +6659,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           // (input mask is never sent); stored RAW keys are the fallback —
           // never the cmdKey-synthesized ones from getEffectiveKeys().
           const rawKeys = await Storage.getKeys();
-          const provider = (message.provider === 'commandcode' || message.provider === 'zai' || message.provider === 'opencode')
+          const provider = (message.provider === 'commandcode' || message.provider === 'zai' || message.provider === 'opencode' || message.provider === 'local')
             ? message.provider
             : resolveLLMProvider(rawKeys, await Storage.getSettings());
           const isCC = provider === 'commandcode';
           const isOC = provider === 'opencode';
-          const providerLabel = isCC ? 'Command Code' : (isOC ? 'OpenCode Go' : 'z.ai');
+          const isLocal = provider === 'local';
+          const providerLabel = isCC ? 'Command Code' : (isOC ? 'OpenCode Go' : (isLocal ? 'Local model server' : 'z.ai'));
           const typed = typeof message.apiKey === 'string' ? message.apiKey.trim() : '';
           const key = (typed && typed !== '••••••••') ? typed : (isCC ? rawKeys.cmdKey : (isOC ? rawKeys.ocKey : rawKeys.zaiKey));
-          if (!key) {
+          // Local needs no key at all — Ollama ignores auth, LM Studio accepts
+          // any string; a 'Bearer local' placeholder is sent when unset.
+          if (!key && !isLocal) {
             sendResponse({ success: false, error: `No ${providerLabel} API key — paste the key, then press VALIDATE + MODELS` });
             break;
           }
           // The form URL wins unless it is the OTHER provider's default (stale
           // field right after a provider switch) — then use this provider's default.
           const customBase = typeof message.baseUrl === 'string' ? message.baseUrl.trim().replace(/\/+$/, '') : '';
-          const providerDefaults = { zai: ZAI_BASE, commandcode: CMD_BASE, opencode: OC_BASE };
+          const providerDefaults = { zai: ZAI_BASE, commandcode: CMD_BASE, opencode: OC_BASE, local: LOCAL_BASE };
           const otherDefaults = Object.values(providerDefaults).filter(u => u !== providerDefaults[provider]);
           const base = (customBase && !otherDefaults.includes(customBase)) ? customBase : providerDefaults[provider];
-          // OpenCode exposes the OpenAI-style /v1/models; CC and z.ai use /models
+          // OpenCode exposes the OpenAI-style /v1/models; CC and z.ai use /models.
+          // Local base carries /v1 already (Ollama OpenAI-compat), so /models too.
           const modelsPath = isOC ? '/v1/models' : '/models';
           try {
-            const resp = await fetch(`${base}${modelsPath}`, { headers: { 'Authorization': `Bearer ${key}` } });
+            const resp = await fetch(`${base}${modelsPath}`, { headers: { 'Authorization': `Bearer ${key || 'local'}` } });
             if (!resp.ok) {
               const err = await resp.text().catch(() => '');
               sendResponse({ success: false, error: `${providerLabel}: key rejected (HTTP ${resp.status})${err ? ' — ' + err.slice(0, 120) : ''}` });
@@ -6593,7 +6716,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 return !id.endsWith('-free')
                   && !/(embedding|transcribe|whisper|tts|speech|image|video)/.test(id);
               });
-            } else if (!isCC) models = models.filter(m => m.id.toLowerCase().startsWith('glm')); // z.ai text models only
+            } else if (!isCC && !isLocal) models = models.filter(m => m.id.toLowerCase().startsWith('glm')); // z.ai text models only
             models.sort((a, b) => a.id.localeCompare(b.id));
             sendResponse({ success: true, provider, validated: true, models });
           } catch (err) {
