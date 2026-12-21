@@ -47,6 +47,7 @@
   const inputVoiceName = document.getElementById('input-voice-name');
   const inputVoiceLanguage = document.getElementById('input-voice-language');
   const inputVoiceInstruction = document.getElementById('input-voice-instruction');
+  const inputVoiceWakeWord = document.getElementById('input-voice-wake-word');
   const inputSkillUpdates = document.getElementById('input-skill-updates');
   const inputLlmProvider = document.getElementById('input-llm-provider');
   const inputModel = document.getElementById('input-model');
@@ -459,7 +460,11 @@
           inputVoiceName.value = s.voiceName || '';
           inputVoiceLanguage.value = s.voiceLanguage || '';
           inputVoiceInstruction.value = s.voiceInstruction || '';
+          if (inputVoiceWakeWord) inputVoiceWakeWord.checked = s.voiceWakeWord === true;
         }
+        // Vision header toggle follows jev_settings (default OFF)
+        gestureVision = s.gestureVision === true;
+        if (btnVisionToggle) btnVisionToggle.classList.toggle('on', gestureVision);
         // Skill update mode (v0.2.106)
         if (inputSkillUpdates) {
           inputSkillUpdates.value = s.skillUpdates === 'bundled' ? 'bundled' : 'online';
@@ -524,7 +529,8 @@
             voiceModel: inputVoiceModel.value.trim(),
             voiceName: inputVoiceName.value.trim(),
             voiceLanguage: inputVoiceLanguage.value.trim(),
-            voiceInstruction: inputVoiceInstruction.value.trim()
+            voiceInstruction: inputVoiceInstruction.value.trim(),
+            ...(inputVoiceWakeWord ? { voiceWakeWord: inputVoiceWakeWord.checked } : {})
           } : {}),
           ...(inputSkillUpdates ? { skillUpdates: inputSkillUpdates.value === 'bundled' ? 'bundled' : 'online' } : {})
         }
@@ -1305,6 +1311,8 @@
   let voiceMicWanted = false;   // restart-with-mic flag
   let voiceStarting = false;
   let voiceRun = null;          // active session handle from JevVoice.start()
+  let voiceWakeWord = false;    // settings.voiceWakeWord — gate user utterances through JevVoice.stripWakeWord
+  let wwBuf = '';               // user utterance accumulator while the wake-word gate is on
 
   const VOICE_PROVIDER_DEFAULTS = {
     google: { model: 'gemini-live-duplex-1', voice: 'Fola' },
@@ -1356,6 +1364,12 @@
     try {
       btnVoiceMic.disabled = true;
       setVoiceStatus('starting', 'создаю сеанс…');
+      // Wake word gate is read per session — the user may flip it in settings
+      // between runs (default off: every utterance is a command)
+      try {
+        const wResp = await sendMessage({ type: 'GET_SETTINGS' });
+        if (wResp && wResp.success) voiceWakeWord = wResp.settings.voiceWakeWord === true;
+      } catch (_) { voiceWakeWord = false; }
       // Page context feeds the voice agent's system instruction
       let context = '';
       try {
@@ -1369,18 +1383,34 @@
       const prep = await sendMessage({ type: 'VOICE_PREPARE', context });
       if (!prep.success) throw new Error(prep.error || 'Failed to prepare voice session');
 
-      voiceSessionInfo.textContent = `${prep.provider} · ${prep.model} · voice "${prep.voice}" (${prep.language})`;
-      addVoiceLine('model', `Сеанс готов — ${prep.model}. Говори или напиши текст${voiceMicWanted ? '' : ' (микрофон выключен — нажми 🎙 МИК ВКЛ для голоса)'}.`);
+      voiceSessionInfo.textContent = `${prep.provider} · ${prep.model} · voice "${prep.voice}" (${prep.language})${voiceWakeWord ? ' · wake word «джевски»' : ''}`;
+      addVoiceLine('model', `Сеанс готов — ${prep.model}. Говори или напиши текст${voiceMicWanted ? '' : ' (микрофон выключен — нажми 🎙 МИК ВКЛ или Alt+Space для голоса)'}${voiceWakeWord ? '. Команды — с префиксом «Джевски».' : ''}.`);
       setVoiceStatus('connecting', 'WebRTC…');
 
-      voiceRun = await JevVoice.start(prep, {
+      // mic: voiceMicWanted → getUserMedia runs at session start (PTT hotkey /
+      // MIC ON restarts); false keeps the session listen-only
+      voiceRun = await JevVoice.start({ ...prep, mic: voiceMicWanted }, {
         onStatus: (s) => setVoiceStatus(s),
         onTranscript: (source, text, append, done) => {
+          // Wake-word gate: with voiceWakeWord on, user utterances are
+          // buffered until the phrase completes, then stripWakeWord decides —
+          // wake prefix stripped and rendered, or the line dropped silently
+          // (plain dictation not meant for Jevski). Model lines pass through.
+          if (source === 'user' && voiceWakeWord && typeof JevVoice !== 'undefined' && JevVoice.stripWakeWord) {
+            wwBuf += text || '';
+            if (!done) return; // keep buffering until the utterance completes
+            const cmd = JevVoice.stripWakeWord(wwBuf);
+            wwBuf = '';
+            if (!cmd) return; // no wake prefix → ignore the phrase
+            addVoiceLine('user', cmd, false);
+            return;
+          }
           if (done && !text) return; // stop marker without new text
           addVoiceLine(source, text, append);
         },
         onError: (err) => { addVoiceLine('error', err.message); setVoiceStatus('error', err.message); },
         onEnded: (reason) => {
+          wwBuf = '';
           setVoiceStatus(reason === 'error' ? 'error' : 'idle', `сеанс: ${reason}`);
           voiceRun = null;
           btnVoiceMic.disabled = false;
@@ -1481,6 +1511,24 @@
       }
     });
   }
+
+  // ── Push-to-Talk hotkey: Alt+Space ── works while the side panel is focused
+  // (this document's keydown). No session yet → starts one with the mic right
+  // away; a running session → same toggle as the 🎙 MIC button (mic on → soft
+  // mute, mic off → restart with voice input).
+  document.addEventListener('keydown', async (e) => {
+    if (e.repeat || !(e.altKey && e.code === 'Space')) return;
+    e.preventDefault(); // keep Space from scrolling / Alt+Space from the OS menu
+    e.stopPropagation();
+    if (!voiceOverlay || voiceStarting) return;
+    if (!voiceOverlay.classList.contains('visible')) voiceOverlay.classList.add('visible');
+    if (typeof JevVoice === 'undefined' || !JevVoice.isActive()) {
+      voiceMicWanted = true; // start the session with voice input from the get-go
+      await startVoiceSession();
+    } else if (btnVoiceMic && !btnVoiceMic.disabled) {
+      btnVoiceMic.click();
+    }
+  });
   async function sendVoiceText() {
     const text = voiceTextInput.value.trim();
     if (!text) return;
@@ -1759,6 +1807,31 @@
     });
   }
   loadPredictToggle();
+
+  // ── 👁 Vision toggle ── persisted header button next to AUTO. OFF by
+  // default: the gesture pipeline verifies drawing steps from the DOM only
+  // (token-cheap). ON lets assessDrawingWithVision send screenshot crops of
+  // the stroke region to a vision-capable model (settings.gestureVision).
+  const btnVisionToggle = document.getElementById('btn-vision-toggle');
+  let gestureVision = false; // false until settings say otherwise
+
+  async function loadVisionToggle() {
+    try {
+      const resp = await sendMessage({ type: 'GET_SETTINGS' });
+      if (resp && resp.success) {
+        gestureVision = resp.settings.gestureVision === true;
+        if (btnVisionToggle) btnVisionToggle.classList.toggle('on', gestureVision);
+      }
+    } catch (_) { /* default stays off */ }
+  }
+  if (btnVisionToggle) {
+    btnVisionToggle.addEventListener('click', async () => {
+      gestureVision = !gestureVision;
+      btnVisionToggle.classList.toggle('on', gestureVision);
+      await sendMessage({ type: 'SAVE_SETTINGS', settings: { gestureVision } }).catch(() => {});
+    });
+  }
+  loadVisionToggle();
 
   // chips refresh on focus + after page context updates
   userInput.addEventListener('focus', maybeSuggestChips);

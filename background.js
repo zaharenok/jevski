@@ -118,6 +118,11 @@ const Storage = {
         voiceLanguage: 'ru-RU',
         voiceInstruction: '',
         predictEnabled: true,
+        // Vision (gesture pipeline): screenshots to a vision model — off by
+        // default, DOM-only verification is token-cheap
+        gestureVision: false,
+        // Voice wake word: spoken commands must start with «джевски»/«jevski»
+        voiceWakeWord: false,
         skillUpdates: 'online',
         ...(result.jev_settings || {})
       };
@@ -137,7 +142,9 @@ const Storage = {
         voiceName: 'Fola',
         voiceLanguage: 'ru-RU',
         voiceInstruction: '',
-        predictEnabled: true
+        predictEnabled: true,
+        gestureVision: false,
+        voiceWakeWord: false
       };
     }
   },

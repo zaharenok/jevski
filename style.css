@@ -1327,6 +1327,9 @@ html, body {
 /* ── Prompt prediction (v0.2.94) ── */
 #btn-predict.on { color: #00ff41; border-color: #00ff41; text-shadow: 0 0 6px rgba(0,255,65,.6); }
 
+/* ── Vision toggle (gestureVision header button) ── active = green like AUTO */
+#btn-vision-toggle.on { color: #00ff41; border-color: #00ff41; text-shadow: 0 0 6px rgba(0,255,65,.6); background: rgba(0, 255, 65, 0.1); }
+
 /* ghost completion overlay — mirrors the textarea exactly */
 .predict-ghost {
   position: absolute;
