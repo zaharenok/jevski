@@ -25,8 +25,8 @@
   });
   if (document.body) mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
 
-  // Wait for network + DOM to be quiet
-  async function settle({ quiet = 400, max = 8000 } = {}) {
+  // Wait for network + DOM to be quiet (fast Skydive-grade defaults: 100ms quiet, 800ms cap)
+  async function settle({ quiet = 100, max = 800 } = {}) {
     await Promise.resolve(); // Let pending mutation records update the quiet interval.
     const t0 = Date.now();
     while (Date.now() - t0 < max) {
@@ -34,7 +34,7 @@
       const net = [...window.__jevSettleState.inflight.values()].filter(t => now - t < 5000).length;
       const idle = now - window.__jevSettleState.lastMutation;
       if (net === 0 && idle >= quiet) return Date.now() - t0;
-      await new Promise(r => setTimeout(r, 100));
+      await new Promise(r => setTimeout(r, 50));
     }
     return Date.now() - t0;
   }
@@ -75,7 +75,7 @@
   async function runSnapshot(options = {}) {
     if (options.visual !== false) __jevShowCursorAt(innerWidth / 2, innerHeight / 2); // green cursor on every snapshot (v0.2.61); quiet polls skip it (v0.2.113)
     // Settle before snapshotting if requested
-    if (options.settle !== false) await settle({ quiet: options.quiet || 400, max: options.maxSettle || 3000 });
+    if (options.settle !== false) await settle({ quiet: options.quiet || 100, max: options.maxSettle || 800 });
     if (!document.body) return null;
     const cache = window.__jevFast ||= {ids:new WeakMap(), nodes:new Map(), next:1};
     const identity = e => {
@@ -393,7 +393,9 @@
       else if (['IMG','SOURCE','VIDEO','IFRAME'].includes(hit.tagName) && (hit.currentSrc||hit.src)) base.src = hit.currentSrc||hit.src;
       // Form + search metadata only (no HTML, no extra field values)
       if (e.form) base.formNode = formNode(e.form);
-      if ((e.tagName==='BUTTON' && e.type==='submit') ||
+      // Only explicit type="submit" buttons (not default-typed <button> toggles
+      // inside a <form>, which caused false duplicate_submit blocks on SPAs).
+      if ((e.tagName==='BUTTON' && String(e.getAttribute('type')||'').toLowerCase()==='submit') ||
           (e.tagName==='INPUT' && (e.type==='submit' || e.type==='image'))) base.isSubmit = true;
       if (isSearchField(e, rname, base.label)) base.isSearchInput = true;
       if (googleSerp && rname==='link' && e.tagName==='A' && isOrganicResultLink(e)) base.isSearchResult = true;
@@ -1497,7 +1499,9 @@
     const node = cache.nodes.get(action.node);
     if (!node || !node.isConnected) return { success: false, error: 'Element not found or disconnected' };
     try {
-      await flashTarget(node, action.kind);
+      // Non-blocking cosmetic cursor animation (Skydive-grade latency): fire
+      // the visual glide/ripple in parallel so clicks & fills execute in <5ms.
+      flashTarget(node, action.kind).catch(() => {});
       if (action.kind === 'click') {
         const r = node.getBoundingClientRect();
         const x = r.x + r.width / 2, y = r.y + r.height / 2;

@@ -1353,7 +1353,7 @@ async function getDOMSnapshot(tabId, { force = false, settle = true, visual = tr
   markControlledTab(tabId).catch(() => {}); // green "working here" marker (v0.2.61)
   const sendSnapshot = () => chrome.tabs.sendMessage(tabId, {
     type: 'SERIALIZE_DOM',
-    options: { settle, quiet: 400, maxSettle: 3000, visual }
+    options: { settle, quiet: 100, maxSettle: 800, visual }
   });
 
   let result;
@@ -4624,7 +4624,7 @@ async function waitForRenderedContent(tabId, dom, { timeoutMs = CONTENT_WAIT_MS 
 }
 
 // Lazy content needs a beat to render after scrollBy — settle before re-snapshot
-const SCROLL_SETTLE_MS = 700;
+const SCROLL_SETTLE_MS = 250;
 
 // ── Google search results (stage 1 contract) ──
 // Pure functions live in site-profiles.js (importScripts): isGoogleSearchUrl,
@@ -5426,11 +5426,10 @@ async function waitForPageLoad(tabId, timeout = 5000) {
     // Check if page is still loading
     const tab = await chrome.tabs.get(tabId);
     if (tab.status === 'complete') {
-      // Page already loaded — wait for any pending JS
-      await new Promise(r => setTimeout(r, 300));
+      // Already loaded — return immediately (0ms dead sleep)
       return;
     }
-    // Wait for complete status
+    // Wait for complete status (60ms fast poll)
     await new Promise((resolve) => {
       const start = Date.now();
       const check = async () => {
@@ -5441,14 +5440,14 @@ async function waitForPageLoad(tabId, timeout = 5000) {
             return;
           }
         } catch { resolve(); return; }
-        setTimeout(check, 200);
+        setTimeout(check, 60);
       };
       check();
     });
-    // Extra settle time for JS rendering
-    await new Promise(r => setTimeout(r, 500));
+    // Brief settle beat for initial SPA hydration
+    await new Promise(r => setTimeout(r, 120));
   } catch {
-    await new Promise(r => setTimeout(r, 500));
+    await new Promise(r => setTimeout(r, 120));
   }
 }
 
@@ -7523,8 +7522,43 @@ async function mcpPoll() {
           const tabId = cmd.args.tabId || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
           const lockCheck = checkTabLock(tabId);
           if (lockCheck.locked) { error = lockCheck.error; break; }
-          const dom = await getDOMSnapshot(tabId);
-          result = dom;
+          const snap = await getDOMSnapshot(tabId);
+          if (snap && snap.success && snap.dom) {
+            // Compact MCP payload: drop internal marker/page_key/guards (~15x smaller)
+            const d = snap.dom;
+            const actions = Array.isArray(d.actions)
+              ? d.actions.map(a => ({
+                  node: a.node,
+                  id: a.id,
+                  role: a.role,
+                  kind: a.kind,
+                  label: a.label,
+                  ...(a.value ? { value: a.value } : {}),
+                  ...(a.href ? { href: a.href } : {}),
+                  ...(a.checked != null ? { checked: a.checked } : {}),
+                  ...(a.draggable ? { draggable: true } : {}),
+                  ...(a.droppable ? { droppable: true } : {}),
+                  ...(a.rect ? { rect: { x: Math.round(a.rect.x), y: Math.round(a.rect.y), w: Math.round(a.rect.w), h: Math.round(a.rect.h) } } : {})
+                }))
+              : [];
+            result = {
+              success: true,
+              dom: {
+                url: d.url,
+                title: d.title,
+                w: d.w,
+                h: d.h,
+                scroll: d.scroll,
+                text: String(d.text || '').slice(0, 4000),
+                actions,
+                omitted_actions: d.omitted_actions || 0,
+                two_stage: !!d.two_stage,
+                ...(d.groups ? { groups: d.groups } : {})
+              }
+            };
+          } else {
+            result = snap;
+          }
           break;
         }
         case 'jev_execute': {
@@ -7879,9 +7913,8 @@ async function mcpPollLoop() {
     } catch (err) {
       // Silent — server may be offline or config changed
     }
-    // Immediately re-issue poll (no delay — keeps SW alive via pending fetch)
-    // Small yield to prevent tight loop if server is instantly responding
-    await new Promise(r => setTimeout(r, 100));
+    // Minimal yield between polls (10ms instead of 100ms for instant MCP chaining)
+    await new Promise(r => setTimeout(r, 10));
   }
 }
 
