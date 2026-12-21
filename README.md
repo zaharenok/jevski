@@ -6,7 +6,7 @@
 
 **The unleashed open-source Skydive alternative to control your browser.**
 
-Sandboxed Chrome MV3 side panel · Mac, Windows & Linux · Works in EU/UK & worldwide · DOM-first + L2 vision · Voice · Ollama/BYOK · 27 MCP tools.
+Runs inside Chrome on macOS, Windows, and Linux (works in the EU, UK, and worldwide). DOM-first speed, 2x2 visual grounding, voice, Ollama or BYOK, and 27 MCP tools.
 
 [Install](#-install) · [What it does](#-what-it-does) · [Demo](#-see-it-work) · [MCP](#-mcp-bridge) · [Safety](#-safety-and-privacy)
 
@@ -21,39 +21,39 @@ Sandboxed Chrome MV3 side panel · Mac, Windows & Linux · Works in EU/UK & worl
 
 ---
 
-## 🧠 The problem this solves
-
-Browser agents ask you to trust a black box. Jevski is built the other way round:
+## 🧠 What Jevski does differently
 
 | Without Jevski | With Jevski |
 |---|---|
-| You re-click the same filters, forms and checkouts on every site | **One task in the side panel** — Jevski reads the page and does the clicking, typing and scrolling |
-| Agents that guess from screenshots | **DOM-based** — it reads real elements, labels and links, and every step is printed in the log |
-| You wonder what the agent just clicked | **A visible green cursor** shows every click, keystroke and scroll — stop it at any time |
-| One vendor's cloud, one vendor's model | **Your keys or ours** — z.ai, Command Code or TypeSafe, or a single Jevski Cloud key |
-| A tool you cannot inspect | **MIT-licensed, zero dependencies** — the whole agent is in this repo |
+| You re-click the same filters, forms, and checkouts on every site | Give one task in Chrome's side panel and let Jevski handle the clicking, typing, and scrolling |
+| Agents that guess pixels from desktop video streams | Reads real DOM elements, labels, and links first, falling back to 2x2 visual grounding only on canvas or icons |
+| You have to guess what the agent clicked | A visible green cursor marks every click, keystroke, and scroll; press Escape twice anywhere to stop |
+| One vendor's cloud, one model, macOS-only or geo-blocked | Bring your own key (z.ai, OpenCode Go, Command Code, TypeSafe), run locally with Ollama, or use a Jevski key |
+| Closed binary with OS-wide admin permissions | MIT-licensed Chrome MV3 extension with zero dependencies and no access outside your browser |
 
-## ⚡ What it does
+## ⚡ Features
 
-- **Auto mode** — give a goal, Jevski loops read → decide → act → check until the task is done.
-- **Step-by-step mode** — turn AUTO off and approve every action yourself.
-- **A visible green cursor** — lands on the page and moves to whatever Jevski is about to click or type.
-- **Pauses for logins and captchas** — it waits for you to sign in or solve the challenge, then resumes. It never solves captchas.
-- **Extracts data** — names, prices and links from lists, including items that load as you scroll. Export as JSON.
-- **18 built-in skills** — site and task knowledge for Excalidraw, Google Search, Docs, Sheets and Maps, YouTube, Amazon, Booking, WordPress, ÖBB, plus drawing, forms, research and price comparison. Pin or disable them in the SKILLS panel.
-- **26 MCP tools** — drive Chrome from Claude Desktop, Cursor, Windsurf, VS Code or any MCP client.
-- **Nothing hidden** — plain JavaScript, no build step, no telemetry.
+- **Auto mode:** give a goal and Jevski runs read, decide, act, and check until the task finishes, verifying page changes before reporting Done.
+- **Guide (Dry-Run) mode:** outlines the next element in green without clicking so you stay in full control on sensitive tabs.
+- **Esc x2 kill switch:** press Escape twice anywhere on the page or in the side panel to stop immediately.
+- **1-click saved workflows:** save any completed run as a shortcut chip or re-run it by name or voice.
+- **Pauses for logins and captchas:** waits for you to sign in or pass the check, then resumes. Never attempts to bypass captchas.
+- **Data extraction:** pulls names, prices, and links from lists (including lazy-loaded pages) and exports clean JSON.
+- **18 built-in skills:** site knowledge for Excalidraw, Google Search, Docs, Sheets, Maps, YouTube, Amazon, Booking, WordPress, and ÖBB, plus drawing, forms, research, and price comparison.
+- **27 MCP tools:** drive your logged-in Chrome from Claude Desktop, Claude Code, Cursor, Windsurf, VS Code, or Codex (`npx -y jevski-mcp`).
+- **Plain JavaScript:** no build step, no bundler, no telemetry.
 
 ## 📦 Install
 
-**From the Chrome Web Store** — coming soon.
+**From the Chrome Web Store (recommended):**
+[Install Jevski from Chrome Web Store](https://chromewebstore.google.com/detail/jevski/hddikpbagbnnfkkhhiebejbkfoocgpej)
 
-**From a ZIP (30 seconds):**
+**From a ZIP (manual / developer install):**
 
-1. Download the latest `jevski-<version>.zip` from [Releases](https://github.com/zaharenok/jevski/releases/latest) and unzip it.
-2. Open `chrome://extensions`, enable **Developer mode**.
+1. Download `jevski-<version>.zip` from [Releases](https://github.com/zaharenok/jevski/releases/latest) and unzip it.
+2. Open `chrome://extensions` and enable **Developer mode**.
 3. Click **Load unpacked** and select the folder that contains `manifest.json`.
-4. Open the Jevski side panel. The first-run guide shows how Jevski works, where page data goes, and how to power it: your own keys, a Jevski key, or an MCP client.
+4. Open the Jevski side panel. The first-run guide walks you through connecting your own key, Ollama, a Jevski key, or an MCP client.
 
 **From source:**
 

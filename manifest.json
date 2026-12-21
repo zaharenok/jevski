@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Jevski — Open-Source AI Browser Agent",
+  "name": "Jevski: Open-Source AI Browser Agent",
   "version": "0.2.137",
-  "description": "Unleashed open-source AI browser agent for Chrome. Voice, DOM-first + vision, Ollama, background tabs & 27 MCP tools for Claude.",
+  "description": "Unleashed open-source AI browser agent for Chrome. Voice, DOM and vision, Ollama, background tabs, and 27 MCP tools for Claude.",
   "homepage_url": "https://jevski.com",
   "permissions": [
     "sidePanel",
