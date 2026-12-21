@@ -71,6 +71,7 @@ function commandTimeoutMs(tool, args) {
     return Math.min(budget, 60000) + 5000;
   }
   if (tool === 'jev_scrape') return 120000;
+  if (tool === 'jev_visual_locate') return 90000; // ≤3 vision round-trips on one screenshot
   return 60000;
 }
 
@@ -360,7 +361,8 @@ const TOOLS = [
   { name: 'jev_list_sessions', description: 'List saved automation sessions (auto-run history)', inputSchema: { type: 'object', properties: {} } },
   { name: 'jev_replay_session', description: 'Replay a saved session on the current tab', inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } }, required: ['sessionId'] } },
   { name: 'jev_delete_session', description: 'Delete a saved session', inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } }, required: ['sessionId'] } },
-  { name: 'jev_segment_resolve', description: 'Resolve which element matches a natural language goal using text-segment probability analysis', inputSchema: { type: 'object', properties: { goal: { type: 'string' }, tabId: { type: 'number' } }, required: ['goal'] } }
+  { name: 'jev_segment_resolve', description: 'Resolve which element matches a natural language goal using text-segment probability analysis', inputSchema: { type: 'object', properties: { goal: { type: 'string' }, tabId: { type: 'number' } }, required: ['goal'] } },
+  { name: 'jev_visual_locate', description: 'Visual grounding for DOM-less targets (canvas shapes, charts, maps, unnamed icons): ONE screenshot, recursive 2×2 (final level 2×2 or 3×3) sector narrowing by a vision model → {found, x, y in CSS px, box, trace, ms}; click:true dispatches a pointer click at the located point. Give a purely visual description ("red close button", "blue star icon") — no DOM labels involved', inputSchema: { type: 'object', properties: { target: { type: 'string', description: 'Visual description of what to find, e.g. "red close button" or "blue star icon"' }, tabId: { type: 'number', description: 'Target tab (default: active tab; must be the visible tab — the capture photographs the visible tab)' }, depth: { type: 'integer', minimum: 1, maximum: 3, default: 2, description: 'Narrowing levels: depth 2 → 25%×25% precision, 3 → 12.5%×12.5%' }, finalGrid: { type: 'integer', enum: [2, 3], default: 2, description: 'Grid of the last level: 2 → quarter cells, 3 → ninth cells' }, click: { type: 'boolean', default: false, description: 'Dispatch a pointer click at the located coordinates' } }, required: ['target'] } }
 ];
 
 function sendResponse(id, result) {
