@@ -1712,6 +1712,13 @@ async function visualLocateOnTab(tabId, { target, depth = 2, finalGrid = 2, clic
     }
     const tab = await chrome.tabs.get(tabId);
     if (isRestrictedUrl(tab.url)) return { success: false, error: RESTRICTED_URL_ERROR };
+    const settings = await Storage.getSettings();
+    if (typeof JevQuadtree !== 'undefined' && settings?.model && JevQuadtree.isKnownVisionModel(settings.model) === false) {
+      const notice = JevQuadtree.formatVisionUnsupportedNotice(settings.model);
+      console.warn('[BG] Visual locate skipped (known text-only model):', settings.model);
+      try { chrome.runtime.sendMessage({ type: 'VISION_UNSUPPORTED', model: settings.model, message: notice }).catch(() => {}); } catch {}
+      return { success: false, code: 'vision_unsupported', model: settings.model, error: notice };
+    }
     const metricsRes = await chrome.scripting.executeScript({
       target: { tabId },
       world: 'MAIN',
@@ -1733,7 +1740,6 @@ async function visualLocateOnTab(tabId, { target, depth = 2, finalGrid = 2, clic
       // Real capture scale (includes zoom) — same convention as the gesture
       // diff pipeline: never trust the reported devicePixelRatio alone.
       const dpr = (bitmap.width / vp.width) || vp.dpr || 1;
-      const settings = await Storage.getSettings();
       const askSector = async (cropDataUrl, prompt /* , level */) => {
         const res = await callZaiAPI(
           [
@@ -4815,8 +4821,16 @@ function isThinDom(dom) {
 function domRichness(dom) {
   return (dom?.text || '').length + 10 * domActions(dom).length;
 }
+const thinDomTimedOut = new Map(); // `${tabId}|${url}` → ts (avoid re-waiting 6s every step on canvas/iframe games)
+const THIN_DOM_SKIP_TTL_MS = 5 * 60 * 1000;
+
 async function waitForRenderedContent(tabId, dom, { timeoutMs = CONTENT_WAIT_MS } = {}) {
   if (!isThinDom(dom)) return dom;
+  const cacheKey = `${tabId}|${dom?.url || ''}`;
+  const prevTimeout = thinDomTimedOut.get(cacheKey);
+  if (prevTimeout && (Date.now() - prevTimeout) < THIN_DOM_SKIP_TTL_MS) {
+    return dom; // already confirmed thin (canvas/iframe game) — skip repeated 6s waits
+  }
   console.log('[BG] Thin DOM — waiting for page content to render…');
   let best = dom, bestScore = domRichness(dom);
   const deadline = Date.now() + timeoutMs;
@@ -4829,9 +4843,15 @@ async function waitForRenderedContent(tabId, dom, { timeoutMs = CONTENT_WAIT_MS 
     const score = domRichness(fresh.dom);
     if (score > bestScore) { best = fresh.dom; bestScore = score; }
     if (!isThinDom(fresh.dom)) {
+      thinDomTimedOut.delete(cacheKey);
       console.log('[BG] Content rendered:', (fresh.dom.text || '').length, 'chars,', domActions(fresh.dom).length, 'actions');
       return fresh.dom;
     }
+  }
+  thinDomTimedOut.set(cacheKey, Date.now());
+  if (thinDomTimedOut.size > 30) {
+    const oldest = thinDomTimedOut.keys().next().value;
+    if (oldest) thinDomTimedOut.delete(oldest);
   }
   console.log('[BG] Content wait timed out — proceeding with best snapshot:', (best.text || '').length, 'chars');
   return best;
