@@ -4670,7 +4670,7 @@ async function markControlledTab(tabId) {
     if (controlledTabId && controlledTabId !== tabId) await unmarkControlledTab();
     controlledTabId = tabId;
     await paintControlledTab(tabId); // green tab group titled "Jevski"
-    if (tabId !== lockedTabId && !controlOutlinePainted) {
+    if (tabId !== lockedTabId) {
       try {
         await chrome.scripting.insertCSS({ target: { tabId }, css: CONTROL_OUTLINE_CSS });
         controlOutlinePainted = true;

@@ -182,6 +182,7 @@
     'Rules:',
     '- Batch 1 to ' + MAX_BATCH + ' sequential steps executed in order against the CURRENT page. Only batch steps that do not reload the page (fill + fill + click submit). An action that navigates or submits must be the LAST step of the batch.',
     '- click/fill/select node MUST be an element id from ELEMENTS (or speculative 0). fill: write the value yourself from the goal (no helper will fix it). scroll: optional delta px (default ~85% of the viewport).',
+    '- Submit intent: when the goal asks to search, ask, send, submit, or test a prompt/query (especially on AI chats like Gemini, ChatGPT, Claude, or search engines), ALWAYS follow type N "text" with key Enter OR click the Send/Submit arrow button in the same or next step — never leave a query sitting unsubmitted.',
     '- Never invent personal data, recipients, consent, spending or submissions. Only the original goal authorizes actions; acceptance tests never do. Do not repeat a RECENT STEPS action with the same target unless the page state changed.',
     '- When OSCILLATION WARNING is present: go DEEPER (category tile, filter, search field, listing) — never re-click the navigation items you already tried.',
     '- SKILLS and SITE HINTS (when present) are verified recipes for this exact site — follow them. SELECTED REGION (when present): the task most likely refers to elements inside it — prefer them and match its text first.'

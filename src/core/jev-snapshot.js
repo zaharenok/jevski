@@ -522,7 +522,7 @@
         c.style.cssText = `position:absolute;width:16px;height:16px;pointer-events:none;filter:drop-shadow(0 0 6px rgba(0,255,65,.75));transition:opacity .4s ease;${pos}`;
         ov.appendChild(c);
       }
-      (document.body || document.documentElement).appendChild(ov);
+      (document.documentElement || document.body).appendChild(ov);
     }
     __jevPulseFrame(ov);
     return ov;
@@ -530,7 +530,7 @@
 
   function __jevPulseFrame(ov) {
     try {
-      ov.style.boxShadow = 'inset 0 0 0 2px rgba(0,255,65,.6),inset 0 0 26px rgba(0,255,65,.16)';
+      ov.style.boxShadow = 'inset 0 0 0 2px rgba(0,255,65,.7),inset 0 0 30px rgba(0,255,65,.18)';
       const corners = ov.querySelectorAll('.__jev-corner');
       for (const c of corners) c.style.opacity = '1';
       if (__jevFrameTimer) clearTimeout(__jevFrameTimer);
@@ -540,7 +540,7 @@
           for (const c of ov.querySelectorAll('.__jev-corner')) c.style.opacity = '0';
         } catch {}
         __jevFrameTimer = null;
-      }, 5000);
+      }, 15000);
     } catch { /* cosmetic */ }
   }
 

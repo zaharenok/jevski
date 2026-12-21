@@ -7,6 +7,25 @@
  */
 
 const SITE_PROFILES = {
+  'gemini.google.com': {
+    name: 'Google Gemini',
+    hints: [
+      "The prompt input is a contenteditable textbox at the bottom ('Enter a prompt here' / 'Ask Gemini' / 'Введите запрос'). Fill it with the prompt text, then ALWAYS submit by pressing Enter (key Enter) or clicking the Send/Submit arrow button ('Send message' / 'Отправить').",
+      "After submitting, do not claim done immediately — verify that a generated reply appears in the conversation before finishing."
+    ]
+  },
+  'chatgpt.com': {
+    name: 'ChatGPT',
+    hints: [
+      "Fill the bottom prompt composer ('Message ChatGPT' / 'Ask anything'), then ALWAYS submit with key Enter or click the Send arrow button. Verify a reply appears before claiming done."
+    ]
+  },
+  'claude.ai': {
+    name: 'Claude',
+    hints: [
+      "Fill the message composer, then ALWAYS submit with key Enter or click the Send button. Verify a reply appears before claiming done."
+    ]
+  },
   'github.com': {
     name: 'GitHub',
     hints: [
