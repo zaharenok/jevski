@@ -122,3 +122,8 @@ Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
 ### Jev decide (browser decision maker)
 
 Portable agent skill: drive any browser-work iteration through the Jevski MCP bridge so the Jev decision model decides every step — goal delegation (`jev_chat auto`) and the manual `jev_get_snapshot` → `jev_execute` loop. Copy `docs/agents/jev-decide.md` verbatim as `SKILL.md` into any skill directory (frontmatter included). See `docs/agents/jev-decide.md`.
+
+## Public Copy & Release Hygiene
+
+- **Humanizer pass (mandatory):** Every user-facing text (`README*.md`, `docs/store-listing.md`, `site/**`, GitHub Release notes, launch posts) MUST be reviewed against the `humanizer` skill (`blader/humanizer`, installed at `/home/oleg/.agents/skills/humanizer/SKILL.md`) before committing or publishing — remove AI tells (em-dash spam, "not X, but Y" contrasts, forced triads, stock hype words, staged openers, bold-label filler).
+- **Clean git & release sync:** Always merge feature/worktree branches into `main` via `git merge --squash` with clean human commit messages (never leak `t3/...`, worktree names, or agent/harness mentions into public `main`). Every release must keep `manifest.json`, `package.json`, git tag, and **GitHub Release (`Latest`, with clean `jevski-X.Y.Z.zip`)** in sync, and flag when `jev-mcp.js` changed so `jevski-mcp` on npm stays up to date.
