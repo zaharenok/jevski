@@ -5819,6 +5819,17 @@ async function runOneCallStep(state, dom, ctx) {
     currentAxSnap = axRes?.result || null;
   } catch {}
 
+  // v0.3.2: while the LLM plans the next step, glide the flying green cursor
+  // across up to 4 visible elements relevant to the goal (non-blocking).
+  try {
+    chrome.scripting.executeScript({
+      target: { tabId: state.tabId },
+      world: 'MAIN',
+      func: (g) => { if (window.__jevSpotlightGoal) window.__jevSpotlightGoal(g); },
+      args: [String(state.goal || '')]
+    }).catch(() => {});
+  } catch {}
+
   const decideOnce = async () => {
     const messages = JevAgentLoop.buildOneCallMessages({
       goal: state.goal,

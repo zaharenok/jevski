@@ -847,6 +847,77 @@
       __jevAnimateArc(el, start, ctrl, { x: tx, y: ty }, land);
     } catch { /* cursor is cosmetic — never block the operation */ }
   }
+  // ── Magic goal spotlight (v0.3.2) ──
+  // While the LLM is thinking, glide the flying green cursor across up to 4
+  // visible elements relevant to the user's goal, highlighting each with a
+  // soft green ring and a tiny pill label. Non-blocking and cancelled
+  // immediately when a real action starts.
+  function __jevShowSpotLabel(ov, x, y, text) {
+    try {
+      const old = ov.querySelector?.('.__jev-spot-lbl');
+      if (old) old.remove();
+      if (!text) return;
+      const lbl = document.createElement('div');
+      lbl.className = '__jev-spot-lbl';
+      lbl.textContent = String(text).slice(0, 32);
+      const lx = Math.max(8, Math.min(x + 14, innerWidth - 180));
+      const ly = Math.max(8, Math.min(y + 14, innerHeight - 30));
+      lbl.style.cssText = `position:fixed;left:${lx}px;top:${ly}px;z-index:2147483647;` +
+        'background:rgba(10,10,10,.88);color:#00ff41;border:1px solid rgba(0,255,65,.65);' +
+        'font:600 11px/1.2 ui-monospace,JetBrains Mono,monospace;padding:3px 7px;border-radius:999px;' +
+        'pointer-events:none;white-space:nowrap;box-shadow:0 2px 10px rgba(0,255,65,.22);opacity:1;transition:opacity .25s ease;';
+      ov.appendChild(lbl);
+      setTimeout(() => { try { lbl.style.opacity = '0'; setTimeout(() => lbl.remove(), 260); } catch {} }, 650);
+    } catch { /* cosmetic */ }
+  }
+
+  function __jevSpotlightGoal(goalText) {
+    try {
+      if (__jevReducedMotion()) return;
+      __jevCancelScan();
+      const token = __jevScan.token;
+      const ov = __jevOverlay();
+      const cur = __jevEnsureCursor(ov);
+      const rawTokens = String(goalText || '').toLowerCase()
+        .split(/[^\p{L}\p{N}]+/u).filter(t => t.length >= 3);
+      const sel = 'button,a[href],input:not([type="hidden"]),textarea,select,[role="button"],[role="link"],[role="textbox"],[contenteditable="true"],h1,h2,h3';
+      const scored = [];
+      const seen = new Set();
+      for (const el of Array.from(document.querySelectorAll(sel)).slice(0, 260)) {
+        if (!__jevIsVisibleEl(el)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 12 || r.height < 12 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
+        const label = __jevClean(el.getAttribute?.('aria-label') || el.placeholder || el.innerText || el.title || '', 60);
+        const hay = (label + ' ' + (el.getAttribute?.('role') || '') + ' ' + el.tagName).toLowerCase();
+        let score = 0;
+        for (const t of rawTokens) if (hay.includes(t)) score += 3;
+        if (['INPUT','TEXTAREA','SELECT'].includes(el.tagName) || el.isContentEditable) score += 2;
+        if (el.tagName === 'BUTTON' || el.getAttribute?.('role') === 'button') score += 1;
+        const key = `${Math.round(r.x / 24)}:${Math.round(r.y / 24)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        scored.push({ el, r, label, score });
+      }
+      scored.sort((a, b) => b.score - a.score);
+      const picks = scored.slice(0, 4);
+      if (!picks.length) return;
+      (async () => {
+        for (const p of picks) {
+          if (token !== __jevScan.token || !cur.isConnected) return;
+          const r = p.el.getBoundingClientRect();
+          if (r.width < 4 || r.height < 4) continue;
+          const tx = r.left + r.width / 2, ty = r.top + r.height / 2;
+          await __jevScanTo(cur, tx, ty, 380);
+          if (token !== __jevScan.token) return;
+          __jevRing(ov, r);
+          if (p.label) __jevShowSpotLabel(ov, tx, ty, p.label);
+          await __jevPause(340);
+        }
+      })();
+    } catch { /* cosmetic */ }
+  }
+  window.__jevSpotlightGoal = __jevSpotlightGoal;
+
   window.__jevPointAt = __jevPointAt;
   window.__jevCancelScan = __jevCancelScan;
 
