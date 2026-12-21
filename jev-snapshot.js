@@ -1212,30 +1212,56 @@
     return document.body || document.documentElement || null;
   }
 
-  function __jevPolylineCumulative(points) {
-    const cum = [0];
-    for (let i = 1; i < points.length; i++) {
-      cum.push(cum[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y));
-    }
-    return cum;
-  }
+  // ── Dense stroke resampling ──────────────────────────────────────────────
+  // rAF-driven progress jumps on frame drops, which used to feed Excalidraw
+  // only 2-3 sparse points and produced 3x3 px stubs instead of petals/arcs.
+  // The polyline is resampled to ≤stepPx arcs up front and runGesture
+  // dispatches EVERY sampled point in order — a lagging frame may burst
+  // points, but never skips them.
+  const __jevGESTURE_SAMPLE_STEP_PX = 8;
+  const __jevGESTURE_SAMPLE_MAX_POINTS = 240;
 
-  function __jevPolylineAt(points, cum, distance) {
-    const total = cum[cum.length - 1];
-    if (!(distance > 0)) return { x: points[0].x, y: points[0].y };
-    if (distance >= total) {
-      const last = points[points.length - 1];
-      return { x: last.x, y: last.y };
+  function samplePolyline(pts, stepPx = __jevGESTURE_SAMPLE_STEP_PX, maxPoints = __jevGESTURE_SAMPLE_MAX_POINTS) {
+    if (!Array.isArray(pts) || pts.length === 0) return [];
+    const out = [{ x: pts[0].x, y: pts[0].y }];
+    if (pts.length === 1) return out;
+    let last = out[0];
+    let since = 0; // arc distance emitted since the last sample
+    for (let i = 1; i < pts.length; i++) {
+      const prev = pts[i - 1], cur = pts[i];
+      const segLen = Math.hypot(cur.x - prev.x, cur.y - prev.y);
+      if (segLen > 0) {
+        let walked = 0;
+        while (segLen - walked >= stepPx - since) {
+          walked += stepPx - since;
+          since = 0;
+          const q = {
+            x: prev.x + (cur.x - prev.x) * (walked / segLen),
+            y: prev.y + (cur.y - prev.y) * (walked / segLen),
+          };
+          out.push(q);
+          last = q; // `last` tracks the newest emitted point (interp or vertex)
+        }
+        since += segLen - walked;
+      }
+      // Original vertices are never dropped — corners define the shape.
+      if (Math.abs(cur.x - last.x) > 1e-9 || Math.abs(cur.y - last.y) > 1e-9) {
+        out.push({ x: cur.x, y: cur.y });
+        last = cur;
+        since = 0;
+      }
     }
-    let i = 1;
-    while (i < points.length - 1 && cum[i] < distance) i++;
-    const segLen = cum[i] - cum[i - 1];
-    const t = segLen > 0 ? (distance - cum[i - 1]) / segLen : 0;
-    return {
-      x: points[i - 1].x + (points[i].x - points[i - 1].x) * t,
-      y: points[i - 1].y + (points[i].y - points[i - 1].y) * t,
-    };
+    if (out.length > maxPoints) {
+      const stride = Math.ceil(out.length / maxPoints);
+      const thinned = [];
+      for (let i = 0; i < out.length; i += stride) thinned.push(out[i]);
+      const tail = out[out.length - 1];
+      if (thinned[thinned.length - 1] !== tail) thinned.push(tail);
+      return thinned;
+    }
+    return out;
   }
+  window.__jevSamplePolyline = samplePolyline; // exposed for tests
 
   const __jevHAS_POINTER_EVENT = typeof PointerEvent === 'function';
 
@@ -1335,7 +1361,8 @@
       el.style.top = p.y - __jevCursorSize / 2 + 'px';
       el._pos = { x: p.x, y: p.y };
       el.style.transition = 'transform .12s ease-out';
-      __jevStartScan(el);
+      // No idle scan after drawing — the cursor parks where the stroke ended
+      // and must not start wandering on its own.
     } catch {}
   }
 
@@ -1375,44 +1402,37 @@
         active.pressed = true;
         __jevEmitGestureEvent(active.target, 'down', pts[0].x, pts[0].y, 1);
 
-        const cumulative = __jevPolylineCumulative(pts);
-        const totalLength = cumulative[cumulative.length - 1];
+        // Dense pre-sampled point list: every point is dispatched, in order,
+        // no matter how badly frames lag.
+        const sampled = samplePolyline(pts);
         const startTime = __jevNow();
-        let lastMove = null;
+        const emitPoint = pos => {
+          __jevEmitGestureEvent(active.target, 'move', pos.x, pos.y, 1);
+          active.last = { x: pos.x, y: pos.y };
+          __jevGestureCursorMove(active.last);
+        };
 
         if (duration === 0) {
-          for (let i = 1; i < pts.length; i++) {
+          for (let i = 0; i < sampled.length; i++) {
             if (active.cancelled) break;
-            const pos = pts[i];
-            __jevEmitGestureEvent(active.target, 'move', pos.x, pos.y, 1);
-            active.last = { x: pos.x, y: pos.y };
-            lastMove = active.last;
-            __jevGestureCursorMove(active.last);
+            emitPoint(sampled[i]);
           }
         } else {
+          // Uniform rhythm over `duration`, but NEVER skipping points: when a
+          // frame lags and progress jumps, every point it jumped over is
+          // burst-dispatched in order on that frame.
+          let emitted = 0;
+          const emitUpTo = end => {
+            for (; emitted <= end && emitted < sampled.length; emitted++) emitPoint(sampled[emitted]);
+          };
           while (!active.cancelled) {
             const elapsed = __jevNow() - startTime;
             const progress = Math.min(1, Math.max(0, elapsed / duration));
-            const pos = totalLength > 0
-              ? __jevPolylineAt(pts, cumulative, progress * totalLength)
-              : { x: pts[0].x, y: pts[0].y };
-            if (!lastMove || pos.x !== lastMove.x || pos.y !== lastMove.y || progress >= 1) {
-              __jevEmitGestureEvent(active.target, 'move', pos.x, pos.y, 1);
-              active.last = { x: pos.x, y: pos.y };
-              lastMove = active.last;
-              __jevGestureCursorMove(active.last);
-            }
+            emitUpTo(progress >= 1 ? sampled.length - 1 : Math.floor(progress * (sampled.length - 1)));
             if (progress >= 1) break;
             await __jevGestureWaitFrame(active);
           }
-          if (!active.cancelled) {
-            const final = pts[pts.length - 1];
-            if (!lastMove || lastMove.x !== final.x || lastMove.y !== final.y) {
-              __jevEmitGestureEvent(active.target, 'move', final.x, final.y, 1);
-              active.last = { x: final.x, y: final.y };
-              __jevGestureCursorMove(active.last);
-            }
-          }
+          if (!active.cancelled) emitUpTo(sampled.length - 1); // final point guaranteed
         }
 
         if (active.cancelled) {
@@ -1440,6 +1460,78 @@
 
     if (success) return { success: true };
     return { success: false, error: error || 'Gesture failed' };
+  }
+
+  // ── Batch gesture: the whole scene in ONE execute call ──────────────────
+  // Every stroke runs through runGesture with a short pause between strokes.
+  // The verification layer (background) screenshots once before + once after
+  // the whole scene instead of one screenshot pair per stroke, and the batch
+  // stops immediately when window.__jevCancelGesture() fires.
+  const __jevGESTURE_MAX_BATCH_STROKES = 40;
+  const __jevGESTURE_DEFAULT_PAUSE_MS = 40;
+
+  function __jevGestureWaitMs(active, ms) {
+    return new Promise(resolve => {
+      let settled = false;
+      let timer = null;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timer != null) clearTimeout(timer);
+        if (active.wake === finish) active.wake = null;
+        active.abortWait = null;
+        resolve();
+      };
+      active.wake = finish;
+      active.abortWait = () => { if (timer != null) { clearTimeout(timer); timer = null; } finish(); };
+      timer = setTimeout(finish, ms);
+    });
+  }
+
+  function __jevStrokePauseMs(stroke) {
+    const p = stroke && stroke.pauseMs;
+    return (typeof p === 'number' && Number.isFinite(p) && p >= 0 && p <= 10000)
+      ? p : __jevGESTURE_DEFAULT_PAUSE_MS;
+  }
+
+  async function runGestureBatch(action) {
+    if (__jevGestureState.active) return { success: false, error: 'Gesture already in progress' };
+    const strokes = action && Array.isArray(action.strokes) ? action.strokes : null;
+    if (!strokes || strokes.length === 0) {
+      return { success: false, error: 'gestures requires a strokes array with at least one stroke' };
+    }
+    if (strokes.length > __jevGESTURE_MAX_BATCH_STROKES) {
+      return { success: false, error: 'gestures has too many strokes (max ' + __jevGESTURE_MAX_BATCH_STROKES + ')' };
+    }
+    // Between strokes nothing is dispatched, so a cancel arriving in a gap
+    // must land on a placeholder active entry to reach __jevCancelGesture.
+    const batch = { cancelled: false };
+    __jevGestureState.active = batch;
+    const results = [];
+    let stopped = false;
+    try {
+      for (let i = 0; i < strokes.length; i++) {
+        if (batch.cancelled) { stopped = true; break; }
+        __jevGestureState.active = null; // runGesture installs its own entry
+        const r = await runGesture(strokes[i]);
+        results.push(r);
+        if (!r.success) {
+          if (r.cancelled || r.error === 'Gesture cancelled') { stopped = true; break; }
+          return { success: false, error: r.error || ('Stroke #' + i + ' failed'), strokes: results, completed: results.filter(x => x.success).length };
+        }
+        if (i < strokes.length - 1) {
+          __jevGestureState.active = batch;
+          await __jevGestureWaitMs(batch, __jevStrokePauseMs(strokes[i]));
+          if (batch.cancelled) { stopped = true; break; }
+        }
+      }
+    } finally {
+      if (__jevGestureState.active === batch) __jevGestureState.active = null;
+    }
+    if (stopped) {
+      return { success: false, cancelled: true, error: 'Gesture cancelled', strokes: results, completed: results.filter(x => x.success).length };
+    }
+    return { success: true, strokes: results, completed: strokes.length };
   }
 
   // ── Execute action in page world (has access to __jevFast.nodes) ──
@@ -1486,6 +1578,8 @@
     }
     // Gesture is nodeless — works before/without a snapshot cache
     if (action.kind === 'gesture') return runGesture(action);
+    // Batch gesture: whole scene (multi-stroke) in one call, also nodeless
+    if (action.kind === 'gestures') return runGestureBatch(action);
     const cache = window.__jevFast;
     if (!cache) return { success: false, error: 'Snapshot cache not initialized' };
     // Scroll is nodeless — must not require an element lookup
