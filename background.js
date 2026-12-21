@@ -4042,12 +4042,23 @@ let lockedTabId = null;
 
 // Release a run's lock (clears badge + tab group). tabId guards against
 // clobbering a newer manual lock set after the run started.
+function safeSetBadge(text, tabId, color) {
+  try {
+    const p1 = chrome.action?.setBadgeText?.(tabId != null ? { text, tabId } : { text });
+    if (p1 && typeof p1.catch === 'function') p1.catch(() => {});
+    if (color) {
+      const p2 = chrome.action?.setBadgeBackgroundColor?.(tabId != null ? { color, tabId } : { color });
+      if (p2 && typeof p2.catch === 'function') p2.catch(() => {});
+    }
+  } catch {}
+}
+
 function releaseTabLock(tabId) {
   if (lockedTabId == null) return;
   if (tabId != null && lockedTabId !== tabId) return;
   const t = lockedTabId;
   lockedTabId = null;
-  try { chrome.action.setBadgeText({ text: '', tabId: t }); } catch {}
+  safeSetBadge('', t);
   unpaintControlledTab(t);
 }
 
@@ -4092,10 +4103,7 @@ async function markControlledTab(tabId) {
         await chrome.scripting.insertCSS({ target: { tabId }, css: CONTROL_OUTLINE_CSS });
         controlOutlinePainted = true;
       } catch {}
-      try {
-        chrome.action.setBadgeText({ text: '●', tabId });
-        chrome.action.setBadgeBackgroundColor({ color: '#00ff41', tabId });
-      } catch {}
+      safeSetBadge('●', tabId, '#00ff41');
     }
     clearTimeout(controlMarkTimer);
     controlMarkTimer = setTimeout(() => { unmarkControlledTab().catch(() => {}); }, CONTROL_MARK_TTL_MS);
@@ -4113,8 +4121,16 @@ async function unmarkControlledTab() {
     try { await chrome.scripting.removeCSS({ target: { tabId }, css: CONTROL_OUTLINE_CSS }); } catch {}
     controlOutlinePainted = false;
   }
-  try { chrome.action.setBadgeText({ text: '', tabId }); } catch {}
+  safeSetBadge('', tabId);
 }
+chrome.tabs?.onRemoved?.addListener?.((tabId) => {
+  if (tabId === controlledTabId) {
+    controlledTabId = null;
+    controlOutlinePainted = false;
+    clearTimeout(controlMarkTimer);
+  }
+  if (tabId === lockedTabId) lockedTabId = null;
+});
 
 // ── Fingerprint Cache ──
 let lastFingerprint = null;
@@ -5161,7 +5177,7 @@ async function autoExecuteLoop(state) {
           // Keep the run's tab lock pointing at the tab we will operate on
           if (lockedTabId && lockedTabId === state.tabId) {
             lockedTabId = tab.id;
-            try { chrome.action.setBadgeText({ text: '🔒', tabId: tab.id }); } catch {}
+            safeSetBadge('🔒', tab.id);
             paintControlledTab(tab.id).catch(() => {});
           }
           state.tabId = tab.id;
@@ -6498,8 +6514,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           // Lock the tab so Jevski works only there (like Claude browser control)
           if (lock) {
             lockedTabId = activeTab.id;
-            chrome.action.setBadgeText({ text: '🔒', tabId: activeTab.id });
-            chrome.action.setBadgeBackgroundColor({ color: '#00ff41', tabId: activeTab.id });
+            safeSetBadge('🔒', activeTab.id, '#00ff41');
             paintControlledTab(activeTab.id);
             try {
               await chrome.scripting.insertCSS({
@@ -6661,11 +6676,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         case 'LOCK_TAB': {
           lockedTabId = message.tabId || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
           if (lockedTabId) {
-            chrome.action.setBadgeText({ text: '🔒', tabId: lockedTabId });
-            chrome.action.setBadgeBackgroundColor({ color: '#00ff41', tabId: lockedTabId });
+            safeSetBadge('🔒', lockedTabId, '#00ff41');
             paintControlledTab(lockedTabId);
-            chrome.action.setBadgeText({ text: '🔒' });
-            chrome.action.setBadgeBackgroundColor({ color: '#00ff41' });
+            safeSetBadge('🔒', null, '#00ff41');
             try {
               await chrome.scripting.insertCSS({
                 target: { tabId: lockedTabId },
@@ -6679,8 +6692,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         case 'UNLOCK_TAB': {
           if (lockedTabId) {
-            chrome.action.setBadgeText({ text: '', tabId: lockedTabId });
-            chrome.action.setBadgeText({ text: '' });
+            safeSetBadge('', lockedTabId);
+            safeSetBadge('', null);
             unpaintControlledTab(lockedTabId);
             try {
               await chrome.scripting.removeCSS({
@@ -6965,8 +6978,7 @@ async function mcpPoll() {
             const autoId = 'sess_' + Date.now().toString(36);
             // Lock the tab
             lockedTabId = autoTab;
-            chrome.action.setBadgeText({ text: '🔒', tabId: autoTab });
-            chrome.action.setBadgeBackgroundColor({ color: '#00ff41', tabId: autoTab });
+            safeSetBadge('🔒', autoTab, '#00ff41');
             paintControlledTab(autoTab);
             try {
               await chrome.scripting.insertCSS({
