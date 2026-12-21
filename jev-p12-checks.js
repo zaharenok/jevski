@@ -1117,6 +1117,7 @@
     function prune() {
       const t = clock();
       for (const [k, r] of pending) if (r.expiresAt <= t) pending.delete(k);
+      for (const [k, r] of inflight) if (t - r.at > duplicateTtlMs) inflight.delete(k);
       for (const [k, r] of submitted) if (t - r.at > duplicateTtlMs) submitted.delete(k);
       for (const [k, r] of formLast) if (t - r.at > Math.max(duplicateTtlMs, recentFormMs)) formLast.delete(k);
     }
@@ -1312,9 +1313,50 @@
       };
     }
 
+    // ── FIX-11 (v0.2.128): persistence across service-worker restarts ──
+    // The SW can idle out at any moment; an in-memory duplicate-submit guard
+    // is useless if a restart wipes it right before a resubmit attempt.
+    // serialize() produces a plain JSON-able snapshot (chrome.storage.session
+    // shape); restore() repopulates the maps and drops records that already
+    // expired by their own TTL at restore time.
+    function serialize() {
+      prune();
+      return {
+        version: 1,
+        seq,
+        pending: [...pending.values()].map(r => ({ ...r })),
+        // the values of inflight/submitted/formLast do NOT carry the map key —
+        // re-attach it so restore() can rebuild the exact map
+        inflight: [...inflight.entries()].map(([k, r]) => ({ key: k, ...r })),
+        submitted: [...submitted.entries()].map(([k, r]) => ({ key: k, ...r })),
+        formLast: [...formLast.entries()].map(([k, r]) => ({ key: k, ...r }))
+      };
+    }
+    function restore(saved) {
+      pending.clear(); inflight.clear(); submitted.clear(); formLast.clear();
+      if (!saved || typeof saved !== 'object') return { ok: true, restored: 0 };
+      const t = clock();
+      let n = 0;
+      const admit = rec => {
+        if (!rec || typeof rec !== 'object') return false;
+        if (rec.expiresAt != null && rec.expiresAt <= t) return false;           // confirmation expired
+        if (rec.at != null && t - rec.at > Math.max(duplicateTtlMs, recentFormMs)) return false; // duplicate window over
+        return true;
+      };
+      for (const r of Array.isArray(saved.pending) ? saved.pending : []) if (admit(r) && r.token) { pending.set(r.token, r); n++; }
+      for (const r of Array.isArray(saved.inflight) ? saved.inflight : []) if (admit(r) && r.key) { inflight.set(r.key, r); n++; }
+      for (const r of Array.isArray(saved.submitted) ? saved.submitted : []) if (admit(r) && r.key) { submitted.set(r.key, r); n++; }
+      for (const r of Array.isArray(saved.formLast) ? saved.formLast : []) {
+        const k = r && r.key ? r.key : (r ? `${r.tabId}|${r.formKey}` : null);
+        if (k && admit(r)) { formLast.set(k, r); n++; }
+      }
+      if (Number.isFinite(saved.seq)) seq = Math.max(seq, saved.seq);
+      return { ok: true, restored: n };
+    }
+
     return {
       beforeExecute, afterExecute, approve, refuse, pending: pendingInfo,
-      listPending, reset, debugState
+      listPending, reset, debugState, serialize, restore
     };
   }
 

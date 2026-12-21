@@ -59,36 +59,37 @@
   - **Файл:** [jev-snapshot.js:195-245](../../jev-snapshot.js).
   - **Проверка:** юнит-тест + живой прогон DemoQA Droppable (№ 31: `drag` `fromNode → toNode` → появление `Dropped!`).
 
-- [ ] **FIX-06: Резолв лейблов из соседнего `<label>` в форм-сетках (Bootstrap/React-Select).**
+- [x] **FIX-06: Резолв лейблов из соседнего `<label>` в форм-сетках (Bootstrap/React-Select).** ✅ `v0.2.128`
   - **Симптом:** на DemoQA Form (№ 30) поля `Date of Birth`, `Subjects`, `State` приходят с пустыми ролями `label="textbox"` / `label="combobox"`, потому что `<label>` лежит в соседней колонке `.col-md-3` без `for=""`.
-  - **Файл:** `name(e)` в [jev-snapshot.js:126-149](../../jev-snapshot.js).
+  - **Файл:** `name(e)` в [jev-snapshot.js](../../jev-snapshot.js).
+  - **Решение:** `nearestGroupLabel()` — подъём до 4 уровней вверх (не пересекая `<form>`), ближайший видимый `<label>` по геометрическому расстоянию; плюс `placeholder` внутреннего `input` для композитных виджетов (React-Select `role="searchbox"`, Idealo № 25).
+  - **Проверка:** юнит-тесты (`testing/fix-log-128.test.js`).
 
-- [ ] **FIX-07: Обход доступных same-origin `iframe` в `walk()`.**
-  - **Симптом:** [jev-snapshot.js:190-191](../../jev-snapshot.js) обходит `shadowRoot`, но пропускает `iframe.contentDocument`. **Подтверждено вживую** на [The Internet /iframe](https://the-internet.herokuapp.com/iframe): `body#tinymce` внутри `<iframe>` полностью отсутствует в `actions[]` и `dom.text`.
-  - **Проверка:** юнит-тест + живой прогон The Internet `/iframe`.
+- [x] **FIX-07: Обход доступных same-origin `iframe` в `walk()`.** ✅ `v0.2.128`
+  - **Симптом:** [jev-snapshot.js] обходил `shadowRoot`, но пропускал `iframe.contentDocument`. **Подтверждено вживую** на [The Internet /iframe](https://the-internet.herokuapp.com/iframe): `body#tinymce` внутри `<iframe>` полностью отсутствовал в `actions[]` и `dom.text`.
+  - **Решение:** `walk()` обходит `contentDocument` same-origin фреймов (внутри `try/catch` на cross-origin `SecurityError`), координаты `rect` корректируются на offset `iframe.getBoundingClientRect()` (`frameOffsetOf`), `isOccluded` спускается внутрь фрейма как в shadow root, текст видимых same-origin фреймов включается в `dom.text`.
+  - **Проверка:** юнит-тесты + живой прогон The Internet `/iframe`.
 
-- [ ] **FIX-12: Раскрытие SPA/Angular autocomplete-выпадашек при `fill` на `role="combobox"` (ÖBB № 23).**
-  - **Симптом:** на ÖBB `fill("Wien Hbf")` записывает текст в поле, но выпадающий список станций не раскрывается без `keydown`/`keyup` (или клика/фокуса до ввода).
-  - **Решение:** для `role="combobox"` при `fill` дополнительно диспатчить `InputEvent('input', { inputType: 'insertText', data })` и `KeyboardEvent('keyup')` после установки значения.
+- [x] **FIX-12: Раскрытие SPA/Angular autocomplete-выпадашек при `fill` на `role="combobox"` (ÖBB № 23).** ✅ `v0.2.128`
+  - **Симптом:** на ÖBB `fill("Wien Hbf")` записывал текст в поле, но выпадающий список станций не раскрывался без `keydown`/`keyup` (или клика/фокуса до ввода).
+  - **Решение:** для `role="combobox"` / `aria-autocomplete` / `aria-controls` / `list` при `fill` дополнительно диспатчатся `InputEvent('input', {inputType:'insertText', data})` и `KeyboardEvent('keyup')` после установки значения; обычные текстовые поля сохраняют прежний путь (`Event('input')`).
 
 ### P2 — Инварианты контроля и «Ложное готово = 0» в `background.js` (Vision п. 2, 4, 5, 6)
 
-- [ ] **FIX-08: Убрать непрошеный перехват фокуса (`active: true`) в авто-цикле.**
-  - **Места:** [background.js:3049](../../background.js), [background.js:3347](../../background.js), [background.js:3251](../../background.js), [background.js:4942](../../background.js), [background.js:5138](../../background.js).
-  - **Решение:** в фоновых авто-прогонах открывать новые вкладки с `active: false` (если пользователь явно не просил переключиться); если действие реально требует фокус — запрашивать его явно.
+- [x] **FIX-08: Убрать непрошеный перехват фокуса (`active: true`) в авто-цикле.** ✅ `v0.2.128`
+  - **Решение:** `openAutoRunTab(url)` — все вкладки, открываемые фоновыми авто-прогонами (named-site nav в `autoExecuteLoop`, nav в `AUTO_EXECUTE_START`, вкладки экстракции в `handleExtractRequest`, `open`-шаги MCP `jev_automate`), создаются с `active: false`. Ручной чат («открой …») сохраняет явную активацию — команда пришла от пользователя; редирект на доску рисования тоже остаётся: `captureVisibleTab`-верификация жестов функционально требует видимую вкладку.
 
-- [ ] **FIX-09: Защита окна гонки перед `executeActionOnTab` и `confirmation_required` в фоне.**
-  - **Места:** [background.js:5730-5748](../../background.js) (нет `if (!state.running) break;` после LLM-вызова), [background.js:1866](../../background.js) (`tab?.active && ...` молча отменяет подтверждение в фоне вместо явного запроса пользователю), [background.js:1917](../../background.js) (проверка совпадения URL/origin вкладки со снимком перед действием).
+- [x] **FIX-09: Защита окна гонки перед `executeActionOnTab` и `confirmation_required` в фоне.** ✅ `v0.2.128`
+  - **Решение:** после `resolveElementByText` и `callZaiTextHelper` добавлен `if (!state.running) break;` (стоп пользователя больше не проходит сквозь LLM-вызовы); перед исполнением действия вкладка проверяется на restricted/существование и сверяется origin вкладки со `dom.url` снимка — смена origin во время решения (пользователь набрал другой адрес, отложенный редирект) отправляет цикл на переснятие, а не клик по устаревшим node id. `confirmation_required` теперь запрашивает `REQUEST_SUBMIT_CONFIRMATION` ВСЕГДА (диалог живёт в сайд-панели, не во вкладке) — фоновая вкладка больше не получает молчащий отказ; требование `current?.active` снято (согласие = одобрение в панели + неизменившийся URL).
 
-- [ ] **FIX-10: Убрать принудительный апгрейд `unverified → done` и подключить `JevGoal.canFinish` для вопросительных целей.**
-  - **Места:** [background.js:5907-5918](../../background.js) (нарушает «Ложное готово = 0»), [background.js:5593](../../background.js) (`!isQuestionGoal(state.goal)` пропускает ÖBB № 23 и Idealo № 25).
+- [x] **FIX-10: Убрать принудительный апгрейд `unverified → done` и подключить `JevGoal.canFinish` для вопросительных целей.** ✅ `v0.2.128`
+  - **Решение:** апгрейд `unverified → done` после генерации ответа удалён («Ложное готово = 0» из `VISION.md` — ответ доставляется, но честный `unverified` остаётся в stopReason); гейт `JevGoal.canFinish` больше не пропускает вопросительные цели (ÖBB № 23, Idealo № 25) — при наличии `assessment` DONE должен подтвердить условия как любая другая цель.
 
-- [ ] **FIX-11: Сохранять `p12SubmitGuard` в `chrome.storage.session` (чтобы защита от повторной отправки не сбрасывалась при перезапуске SW).**
-  - **Место:** [background.js:13](../../background.js).
+- [x] **FIX-11: Сохранять `p12SubmitGuard` в `chrome.storage.session` (чтобы защита от повторной отправки не сбрасывалась при перезапуске SW).** ✅ `v0.2.128`
+  - **Решение:** `serialize()`/`restore()` в `jev-p12-checks.js` (ключи map восстанавливаются, просроченные по TTL записи отбрасываются, in-flight записи получили TTL `duplicateTtlMs` вместо вечной жизни); `background.js` при старте восстанавливает снапшот из `chrome.storage.session` и персистит после каждой мутации (`beforeExecute`/`approve`/`refuse`/`afterExecute`). Без `storage.session` (старый Chrome) — деградация в память.
 
-- [ ] **FIX-13: Скан чтения курсора (`__jevSampleScanPath`) должен читать основной контент страницы, а не гулять по верхнему меню.**
-  - **Симптом:** в [jev-snapshot.js:560-600](../../jev-snapshot.js) `TreeWalker` берёт первые 8 текстовых узлов от `document.body` (и первые 2 кнопки) — это всегда шапка/верхнее меню, до контента курсор вообще не доходит.
-  - **Решение:** выбирать корень сканирования `document.querySelector('main, article, [role="main"]') || document.body`, отбрасывать узлы внутри `header, nav, [role="navigation"], [role="banner"], footer, aside, [data-jev-internal]`, требовать осмысленные строки текста (`r.width >= 60`, длина текста `>= 12`), и аналогично для `examines` выбирать элементы из основного контента (fallback на всё видимое, если контента нет).
+- [x] **FIX-13: Скан чтения курсора (`__jevSampleScanPath`) должен читать основной контент страницы, а не гулять по верхнему меню.** ✅ `v0.2.128`
+  - **Решение:** корень сканирования — `document.querySelector('main, article, [role="main"]') || document.body` (fallback на body, если контент пуст); тексты внутри `header, nav, [role="navigation"], [role="banner"], footer, aside, [data-jev-internal]` отбрасываются фильтром TreeWalker; осмысленные строки — `r.width >= 60` и текст `>= 12` символов; `examines` берут интерактивные элементы из основного контента с fallback на всё видимое.
 
 ---
 

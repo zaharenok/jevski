@@ -12,6 +12,30 @@ for (const skillModule of ['jev-skills.js', 'jev-skill-store.js', 'jev-skill-imp
 }
 const p12SubmitGuard = JevP12.createSubmitGuard();
 
+// FIX-11 (v0.2.128): the submit guard lives in chrome.storage.session so its
+// duplicate-submission state survives service-worker restarts (the SW idles
+// out after ~30s — exactly the window where a resubmit attempt lands).
+// Restore is best-effort: no storage.session (older Chrome) → memory-only.
+const P12_GUARD_STORAGE_KEY = 'jev_p12_guard';
+function persistP12GuardState() {
+  try {
+    if (!chrome.storage?.session || typeof p12SubmitGuard.serialize !== 'function') return;
+    Promise.resolve(chrome.storage.session.set({ [P12_GUARD_STORAGE_KEY]: p12SubmitGuard.serialize() }))
+      .catch(() => { /* session storage unavailable/quota — guard stays in memory */ });
+  } catch { /* cosmetic — protection still works in memory */ }
+}
+(async () => {
+  try {
+    if (!chrome.storage?.session || typeof p12SubmitGuard.restore !== 'function') return;
+    const stored = await chrome.storage.session.get(P12_GUARD_STORAGE_KEY);
+    const saved = stored && stored[P12_GUARD_STORAGE_KEY];
+    if (saved) {
+      const res = p12SubmitGuard.restore(saved);
+      console.log('[BG] p12 submit guard restored from session storage:', res && res.restored, 'records');
+    }
+  } catch (err) { console.warn('[BG] p12 submit guard restore failed:', err?.message || err); }
+})();
+
 // Paid-user shared keys (optional file, gitignored; template shared-keys.json.example).
 // Lazy fetch — NOT importScripts: a missing optional file fetched at SW registration
 // time fails service-worker registration in Chrome ("An unknown error occurred when
@@ -1873,34 +1897,48 @@ async function executeP12Guarded(tabId, action, send) {
     if (target) action = { ...action, ...JevP12.actionMetaFromTarget(target) };
   }
   let decision = p12SubmitGuard.beforeExecute(tabId, action);
+  persistP12GuardState(); // FIX-11: the decision may have created a pending confirmation
   if (decision.code === 'confirmation_required') {
     const run = autoExecuteState?.running ? autoExecuteState : null;
     const tab = await chrome.tabs.get(tabId).catch(() => null);
+    // FIX-09 (v0.2.128): a background auto-run tab used to be refused
+    // SILENTLY (`tab?.active && …` never sent the request). The confirmation
+    // dialog lives in the side panel, not in the tab — ask ALWAYS; the
+    // panel answers only when its window is focused, otherwise the race
+    // times out and the action is refused the usual way.
     let timer;
-    const response = tab?.active && await Promise.race([
+    const response = await Promise.race([
       new Promise(resolve => { timer = setTimeout(() => resolve(null), 60000); }),
       chrome.runtime.sendMessage({
-      type: 'REQUEST_SUBMIT_CONFIRMATION', windowId: tab.windowId,
-      summary: decision.summary, origin: new URL(tab.url).origin
+      type: 'REQUEST_SUBMIT_CONFIRMATION', windowId: tab?.windowId,
+      summary: decision.summary, origin: urlOriginOf(tab?.url)
       }).catch(() => null)
     ]).finally(() => clearTimeout(timer));
     const current = await chrome.tabs.get(tabId).catch(() => null);
-    if (!response?.approved || !current?.active || current.url !== tab?.url ||
+    // No `current?.active` requirement: background runs legitimately keep
+    // their tab inactive — approval via the panel + unchanged URL is the
+    // actual consent signal.
+    if (!response?.approved || current?.url !== tab?.url ||
         (run && (!run.running || run !== autoExecuteState))) {
       p12SubmitGuard.refuse(decision.token);
+      persistP12GuardState();
       return { success: false, blocked: true, cancelled: true, error: 'Отправка не подтверждена' };
     }
     const approval = p12SubmitGuard.approve(decision.token);
+    persistP12GuardState();
     if (!approval.ok) return p12GuardResponse(approval);
     decision = p12SubmitGuard.beforeExecute(tabId, { ...action, confirmToken: approval.token });
+    persistP12GuardState();
   }
   if (!decision.allowed) return p12GuardResponse(decision);
   try {
     const result = await send();
     if (decision.record) p12SubmitGuard.afterExecute(decision.record, result);
+    persistP12GuardState();
     return result;
   } catch (err) {
     if (decision.record) p12SubmitGuard.afterExecute(decision.record, { success: false, error: err.message });
+    persistP12GuardState();
     throw err;
   }
 }
@@ -3060,6 +3098,10 @@ async function tryAutoDrawingCommand(state) {
     }
     state.tabId = boardTab.id;
     state.url = boardTab.url || state.url;
+    // FIX-08 (v0.2.128): this is the ONE deliberate focus request in auto
+    // runs — gesture verification screenshots the VISIBLE tab
+    // (captureGestureSnapshot → captureVisibleTab), so a background board
+    // would fail every capture with tab_not_active.
     try { await chrome.tabs.update(boardTab.id, { active: true }); } catch {}
   }
 
@@ -4977,7 +5019,7 @@ async function handleExtractRequest(args, { broadcast = false } = {}) {
   if (!tabId && args.url) {
     const url = normalizeUrl(args.url);
     if (isRestrictedUrl(url)) return { success: false, error: RESTRICTED_URL_ERROR };
-    const tab = await chrome.tabs.create({ url, active: true });
+    const tab = await openAutoRunTab(url); // FIX-08: extraction runs in the background
     tabId = tab.id;
     await waitForPageLoad(tabId, 10000);
   } else if (!tabId && !args.url && NAV_INTENT_RE.test(goal) && keys.zaiKey) {
@@ -4985,7 +5027,7 @@ async function handleExtractRequest(args, { broadcast = false } = {}) {
     if (nav?.url) {
       const url = normalizeUrl(nav.url);
       if (isRestrictedUrl(url)) return { success: false, error: RESTRICTED_URL_ERROR };
-      const tab = await chrome.tabs.create({ url, active: true });
+      const tab = await openAutoRunTab(url); // FIX-08: extraction runs in the background
       tabId = tab.id;
       goal = nav.remainingTask || goal;
       await waitForPageLoad(tabId, 10000);
@@ -5138,6 +5180,27 @@ async function pointAtAnswerElement(tabId, domSnapshot, answerText) {
   } catch { /* cosmetic — silent */ }
 }
 
+// FIX-08 (v0.2.128): background auto-runs must not steal tab focus — the
+// benchmark contract runs on inactive tabs (`active: false`), so every tab a
+// run opens on its own goes to the background. Manual chat navigation keeps
+// its explicit activation: there the user typed «открой …» themselves.
+// Drawing-board activation stays deliberate too — gesture verification
+// captures the VISIBLE tab (captureVisibleTab), so focus is functionally
+// required there and is requested explicitly.
+async function openAutoRunTab(url) {
+  return chrome.tabs.create({ url, active: false });
+}
+
+// FIX-09 (v0.2.128): comparable origin for snapshot-vs-tab race checks.
+// Returns '' for opaque/unparseable URLs (chrome://, about:blank) so the
+// comparison simply skips instead of producing false positives.
+function urlOriginOf(u) {
+  try {
+    const o = new URL(String(u || '')).origin;
+    return o && o !== 'null' ? o : '';
+  } catch { return ''; }
+}
+
 async function autoExecuteLoop(state) {
   JevLog('AUTO', 'run start', { goal: state.goal, tab: state.tabId, maxSteps: state.maxSteps, model: state.model || undefined });
   const runStart = Date.now();
@@ -5173,7 +5236,7 @@ async function autoExecuteLoop(state) {
       const curHost = registrableHost(cur?.url || state.url);
       if (curHost !== registrableHost(det.url)) {
         if (det.newTab) {
-          const tab = await chrome.tabs.create({ url: det.url, active: true });
+          const tab = await openAutoRunTab(det.url); // FIX-08: background — no focus steal
           // Keep the run's tab lock pointing at the tab we will operate on
           if (lockedTabId && lockedTabId === state.tabId) {
             lockedTabId = tab.id;
@@ -5535,6 +5598,9 @@ async function autoExecuteLoop(state) {
       if (parsed.type !== 'DONE' && parsed.operation !== 'KEYPRESS' &&
           (parsed.type === 'BLOCKED' || parsed.confidence < LOW_CONF) && keys.zaiKey) {
         const resolved = await resolveElementByText(state.goal, dom, await Storage.getSettings(), state.history, state.taskAnalysis, curSubtask);
+        // FIX-09 (v0.2.128): the resolver is an LLM call — the user may have
+        // pressed stop while it was thinking; never execute after a stop.
+        if (!state.running) break;
         if (resolved) {
           JevLog('RESOLVE', `segment resolver took over from ${parsed.type} (${parsed.confidence})`);
           parsed = resolved;
@@ -5628,7 +5694,11 @@ async function autoExecuteLoop(state) {
       }
 
       // Never replay a possible side effect just to raise the completion score.
-      if (parsed.type === 'DONE' && !isQuestionGoal(state.goal)) {
+      // FIX-10 (v0.2.128): question goals are no longer exempt — when a
+      // decision assessment exists, DONE must clear JevGoal.canFinish like
+      // any other goal (ÖBB № 23 / Idealo № 25 used to finish on a bare
+      // model DONE with zero completion evidence).
+      if (parsed.type === 'DONE' && (!isQuestionGoal(state.goal) || assessment)) {
         const last = subtaskIndex >= subtasks.length - 1;
         if (!JevGoal.canFinish(assessment,last)) {
           state.stopReason = 'unverified';
@@ -5766,6 +5836,9 @@ async function autoExecuteLoop(state) {
       // 5. If TYPE_TEXT, get text from z.ai
       if (parsed.operation === 'TYPE_TEXT' && parsed.action) {
         const textResult = await callZaiTextHelper(state.goal, parsed, dom, state.history, await Storage.getSettings(),state.taskAnalysis);
+        // FIX-09 (v0.2.128): second LLM call in the step — re-check the stop
+        // flag so a stop that landed during the helper never executes.
+        if (!state.running) break;
         if (textResult) {
           parsed.action.value = textResult.text;
           stepLog.value = parsed.action.value ?? null;
@@ -5779,6 +5852,21 @@ async function autoExecuteLoop(state) {
 
       // 6. Execute action
       if (parsed.action) {
+        // FIX-09 (v0.2.128): race window — the LLM calls above run for
+        // seconds. Verify the tab is still on the origin the decision was
+        // made for; stale node ids on a foreign page click the WRONG element.
+        const tabNow = await chrome.tabs.get(state.tabId).catch(() => null);
+        if (!tabNow || isRestrictedUrl(tabNow.url)) {
+          console.log('[BG] Auto-execute: tab gone/restricted before execute, stopping');
+          state.stopReason = state.stopReason || (tabNow ? 'restricted' : 'no_dom');
+          break;
+        }
+        const snapOrigin = urlOriginOf(dom.url), nowOrigin = urlOriginOf(tabNow.url);
+        if (snapOrigin && nowOrigin && snapOrigin !== nowOrigin) {
+          console.log(`[BG] Auto-execute: tab origin changed during decision (${nowOrigin} != ${snapOrigin}) — re-deciding on a fresh snapshot`);
+          state.history.push({ step: state.step, operation: 'NOTE', explanation: 'Вкладка ушла с исходного сайта во время решения — переснимаю и решаю заново.', executed: false, timestamp: Date.now() });
+          continue;
+        }
         // Auto mode: submit search/filter fields so the page actually reacts
         const targetAction = parsedTargetAction(dom, parsed);
         if (parsed.operation === 'TYPE_TEXT') { parsed.action.submit = true; stepLog.submitted = true; }
@@ -5965,12 +6053,11 @@ async function autoExecuteLoop(state) {
               // to needs_review after the fact.
               sessionData.assessment = answer.assessment;
             }
-            // A page-grounded answer for a fact goal outranks the reviewer's
-            // «couldn't verify»: the user asked to READ, and the answer reads.
-            if (state.stopReason === 'unverified' && isReadonlyInfoGoal(state.goal)) {
-              sessionData.stopReason = state.stopReason = 'done';
-              JevLog('ANSWER', 'fact goal answered from page — unverified upgraded to done');
-            }
+            // FIX-10 (v0.2.128): the old forced `unverified → done` upgrade
+            // is GONE — VISION.md requires «Ложное готово = 0». A run the
+            // reviewer could not verify keeps stopReason 'unverified' even
+            // when an answer was generated; the answer still reaches the
+            // user, but the honest badge travels with the session.
             state.finalPage = { url: freshDom.dom.url || '', title: freshDom.dom.title || '', text: (freshDom.dom.text || '').slice(0, 2000) };
             JevLog('ANSWER', 'answer ready', { preview: String(answer.content || '').slice(0, 120), ms: JevLogDuration(__tAnswer) });
             // Send the answer to sidepanel as a chat message
@@ -6499,7 +6586,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               ? { ...direct, remainingTask: goal }
               : await classifyNavigationIntent(goal, settings);
             if (nav?.url && (!activeTab?.id || !activeTab.url?.startsWith(nav.url.split('?')[0]))) {
-              const newTab = await chrome.tabs.create({ url: normalizeUrl(nav.url) });
+              const newTab = await openAutoRunTab(normalizeUrl(nav.url)); // FIX-08: background tab
               activeTab = newTab;
               navigated = true;
               if (nav.remainingTask) {
@@ -7045,7 +7132,7 @@ async function mcpPoll() {
             try {
               switch (step.action) {
                 case 'open': {
-                  const tab = await chrome.tabs.create({ url: step.url });
+                  const tab = await openAutoRunTab(step.url); // FIX-08: MCP is a background runner
                   results.push({ step: 'open', tabId: tab.id, ok: true });
                   break;
                 }
@@ -7196,7 +7283,7 @@ async function mcpPoll() {
                   break;
                 }
                 case 'open': {
-                  const tab = await chrome.tabs.create({ url: step.url });
+                  const tab = await openAutoRunTab(step.url); // FIX-08: MCP is a background runner
                   stepResults.push({ step: 'open', tabId: tab.id, ok: true });
                   break;
                 }

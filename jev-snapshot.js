@@ -121,6 +121,34 @@
       const hr = heading.getBoundingClientRect();
       return hr.width > 0 && hr.height > 0;
     };
+    // FIX-06 (v0.2.128): nearest <label> within the same form group/row.
+    // Bootstrap/React-Select grids (DemoQA "Date of Birth"/"Subjects"/"State")
+    // keep the <label> in a sibling column without for="", so it never shows
+    // up in e.labels and the field degraded to a bare role name. Climb to the
+    // row/group container and take the geometrically closest visible label
+    // there; never climb above the form (a form-wide first label is noise).
+    const nearestGroupLabel = (e, seen) => {
+      const er = e.getBoundingClientRect ? e.getBoundingClientRect() : null;
+      let p = e.parentElement;
+      for (let hops = 0; p && p !== document.body && hops < 4; hops++, p = p.parentElement) {
+        if (p.tagName === 'FORM') break;
+        if (!p.querySelectorAll) continue;
+        let best = null, bestD = Infinity;
+        for (const l of p.querySelectorAll('label')) {
+          if (seen.has(l)) continue;
+          const lr = l.getBoundingClientRect ? l.getBoundingClientRect() : null;
+          if (!lr || lr.width <= 0 || lr.height <= 0) continue;
+          const ec = er ? er.top + er.height / 2 : 0, lc = lr.top + lr.height / 2;
+          const d = Math.abs(lc - ec) + Math.abs(lr.left - (er ? er.left : 0)) / 4;
+          if (d < bestD) { best = l; bestD = d; }
+        }
+        if (best && bestD < 400) {
+          const t = name(best, seen);
+          if (t) return t;
+        }
+      }
+      return '';
+    };
     const name = (e,seen=new Set()) => {
       if (!e || seen.has(e)) return '';
       seen.add(e);
@@ -134,6 +162,11 @@
       // 3. <label for=""> references
       const labels = [...(e.labels||[])];
       if (labels.length) return clean(labels.map(l=>name(l,seen)).filter(Boolean).join(' '));
+      // 3b. FIX-06: sibling-column label in Bootstrap/React-Select form grids
+      if (['INPUT','TEXTAREA','SELECT'].includes(e.tagName)) {
+        const near = nearestGroupLabel(e, seen);
+        if (near) return clean(near);
+      }
       // 4. Button values
       if (['button','submit','reset'].includes(e.type) && e.value) return clean(e.value);
       // 5. Image alt, title attributes
@@ -144,8 +177,16 @@
           n.nodeType===1 && n.getAttribute('aria-hidden')!=='true' ? name(n,seen) : '').join(' ').trim();
         if (text) return clean(text);
       }
-      // 7. Title, placeholder, name
-      return clean(e.getAttribute('title') || e.getAttribute('placeholder') || e.getAttribute('name') || '');
+      // 7. Title, placeholder, name; FIX-06: composite widgets (React-Select
+      // role="searchbox" wrappers) carry the placeholder on an inner input
+      let ph = e.getAttribute('placeholder');
+      if (!ph && e.querySelector) {
+        try {
+          const inner = e.querySelector('input[placeholder],textarea[placeholder]');
+          ph = inner ? inner.getAttribute('placeholder') : null;
+        } catch { /* stub elements — ignore */ }
+      }
+      return clean(e.getAttribute('title') || ph || e.getAttribute('name') || '');
     };
     const roles=['button','link','checkbox','radio','switch','tab','menuitem','menuitemradio',
       'option','gridcell','combobox','textbox','searchbox','spinbutton',
@@ -193,8 +234,41 @@
     const actions=[];
     // Collect all elements including cursor:pointer divs and table headers
     const allElements = [];
-    const walk = root => { for (const el of root.querySelectorAll("*")) { if (el.closest && el.closest('[data-jev-internal]')) continue; allElements.push(el); if (el.shadowRoot) walk(el.shadowRoot); } };
+    const frameDocs = []; // FIX-07: same-origin iframe docs, for dom.text
+    const walk = root => { for (const el of root.querySelectorAll("*")) {
+      if (el.closest && el.closest('[data-jev-internal]')) continue;
+      allElements.push(el);
+      if (el.shadowRoot) walk(el.shadowRoot);
+      // FIX-07 (v0.2.128): same-origin iframes — TinyMCE-class editors live in
+      // an <iframe> document the walk used to skip entirely (the /iframe
+      // benchmark: body#tinymce invisible to actions[] AND dom.text).
+      // Cross-origin access throws a SecurityError — caught and skipped.
+      if (el.tagName === 'IFRAME') {
+        let doc = null;
+        try { doc = el.contentDocument; } catch { doc = null; }
+        if (doc && doc.body && !frameDocs.includes(doc)) { frameDocs.push(doc); walk(doc); }
+      }
+    } };
     walk(document);
+
+    // FIX-07: elements inside a same-origin iframe report iframe-relative
+    // rects — translate to top-window viewport coordinates so the visibility,
+    // viewport-bounds and occlusion checks (and the reported action rect)
+    // match where the element actually is on screen.
+    const frameOffsetOf = el => {
+      const out = { dx: 0, dy: 0 };
+      try {
+        let doc = el && el.ownerDocument;
+        while (doc && doc !== document) {
+          const frame = doc.defaultView && doc.defaultView.frameElement;
+          if (!frame) break;
+          const fr = frame.getBoundingClientRect();
+          out.dx += fr.left; out.dy += fr.top;
+          doc = frame.ownerDocument;
+        }
+      } catch { /* cross-origin or stub — no offset */ }
+      return out;
+    };
 
     const isOccluded = (hit, x, y) => {
       if (typeof document.elementFromPoint !== 'function') return false;
@@ -206,6 +280,19 @@
       while (top && top.shadowRoot && typeof top.shadowRoot.elementFromPoint === 'function' && depth++ < 8) {
         let inner;
         try { inner = top.shadowRoot.elementFromPoint(x, y); } catch { break; }
+        if (!inner || inner === top) break;
+        top = inner;
+      }
+      // FIX-07: descend into same-origin iframes the same way — the top
+      // document only sees the <iframe> element at that point
+      depth = 0;
+      while (top && top.tagName === 'IFRAME' && depth++ < 8) {
+        let doc = null;
+        try { doc = top.contentDocument; } catch { break; }
+        if (!doc || typeof doc.elementFromPoint !== 'function') break;
+        const fr = top.getBoundingClientRect();
+        let inner;
+        try { inner = doc.elementFromPoint(x - fr.left, y - fr.top); } catch { break; }
         if (!inner || inner === top) break;
         top = inner;
       }
@@ -276,7 +363,12 @@
         continue;
       }
 
-      const r = hit.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+      // FIX-07: iframe content reports iframe-relative rects — shift into
+      // top-window coordinates for the bounds check and the reported rect
+      const r0 = hit.getBoundingClientRect();
+      const foff = frameOffsetOf(hit);
+      const r = { x: r0.x + foff.dx, y: r0.y + foff.dy, width: r0.width, height: r0.height };
+      const x = r.x + r.width / 2, y = r.y + r.height / 2;
       if (r.width <= 0 || r.height <= 0 || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
 
       let rname = role(e);
@@ -330,16 +422,25 @@
         if (editable) actions.push({...base,kind:'click',value,label:'Open '+base.label});
       }
     }
-    const words=[], walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
-    const range=document.createRange(); let node,length=0;
-    while ((node=walker.nextNode()) && length<6000) {
-      const value=node.textContent.trim(), parent=node.parentElement;
-      if (!value || !parent || parent.closest('script,style,noscript,template,[data-jev-internal]') || !visible(parent)) continue;
-      range.selectNodeContents(node); const r=range.getBoundingClientRect();
-      if (r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight && r.right>0 && r.left<innerWidth) {
-        words.push(value); length+=value.length;
+    // FIX-07: gather visible text from the top document AND every reachable
+    // same-origin iframe document (TinyMCE editor body was invisible to the
+    // snapshot text before this).
+    const words=[]; let length=0;
+    const collectWords = rootEl => {
+      const walker=document.createTreeWalker(rootEl,NodeFilter.SHOW_TEXT);
+      const range=document.createRange(); let node;
+      while ((node=walker.nextNode()) && length<6000) {
+        const value=node.textContent.trim(), parent=node.parentElement;
+        if (!value || !parent || parent.closest('script,style,noscript,template,[data-jev-internal]') || !visible(parent)) continue;
+        range.selectNodeContents(node); const r0=range.getBoundingClientRect();
+        const off = frameOffsetOf(parent);
+        if (r0.width>0 && r0.height>0 && r0.bottom+off.dy>0 && r0.top+off.dy<innerHeight && r0.right+off.dx>0 && r0.left+off.dx<innerWidth) {
+          words.push(value); length+=value.length;
+        }
       }
-    }
+    };
+    collectWords(document.body);
+    for (const doc of frameDocs) if (doc.body) collectWords(doc.body);
     const text=words.join('\n').slice(0,6000), height=document.documentElement.scrollHeight;
     const page_key=cache.pageKey(), guards={};
     for (const a of actions) if (!(a.node in guards)) guards[a.node]=cache.guard(cache.nodes.get(a.node));
@@ -557,46 +658,80 @@
 
   // Visible text lines (reading order) + interactive elements to examine.
   // getClientRects returns viewport-relative coords — the overlay is fixed.
+  // FIX-13 (v0.2.128): the scan reads the MAIN CONTENT, not the top menu —
+  // the old TreeWalker took the first text nodes of document.body, which is
+  // always header/nav, so the cursor never reached actual page content.
   function __jevSampleScanPath() {
     const pts = [];
     try {
       const vw = innerWidth, vh = innerHeight;
       const inView = r => r.width > 8 && r.height > 4 && r.bottom > 8 && r.top < vh - 8 && r.right > 0 && r.left < vw;
-      const seen = new Set();
-      const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT, {
-        acceptNode(n) {
-          const p = n.parentElement;
-          if (!p) return NodeFilter.FILTER_REJECT;
-          const tag = p.tagName;
-          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEXTAREA') return NodeFilter.FILTER_REJECT;
-          if (!n.textContent || !n.textContent.trim()) return NodeFilter.FILTER_REJECT;
-          return NodeFilter.FILTER_ACCEPT;
-        }
-      });
-      const range = document.createRange();
-      let node, visited = 0, reads = 0;
-      while ((node = walker.nextNode()) && visited < 400 && reads < 8) {
-        visited++;
-        try {
-          range.selectNodeContents(node);
-          for (const r of range.getClientRects()) {
-            if (!inView(r)) continue;
-            const key = Math.round(r.left) + ':' + Math.round(r.top) + ':' + Math.round(r.width);
-            if (seen.has(key)) continue;
-            seen.add(key);
-            pts.push({ kind: 'read', x1: r.left + 6, x2: Math.max(r.left + 6, r.right - 6), y: r.top + r.height / 2, w: r.width });
-            if (++reads >= 48) break;
+      // page chrome that a reader skips (even when scanning the whole body)
+      const CHROME_SEL = 'header,nav,[role="navigation"],[role="banner"],footer,aside,[data-jev-internal]';
+      const contentRoot = () => {
+        try { return document.querySelector('main, article, [role="main"]') || document.body || document.documentElement; }
+        catch { return document.body || document.documentElement; }
+      };
+      const collectReads = root => {
+        const out = [];
+        const seen = new Set();
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+          acceptNode(n) {
+            const p = n.parentElement;
+            if (!p) return NodeFilter.FILTER_REJECT;
+            const tag = p.tagName;
+            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEXTAREA') return NodeFilter.FILTER_REJECT;
+            if (p.closest && p.closest(CHROME_SEL)) return NodeFilter.FILTER_REJECT;
+            if (!n.textContent || !n.textContent.trim()) return NodeFilter.FILTER_REJECT;
+            // meaningful lines only — short fragments are menu/button labels
+            if (n.textContent.trim().length < 12) return NodeFilter.FILTER_REJECT;
+            return NodeFilter.FILTER_ACCEPT;
           }
-        } catch { /* range quirks — skip node */ }
-      }
-      // examine targets: visible interactive elements, capped
+        });
+        const range = document.createRange();
+        let node, visited = 0, reads = 0;
+        while ((node = walker.nextNode()) && visited < 400 && reads < 8) {
+          visited++;
+          try {
+            range.selectNodeContents(node);
+            for (const r of range.getClientRects()) {
+              if (!inView(r)) continue;
+              if (r.width < 60) continue; // too narrow to be a content line
+              const key = Math.round(r.left) + ':' + Math.round(r.top) + ':' + Math.round(r.width);
+              if (seen.has(key)) continue;
+              seen.add(key);
+              out.push({ kind: 'read', x1: r.left + 6, x2: Math.max(r.left + 6, r.right - 6), y: r.top + r.height / 2, w: r.width });
+              if (++reads >= 48) break;
+            }
+          } catch { /* range quirks — skip node */ }
+        }
+        return out;
+      };
+      // examine targets: interactive elements of the main content
       const sel = 'a[href],button,input,select,textarea,[role=button],[role=link],[onclick],[contenteditable="true"]';
-      const examines = [];
-      for (const e of Array.from(document.querySelectorAll(sel)).slice(0, 300)) {
-        const r = e.getBoundingClientRect();
-        if (!inView(r)) continue;
-        examines.push({ kind: 'examine', x: r.left + r.width / 2, y: r.top + r.height / 2, rect: { x: r.left, y: r.top, width: r.width, height: r.height } });
-        if (examines.length >= 2) break;
+      const collectExamines = root => {
+        const out = [];
+        try {
+          for (const e of Array.from(root.querySelectorAll(sel)).slice(0, 300)) {
+            if (e.closest && e.closest(CHROME_SEL)) continue;
+            const r = e.getBoundingClientRect();
+            if (!inView(r)) continue;
+            out.push({ kind: 'examine', x: r.left + r.width / 2, y: r.top + r.height / 2, rect: { x: r.left, y: r.top, width: r.width, height: r.height } });
+            if (out.length >= 2) break;
+          }
+        } catch { /* cosmetic */ }
+        return out;
+      };
+      let root = contentRoot();
+      let pts2 = collectReads(root);
+      // fallback: an empty/bare content root still reads SOMETHING visible
+      if (!pts2.length && root !== document.body && root !== document.documentElement) {
+        pts2 = collectReads(document.body || document.documentElement);
+      }
+      pts.push(...pts2);
+      let examines = collectExamines(root);
+      if (!examines.length && root !== document.body && root !== document.documentElement) {
+        examines = collectExamines(document.body || document.documentElement);
       }
       // interleave: an examine dive every ~5 read segments (reading cadence)
       const path = [];
@@ -1416,8 +1551,29 @@
         } catch {}
         if (protoSetter) protoSetter.call(node, val);
         else node.value = val;
-        node.dispatchEvent(new Event('input', {bubbles:true}));
-        node.dispatchEvent(new Event('change', {bubbles:true}));
+        // FIX-12 (v0.2.128): Angular/SPA autocompletes (ÖBB station picker)
+        // open on real typing semantics — a bare Event('input') is not enough
+        // for role="combobox" / aria-autocomplete fields. Give them a proper
+        // InputEvent (inputType insertText + data) plus a keyup so the
+        // typeahead listeners register the keystroke and reveal the dropdown.
+        let comboLike = false;
+        try {
+          comboLike = (node.getAttribute('role') === 'combobox') ||
+            node.hasAttribute('aria-autocomplete') ||
+            node.hasAttribute('aria-controls') ||
+            node.hasAttribute('list');
+        } catch { comboLike = false; }
+        let inputEvt;
+        if (comboLike && typeof InputEvent === 'function') {
+          inputEvt = new InputEvent('input', { bubbles: true, inputType: 'insertText', data: val });
+        } else {
+          inputEvt = new Event('input', { bubbles: true });
+        }
+        node.dispatchEvent(inputEvt);
+        node.dispatchEvent(new Event('change', { bubbles: true }));
+        if (comboLike) {
+          node.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: val ? String(val).slice(-1) : '', keyCode: val ? String(val).charCodeAt(val.length - 1) : 0 }));
+        }
         if (action.submit) {
           // Dispatch full Enter sequence: keydown → keypress → keyup
           // Some sites (Wordstat, Google) require all three + cancelable
@@ -1454,6 +1610,7 @@
   window.__jevPageDiff = pageDiff;
   window.__jevCanvasBounds = __jevCanvasBounds;
   window.__jevCanvasPoint = __jevCanvasPoint;
+  window.__jevSampleScanPath = __jevSampleScanPath; // exposed for tests (FIX-13)
 
   // ── Listen for postMessage requests from isolated content script ──
   window.addEventListener('message', (event) => {
