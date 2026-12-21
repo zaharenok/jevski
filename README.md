@@ -8,9 +8,9 @@
 
 Runs inside Chrome on macOS, Windows, and Linux (works in the EU, UK, and worldwide). DOM-first speed, 2x2 visual grounding, voice, Ollama or BYOK, and 27 MCP tools.
 
-[Install](#-install) · [What it does](#-what-it-does) · [Demo](#-see-it-work) · [MCP](#-mcp-bridge) · [Safety](#-safety-and-privacy)
+[Website](https://jevski.com) · [Chrome Web Store](https://chromewebstore.google.com/detail/jevski/hddikpbagbnnfkkhhiebejbkfoocgpej) · [Install](#-install) · [Features](#-features) · [Demo](#-see-it-work) · [MCP](#-mcp-bridge) · [Safety](#-safety-and-privacy)
 
-**English** · [Русский](docs/README.ru.md) · [Deutsch](docs/README.de.md) · [中文](docs/README.zh.md)
+**English** · [Русский](docs/README.ru.md) · [Deutsch](docs/README.de.md) · [Español](docs/README.es.md) · [Français](docs/README.fr.md) · [Português](docs/README.pt-BR.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [中文](docs/README.zh.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-00330d?labelColor=0a0a0a&style=flat-square)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-27_tools-00330d?labelColor=0a0a0a&style=flat-square)](#-mcp-bridge)
