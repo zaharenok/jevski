@@ -3,7 +3,7 @@
  * Routes messages, orchestrates TypeSafe + z.ai APIs, manages side panel.
  */
 
-importScripts('site-profiles.js', 'jev-p12-checks.js', 'drawing-plan.js', 'jev-goal.js', 'jev-benchmark.js', 'jev-task.js', 'jev-scene.js', 'jev-guards.js'); // SITE_PROFILES + matchSiteProfile; P1.2 checks + submit guard
+importScripts('site-profiles.js', 'jev-visual.js', 'jev-p12-checks.js', 'drawing-plan.js', 'jev-goal.js', 'jev-benchmark.js', 'jev-task.js', 'jev-scene.js', 'jev-guards.js'); // SITE_PROFILES + matchSiteProfile; JevVisual (VIS-01..03 helpers); P1.2 checks + submit guard
 // Skills modules are authored as separate files; load each independently so a
 // missing module cannot prevent service-worker startup.
 for (const skillModule of ['jev-skills.js', 'jev-skill-store.js', 'jev-skill-import.js', 'jev-skill-learning.js', 'jev-skill-runtime.js']) {
@@ -821,9 +821,22 @@ function sliceDomForGoal(dom, toks, { maxTextChars = 1200, actionCap = 35 } = {}
 }
 
 // ── Build TypeSafe request payload ──
-function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = null, subtask = null, skillContext = null, { oscWarn = false } = {}) {
+function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = null, subtask = null, skillContext = null, { oscWarn = false, selectedRegion = null } = {}) {
   const siteHints = matchSiteProfile(domSnapshot.url)?.hints || null;
   const skillPayload = buildSkillPayload(skillContext);
+  // VIS-03: user-circled region — structured state + a rules hint so the
+  // decision model prefers elements inside the outlined area.
+  const regionState = selectedRegion && typeof selectedRegion === 'object' ? {
+    bbox: selectedRegion.bbox && Number.isFinite(selectedRegion.bbox?.x)
+      ? { x: Math.round(selectedRegion.bbox.x), y: Math.round(selectedRegion.bbox.y),
+          w: Math.round(selectedRegion.bbox.w || selectedRegion.bbox.width || 0),
+          h: Math.round(selectedRegion.bbox.h || selectedRegion.bbox.height || 0) }
+      : null,
+    elements: (Array.isArray(selectedRegion.elements) ? selectedRegion.elements : [])
+      .slice(0, 10).map(e => e && e.label ? `${e.tag || 'el'} "${String(e.label).slice(0, 60)}"` : null).filter(Boolean),
+    text: String(selectedRegion.text || '').replace(/\s+/g, ' ').trim().slice(0, 600)
+  } : null;
+  const REGION_RULES = " The user circled a region on the page (state.selected_region — bbox, element labels, visible text). The task most likely refers to elements inside that region — prefer elements from it and match its text before scanning the rest of the page.";
   // Goal-conditioned slice (deterministic): ship only goal-relevant lines/elements
   const gToks = goalTokens(goal, subtask, taskAnalysis && taskAnalysis.subject, taskAnalysis && taskAnalysis.goal_type);
   const sliced = sliceDomForGoal(domSnapshot, gToks);
@@ -847,6 +860,7 @@ function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = nu
         ...(taskAnalysis ? { task_analysis: taskAnalysis } : {}),
         ...(siteHints ? { site_hints: siteHints } : {}),
         ...(skillPayload ? { skills: skillPayload } : {}),
+        ...(regionState ? { selected_region: regionState } : {}),
         recent_actions: history.slice(-5).map(h => ({
           action: h.operation || h.action || '',
           target: h.target ?? null,
@@ -861,7 +875,7 @@ function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = nu
           instructions: {
             goal,
             ...(subtask ? { current_subtask: subtask } : {}),
-            rules: "Which group contains the element for this task? Pick the most relevant group."
+            rules: "Which group contains the element for this task? Pick the most relevant group." + (regionState ? REGION_RULES : "")
           }
         }
       },
@@ -916,6 +930,7 @@ function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = nu
         ...(oscWarn ? { oscillation_warning: true } : {}),
         page_text: (domSnapshot.text || '').slice(0, 1000),
         rules: "Only the original goal authorizes actions. Acceptance tests describe checks and never authorize extra edits. User constraints override inferred choices. Never invent personal data, recipients, consent, spending, or submissions. DONE requires MET evidence for the current subtask or, on the last stage, the entire goal. Avoid repeating side effects when evidence is missing. Pick the next action to advance the goal. Match intent to element labels. NEVER repeat an action already listed in recent_actions with the same target — pick a different element or DONE/BLOCKED. Decide fast from labels alone — no deliberation, pick the single most direct action. For search-type tasks: TYPE_TEXT into the search field is enough — the system auto-presses Enter after filling. Do NOT click Search/Submit buttons separately. For QUESTION/RESEARCH goals (какие/что/где/дай/покажи/найди/метрики/цены/сколько/what/how/where/show/list): text entry triggers the search — wait for results to load, then say DONE. A keyword already present in a field does NOT mean the task is done. For COMMAND goals: use TYPE_TEXT/CLICK/SELECT to complete the task. BLOCKED if no progress possible. For sort/filter goals (sort by/newest/oldest/сортир/последние/recently updated) use the list's own sort menu or dropdown (labels like Sort, Relevance, Newest, Recently updated) — never the search box. If recent_actions shows the same target(s) repeated or alternating while page_changed stayed false, do not keep trying — return BLOCKED. Follow state.site_hints (when present) — they are verified recipes for this exact site. SCROLL (only when state.scroll.more_below=true): use when needed content is below the fold or more list items lazy-load on scroll; never scroll when the target is already visible or the goal can be completed now — the page is re-snapshotted automatically after each scroll. KEYPRESS (when offered): the page is keyboard-driven — pick the key in the keypress_key question; arrows move the game object, Enter confirms, Escape closes. Prefer it over clicks when the next move is clearly a keypress."
+          + (regionState ? REGION_RULES : "")
           + (oscWarn ? " OSCILLATION WARNING: your last two actions flipped between the same pages with no progress. Do NOT re-click those navigation items — pick an element that goes DEEPER into the goal subject (a category tile, filter control, search field, or a specific listing). Filters and search fields beat top navigation." : "")
       }
     },
@@ -1011,7 +1026,8 @@ function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = nu
       ...(diffSummary ? { diff: diffSummary } : {}),
       ...(siteHints ? { site_hints: siteHints } : {}),
       ...(taskAnalysis ? { task_analysis: taskAnalysis } : {}),
-      ...(skillPayload ? { skills: skillPayload } : {})
+      ...(skillPayload ? { skills: skillPayload } : {}),
+      ...(regionState ? { selected_region: regionState } : {})
     },
     questions
   };
@@ -1130,7 +1146,7 @@ async function injectMainWorldScript(tabId) {
   try {
     await chrome.scripting.executeScript({
       target: { tabId },
-      files: ['jev-snapshot.js', 'jev-gesture.js'],
+      files: ['jev-visual.js', 'jev-snapshot.js', 'jev-gesture.js'],
       world: 'MAIN'
     });
     console.log('[BG] MAIN world script injected via chrome.scripting for tab', tabId);
@@ -2689,12 +2705,87 @@ async function taskControlProbe(command) {
   return {x,y,width,height};
 }
 
+// ── VIS-01: smart «обведи/highlight/circle …» ──
+// When JevTask.control() has no hard cue template (or its cues fail to
+// resolve), the command still must not fall into the click loop: snapshot the
+// page, find the described element (deterministic label search first, LLM
+// resolver when a key exists) and draw a live hand-drawn outline on it —
+// no click. Runs on any injectable tab (tab.active is NOT required); a
+// restricted page gets a polite refusal instead of an error.
+async function smartHighlightTarget(tabId, goal, stopped = () => false) {
+  await injectMainWorldScript(tabId);
+  await ensureContentScript(tabId);
+  if (stopped()) return null;
+  const domResult = await getDOMSnapshot(tabId, { force: true });
+  const dom = domResult?.success ? domResult.dom : null;
+  if (!dom) return null;
+  const phrase = JevVisual.highlightTargetPhrase(goal);
+  // 1. Deterministic label search over snapshot actions (zero LLM calls).
+  const det = JevVisual.pickHighlightCandidate(phrase, domActions(dom), dom.guards || {});
+  if (det) {
+    console.log('[BG] Highlight target (deterministic):', det.label, `score=${det.score}`);
+    return { rect: det.rect, label: det.label, node: det.node, source: 'deterministic' };
+  }
+  // 2. LLM resolver — only with a key (z.ai or a synthesized provider key).
+  if (stopped()) return null;
+  const settings = await Storage.getSettings();
+  const keys = await Storage.getEffectiveKeys();
+  if (!keys.zaiKey) return null;
+  const resolved = await resolveElementByText(goal, dom, settings);
+  if (resolved?.action?.node != null) {
+    const act = domActions(dom).find(a => a.node === resolved.action.node);
+    if (act?.rect) {
+      console.log('[BG] Highlight target (LLM):', act.label);
+      return { rect: { x: act.rect.x, y: act.rect.y, width: act.rect.w, height: act.rect.h },
+        label: act.label, node: act.node, source: 'llm' };
+    }
+  }
+  return null;
+}
+
+async function runHighlightCommand(tabId, goal, history = [], stopped = () => false) {
+  if (!JevVisual.highlightIntent(goal)) return null;
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || stopped()) return null;
+  if (isRestrictedUrl(tab.url)) {
+    return {
+      success: false,
+      content: '⚠ Обводка недоступна на служебных страницах Chrome (chrome://, магазин расширений). Открой обычный сайт и попробуй снова.'
+    };
+  }
+  const smart = await smartHighlightTarget(tabId, goal, stopped);
+  if (stopped()) return null;
+  const intent = JevVisual.highlightIntent(goal);
+  if (!smart) {
+    return {
+      success: true,
+      content: `Не нашёл на странице элемент по описанию «${intent.phrase}». Уточни, что обвести — например: «обведи кнопку Войти». Клик не выполнялся.`,
+      stopReason: 'needs_review'
+    };
+  }
+  const hint = await executeActionOnTab(tabId, {
+    kind: 'hint', target: smart.rect, frame: true, circle: !intent.arrow,
+    style: 'handdrawn', arrow: intent.arrow ? true : false, durationMs: 12000
+  });
+  if (!hint?.success) {
+    return { success: false, content: `Не смог нарисовать обводку: ${hint?.error || 'overlay недоступен'}.` };
+  }
+  return {
+    success: true,
+    content: `◎ Обвёл «${smart.label}»${intent.arrow ? ' (со стрелкой)' : ''}. Клик не выполнялся — обводка исчезнет через 12 секунд.`,
+    assessment: { status: 'MET', evidence: { observed: true, overlay: true, clicked: false, source: smart.source } },
+    stopReason: 'done'
+  };
+}
+
 async function runTaskControl(tabId,goal,stopped=()=>false) {
   const control = JevTask.control(goal);
   if (!control) return null;
   const brief = JevTask.brief(goal);
+  // VIS-01: no hard tab.active gate — any injectable tab works; injection
+  // failures surface as probe errors below and degrade gracefully.
   const tab = await chrome.tabs.get(tabId).catch(()=>null);
-  if (!tab?.active || isRestrictedUrl(tab.url) || stopped()) return {brief,success:false,stopReason:'blocked',content:'Вкладка недоступна для управления.'};
+  if (!tab || isRestrictedUrl(tab.url) || stopped()) return {brief,success:false,stopReason:'blocked',content:'Вкладка недоступна для управления.'};
   const probe = async spec => {
     try {
       const [frame] = await chrome.scripting.executeScript({target:{tabId},func:taskControlProbe,args:[spec]});
@@ -2715,14 +2806,26 @@ async function runTaskControl(tabId,goal,stopped=()=>false) {
       if (target) break;
     }
     if (stopped()) return null;
+    // VIS-01: hard cue template found no visible match — fall through to the
+    // smart description search (snapshot + deterministic/LLM resolver) instead
+    // of dead-ending with "could not determine the element".
+    let smartLabel = null;
+    if (!target) {
+      const smart = await smartHighlightTarget(tabId, goal, stopped);
+      if (stopped()) return null;
+      if (smart) {
+        target = smart.rect;
+        smartLabel = smart.label;
+      }
+    }
     if (target) {
       await injectMainWorldScript(tabId);
       await ensureContentScript(tabId);
       if (stopped()) return null;
-      const hint = await executeActionOnTab(tabId,{kind:'hint',target,frame:true,arrow:control.arrow,durationMs:12000});
+      const hint = await executeActionOnTab(tabId,{kind:'hint',target,frame:true,circle:!control.arrow,style:'handdrawn',arrow:control.arrow,durationMs:12000});
       if (!hint?.success) target = null;
     }
-    content = target ? 'Элемент отмечен на странице. Нажатий не было.' : 'Не удалось однозначно определить видимый элемент.';
+    content = target ? `Элемент${smartLabel ? ` «${smartLabel}»` : ''} отмечен на странице. Нажатий не было.` : 'Не удалось однозначно определить видимый элемент.';
     if (control.teach) {
       const reply = await goalModel(async()=>callZaiAPI([
         {role:'system',content:'Give short step-by-step instructions in the user language. User performs all actions. Never claim execution. Plain text only.'},
@@ -3198,7 +3301,7 @@ async function tryAutoDrawingCommand(state) {
 }
 
 // ── Main orchestration: CHAT_MESSAGE handler ──
-async function handleChatMessage(userMessage, history = []) {
+async function handleChatMessage(userMessage, history = [], selectedRegion = null) {
   const settings = await Storage.getSettings();
   const keys = await Storage.getEffectiveKeys();
 
@@ -3311,6 +3414,18 @@ async function handleChatMessage(userMessage, history = []) {
   lastManualGoal = String(userMessage || '');
   const assisted = await runTaskControl(activeTab.id,userMessage);
   if (assisted) return assisted;
+  // VIS-01: «обведи/highlight/circle …» without a hard cue template — find the
+  // described element and draw a live hand-drawn outline (no click) instead of
+  // letting the message fall into the TypeSafe click pipeline.
+  if (activeTab?.id) {
+    const highlighted = await runHighlightCommand(activeTab.id, userMessage, history);
+    if (highlighted) return highlighted;
+  }
+  // VIS-03: the user circled a region in the panel — describe it to the model.
+  const regionContext = selectedRegion || null;
+  if (regionContext) {
+    console.log('[BG] Region context attached:', JevVisual.regionContextLines(regionContext).slice(0, 160));
+  }
   // Active site/task skills for the page the run will actually operate on.
   let skillContext = activeTab?.id
     ? await resolveSkillContext(activeTab.url, userMessage)
@@ -3517,7 +3632,7 @@ async function handleChatMessage(userMessage, history = []) {
   // 2. If we have TypeSafe key AND DOM → use decision engine
   if (keys.typesafeKey && domActions(domSnapshot).length > 0) {
     try {
-      const tsPayload = buildTypesafeRequest(domSnapshot, userMessage, history, taskAnalysis, null, skillContext);
+      const tsPayload = buildTypesafeRequest(domSnapshot, userMessage, history, taskAnalysis, null, skillContext, { selectedRegion: regionContext });
       console.log('[BG] TypeSafe payload:', JSON.stringify(tsPayload).length, 'bytes,', tsPayload.state.elements.length, 'elements');
 
       const tsResult = await callTypesafeAPI(tsPayload);
@@ -3548,7 +3663,7 @@ async function handleChatMessage(userMessage, history = []) {
           if (fresh?.dom) domSnapshot = fresh.dom;
           if (!changed) break; // nothing below the fold — stop scrolling
           try {
-            const rePayload = buildTypesafeRequest(domSnapshot, userMessage, scrollHistory, taskAnalysis, null, skillContext);
+            const rePayload = buildTypesafeRequest(domSnapshot, userMessage, scrollHistory, taskAnalysis, null, skillContext, { selectedRegion: regionContext });
             const reResult = await callTypesafeAPI(rePayload);
             parsed = parseTypesafeResponse(reResult, domSnapshot);
             evaluation = reResult.answers;
@@ -3603,7 +3718,7 @@ async function handleChatMessage(userMessage, history = []) {
           const freshDom = await getDOMSnapshot(activeTab.id);
           if (freshDom?.dom?.text) {
             try {
-              const answer = await callZaiForText(userMessage, history, settings, freshDom.dom, taskAnalysis);
+              const answer = await callZaiForText(userMessage, history, settings, freshDom.dom, taskAnalysis, { selectedRegion: regionContext });
               if (answer?.content) {
                 return {
                   success: true,
@@ -3720,7 +3835,7 @@ async function handleChatMessage(userMessage, history = []) {
     };
   }
   try {
-    const textResult = await callZaiForText(userMessage, history, settings, domSnapshot, taskAnalysis);
+    const textResult = await callZaiForText(userMessage, history, settings, domSnapshot, taskAnalysis, { selectedRegion: regionContext });
     // Glide the cursor onto the element the answer describes (fire-and-forget)
     if (textResult?.content && activeTab?.id) {
       pointAtAnswerElement(activeTab.id, domSnapshot, textResult.content).catch(() => {});
@@ -3934,7 +4049,7 @@ function looksLikeActionJson(s) {
 }
 
 // ── z.ai text-only conversation ──
-async function callZaiForText(userMessage, history, settings, domSnapshot = null, taskAnalysis = null, { mcp = false } = {}) {
+async function callZaiForText(userMessage, history, settings, domSnapshot = null, taskAnalysis = null, { mcp = false, selectedRegion = null } = {}) {
   const messages = [];
 
   // Two contracts, one function. Question/summary goals get a READ-ONLY
@@ -3980,6 +4095,14 @@ Be concise and direct. When describing ACTIONS you would take on the page, refer
         `[${a.id}] ${a.kind} — "${a.label}"`
       ).join('\n');
       systemContent += `\n\nInteractive elements:\n${actionList}`;
+    }
+  }
+  // VIS-03: the user circled a region before sending — describe what is inside
+  // so the answer references the outlined area, not the whole page.
+  if (selectedRegion && typeof selectedRegion === 'object') {
+    const regionDesc = JevVisual.regionContextLines(selectedRegion);
+    if (regionDesc) {
+      systemContent += `\n\nThe user circled a region on the page before sending this message: ${regionDesc}. The task most likely refers to that region — use its elements and text first.`;
     }
   }
   messages.push({ role: 'system', content: systemContent });
@@ -5509,7 +5632,7 @@ async function autoExecuteLoop(state) {
       }
 
       const curSubtask = subtasks.length ? subtasks[subtaskIndex] : null;
-      const tsPayload = buildTypesafeRequest(dom, state.goal, state.history, state.taskAnalysis, curSubtask, skillContext, { oscWarn: state.oscWarn === true });
+      const tsPayload = buildTypesafeRequest(dom, state.goal, state.history, state.taskAnalysis, curSubtask, skillContext, { oscWarn: state.oscWarn === true, selectedRegion: state.selectedRegion || null });
       state.oscWarn = false; // the warning applies to exactly one decision
       const tsResult = await callTypesafeAPI(tsPayload);
       let parsed = parseTypesafeResponse(tsResult, dom);
@@ -5955,7 +6078,7 @@ async function autoExecuteLoop(state) {
         const keys = await Storage.getEffectiveKeys();
         if (keys.zaiKey) {
           const __tAnswer = Date.now();
-          const answer = await callZaiForText(state.goal, state.history, settings, freshDom.dom, state.taskAnalysis, { mcp: !!state.mcp });
+          const answer = await callZaiForText(state.goal, state.history, settings, freshDom.dom, state.taskAnalysis, { mcp: !!state.mcp, selectedRegion: state.selectedRegion || null });
           if (answer?.content) {
             answerText = answer.content;
             if (sessionData && answer.assessment) {
@@ -6025,8 +6148,35 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       switch (message.type) {
 
         case 'CHAT_MESSAGE': {
-          const result = await handleChatMessage(message.userMessage, message.history || []);
+          const result = await handleChatMessage(message.userMessage, message.history || [], message.selectedRegion || null);
           sendResponse(result);
+          break;
+        }
+
+        case 'START_REGION_SELECT': {
+          // VIS-03: fullscreen lasso overlay on the active tab. The message
+          // resolves only after the user finishes (or cancels) the selection,
+          // carrying {bbox, polygon, elements, text} back to the panel chip.
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          if (!tab?.id) {
+            sendResponse({ success: false, error: 'No active tab' });
+            break;
+          }
+          if (isRestrictedUrl(tab.url)) {
+            sendResponse({ success: false, error: '⚠ Обводка области недоступна на служебных страницах Chrome. Открой обычный сайт.' });
+            break;
+          }
+          try {
+            await injectMainWorldScript(tab.id);
+            await ensureContentScript(tab.id);
+            // A stale overlay from a previous request must not eat the new one.
+            try { await chrome.tabs.sendMessage(tab.id, { type: 'REGION_CANCEL' }); } catch { /* no active selection */ }
+            const res = await chrome.tabs.sendMessage(tab.id, { type: 'REGION_SELECT', options: {} });
+            sendResponse(res || { success: false, error: 'Overlay returned no result' });
+          } catch (err) {
+            console.warn('[BG] Region select failed:', err.message);
+            sendResponse({ success: false, error: `Не смог открыть обводку на этой странице: ${err.message}` });
+          }
           break;
         }
 
@@ -6474,7 +6624,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         case 'AUTO_EXECUTE_START': {
-          const { goal, maxSteps = 20, tabId: msgTabId, lock = false, history: msgHistory } = message;
+          const { goal, maxSteps = 20, tabId: msgTabId, lock = false, history: msgHistory, selectedRegion: msgRegion } = message;
           // Previous user request (chat history from the sidepanel) — grounds
           // follow-up goals like «надо раздел VPS» on the site from the last request
           const priorGoal = (Array.isArray(msgHistory)
@@ -6539,6 +6689,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             running: true, tabId: activeTab.id,
             goal: (typeof effectiveGoal !== 'undefined' && effectiveGoal) ? effectiveGoal : goal,
             maxSteps, step: 0, history: [], priorGoal,
+            // VIS-03: circled region rides with the goal into every decision
+            // (TypeSafe state.selected_region) and the final text answer.
+            selectedRegion: (msgRegion && typeof msgRegion === 'object') ? msgRegion : null,
             lastActionExecuted: false, prevFingerprint: undefined, sessionId,
             url: activeTab.url || '', title: activeTab.title || ''
           };

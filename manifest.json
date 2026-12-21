@@ -46,7 +46,8 @@
     {
       "resources": [
         "jev-snapshot.js",
-        "jev-gesture.js"
+        "jev-gesture.js",
+        "jev-visual.js"
       ],
       "matches": [
         "<all_urls>"
