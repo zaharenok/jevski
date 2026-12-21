@@ -73,7 +73,10 @@
 
   // ── Core snapshot function (returns DOM state) ──
   async function runSnapshot(options = {}) {
-    if (options.visual !== false) __jevShowCursorAt(innerWidth / 2, innerHeight / 2); // green cursor on every snapshot (v0.2.61); quiet polls skip it (v0.2.113)
+    if (options.visual !== false) {
+      const focus = __jevReadingFocus();
+      __jevShowCursorAt(focus.x, focus.y, focus.rect);
+    }
     // Settle before snapshotting if requested
     if (options.settle !== false) await settle({ quiet: options.quiet || 100, max: options.maxSettle || 800 });
     if (!document.body) return null;
@@ -494,15 +497,77 @@
   let __jevCursorEl = null;
   const __jevReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+  let __jevFrameTimer = null;
+
   function __jevOverlay() {
     let ov = document.getElementById('__jev-overlay');
     if (!ov) {
       ov = document.createElement('div');
       ov.id = '__jev-overlay';
-      ov.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
+      ov.setAttribute('data-jev-internal', '1');
+      ov.style.cssText =
+        'position:fixed;inset:0;z-index:2147483647;pointer-events:none;' +
+        'box-shadow:inset 0 0 0 2px rgba(0,255,65,.6),inset 0 0 26px rgba(0,255,65,.16);' +
+        'transition:box-shadow .4s ease, opacity .4s ease;';
+      // Subtle neon corner brackets (pure DOM — TrustedHTML safe)
+      const corners = [
+        'top:6px;left:6px;border-top:2px solid #00ff41;border-left:2px solid #00ff41;',
+        'top:6px;right:6px;border-top:2px solid #00ff41;border-right:2px solid #00ff41;',
+        'bottom:6px;left:6px;border-bottom:2px solid #00ff41;border-left:2px solid #00ff41;',
+        'bottom:6px;right:6px;border-bottom:2px solid #00ff41;border-right:2px solid #00ff41;'
+      ];
+      for (const pos of corners) {
+        const c = document.createElement('div');
+        c.className = '__jev-corner';
+        c.style.cssText = `position:absolute;width:16px;height:16px;pointer-events:none;filter:drop-shadow(0 0 6px rgba(0,255,65,.75));transition:opacity .4s ease;${pos}`;
+        ov.appendChild(c);
+      }
       (document.body || document.documentElement).appendChild(ov);
     }
+    __jevPulseFrame(ov);
     return ov;
+  }
+
+  function __jevPulseFrame(ov) {
+    try {
+      ov.style.boxShadow = 'inset 0 0 0 2px rgba(0,255,65,.6),inset 0 0 26px rgba(0,255,65,.16)';
+      const corners = ov.querySelectorAll('.__jev-corner');
+      for (const c of corners) c.style.opacity = '1';
+      if (__jevFrameTimer) clearTimeout(__jevFrameTimer);
+      __jevFrameTimer = setTimeout(() => {
+        try {
+          ov.style.boxShadow = 'none';
+          for (const c of ov.querySelectorAll('.__jev-corner')) c.style.opacity = '0';
+        } catch {}
+        __jevFrameTimer = null;
+      }, 5000);
+    } catch { /* cosmetic */ }
+  }
+
+  // Find a purposeful reading point inside main content (skipping nav/header)
+  // so the green cursor visibly points at what Jevski is actually reading.
+  function __jevReadingFocus() {
+    try {
+      const vw = innerWidth || 800, vh = innerHeight || 600;
+      const root = document.querySelector('main, article, [role="main"]') || document.body;
+      if (root) {
+        const candidates = root.querySelectorAll('h1, h2, h3, [role="heading"], [role="row"], [role="listitem"], p');
+        for (let i = 0; i < Math.min(candidates.length, 40); i++) {
+          const el = candidates[i];
+          if (el.closest('header,nav,[role="navigation"],[role="banner"],footer,[data-jev-internal]')) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width >= 60 && r.height >= 14 && r.top >= 40 && r.bottom <= vh - 30 && r.left >= 0 && r.right <= vw) {
+            const txt = (el.textContent || '').trim();
+            if (txt.length >= 12) {
+              return { x: Math.min(r.left + Math.min(r.width * 0.35, 160), vw - 20), y: r.top + Math.min(r.height / 2, 24), rect: r };
+            }
+          }
+        }
+      }
+      return { x: vw / 2, y: vh * 0.4, rect: null };
+    } catch {
+      return { x: (innerWidth || 800) / 2, y: (innerHeight || 600) * 0.4, rect: null };
+    }
   }
 
   function __jevRing(ov, r) {
@@ -539,7 +604,7 @@
     __jevCancelScan(); // a real operation takes over from the reading scan
     if (el._anim) cancelAnimationFrame(el._anim);
     __jevStopDrift(el);
-    const t0 = performance.now(), D = 520;
+    const t0 = performance.now(), D = 220;
     const step = now => {
       const t = Math.min(1, (now - t0) / D), e = __jevEaseInOut(t), u = 1 - e;
       const x = u * u * from.x + 2 * u * e * ctrl.x + e * e * to.x;
@@ -566,10 +631,20 @@
         `position:absolute;width:${__jevCursorSize}px;height:${__jevCursorSize}px;z-index:2147483647;` +
         'filter:drop-shadow(0 0 6px rgba(0,255,65,.75)) drop-shadow(0 1px 2px rgba(0,0,0,.5));' +
         'transition:transform .12s ease-out, opacity .5s ease;will-change:left,top;';
-      __jevCursorEl.innerHTML =
-        `<svg width="${__jevCursorSize}" height="${__jevCursorSize}" viewBox="0 0 20 20">` +
-        '<path d="M3 1l13 8.5-5.8 1 3.3 6-2.6 1.4-3.3-6L3 17z" ' +
-        'fill="#00ff41" stroke="#000" stroke-width="1"/></svg>';
+      // Pure SVG DOM (no innerHTML) so Trusted Types CSP (Gmail, Google Docs,
+      // YouTube) never blocks cursor rendering.
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('width', String(__jevCursorSize));
+      svg.setAttribute('height', String(__jevCursorSize));
+      svg.setAttribute('viewBox', '0 0 20 20');
+      const path = document.createElementNS(SVG_NS, 'path');
+      path.setAttribute('d', 'M3 1l13 8.5-5.8 1 3.3 6-2.6 1.4-3.3-6L3 17z');
+      path.setAttribute('fill', '#00ff41');
+      path.setAttribute('stroke', '#000');
+      path.setAttribute('stroke-width', '1');
+      svg.appendChild(path);
+      __jevCursorEl.appendChild(svg);
       ov.appendChild(__jevCursorEl);
     }
     // a past idle fade may have hidden it — any new operation brings it back
@@ -809,16 +884,20 @@
     } catch { /* scan is cosmetic */ }
   }
 
-  // Park the cursor at a viewport point (no element target). Non-blocking:
-  // the flight runs in the background so operations never wait on it.
-  function __jevShowCursorAt(x, y) {
+  // Park the cursor at a viewport point (or reading focus rect). Non-blocking:
+  // the flight runs in the background so snapshots never wait on it.
+  function __jevShowCursorAt(x, y, focusRect) {
     try {
       const ov = __jevOverlay();
       const el = __jevEnsureCursor(ov);
       const tx = Math.max(10, Math.min(x, innerWidth - 10));
       const ty = Math.max(10, Math.min(y, innerHeight - 10));
       const start = el._pos || { x: innerWidth / 2, y: innerHeight / 2 };
-      const land = () => { el._pos = { x: tx, y: ty }; el.style.opacity = '1'; };
+      const land = () => {
+        el._pos = { x: tx, y: ty };
+        el.style.opacity = '1';
+        if (focusRect && focusRect.width > 0 && focusRect.height > 0) __jevRing(ov, focusRect);
+      };
       if (__jevReducedMotion()) {
         if (el._anim) cancelAnimationFrame(el._anim);
         el.style.transform = 'none';
@@ -875,7 +954,7 @@
         __jevRipple(ov, tx, ty);
       }
       __jevRing(ov, r);
-      await new Promise(res => setTimeout(res, 150));
+      await new Promise(res => setTimeout(res, 60));
     } catch { /* overlay is cosmetic — never block the action */ }
   }
 
@@ -1593,9 +1672,10 @@
     const node = cache.nodes.get(action.node);
     if (!node || !node.isConnected) return { success: false, error: 'Element not found or disconnected' };
     try {
-      // Non-blocking cosmetic cursor animation (Skydive-grade latency): fire
-      // the visual glide/ripple in parallel so clicks & fills execute in <5ms.
-      flashTarget(node, action.kind).catch(() => {});
+      // Visible tabs wait briefly (~220ms) for the neon cursor arc + ring so
+      // clicks/fills are unmistakably visible before navigation; background
+      // tabs return in 0ms (document.hidden short-circuit inside flashTarget).
+      await flashTarget(node, action.kind);
       if (action.kind === 'click') {
         const r = node.getBoundingClientRect();
         const x = r.x + r.width / 2, y = r.y + r.height / 2;

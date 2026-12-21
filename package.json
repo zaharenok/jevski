@@ -1,6 +1,6 @@
 {
   "name": "jevski-mcp",
-  "version": "0.2.141",
+  "version": "0.2.142",
   "description": "Jevski MCP bridge: give Claude, Cursor, Windsurf or any MCP client a real Chrome — 26 tools to read pages, click, type and extract data",
   "homepage": "https://jevski.com",
   "bugs": "https://github.com/zaharenok/jevski/issues",
