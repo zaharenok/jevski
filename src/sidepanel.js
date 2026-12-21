@@ -341,6 +341,32 @@
       msgEl.appendChild(saveBtn);
     }
 
+    // ⚑ REPORT — opens jevski.com/report#data=... with privacy-redacted logs
+    if (role === 'assistant' && !extra.thinking && content) {
+      const repBtn = document.createElement('button');
+      repBtn.className = 'btn-report-bug';
+      repBtn.type = 'button';
+      repBtn.textContent = '⚑';
+      repBtn.title = 'Report an issue with this result (passwords & keys are stripped)';
+      repBtn.addEventListener('click', async () => {
+        if (repBtn.disabled) return;
+        repBtn.disabled = true;
+        try {
+          const res = await sendMessage({
+            type: 'BUILD_BUG_REPORT',
+            goal: lastCompletedGoal || '',
+            url: currentUrl || '',
+            userAgent: navigator.userAgent
+          });
+          if (res && res.success && res.reportUrl) {
+            await chrome.tabs.create({ url: res.reportUrl, active: true });
+          }
+        } catch (_) {}
+        repBtn.disabled = false;
+      });
+      msgEl.appendChild(repBtn);
+    }
+
     // Scroll to bottom
     chatArea.scrollTop = chatArea.scrollHeight;
 
@@ -2273,6 +2299,22 @@
     } catch (err) {
       e.target.textContent = '✗ ' + err.message;
     }
+  });
+  document.getElementById('btn-logs-report')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await sendMessage({
+        type: 'BUILD_BUG_REPORT',
+        goal: lastCompletedGoal || '',
+        url: currentUrl || '',
+        userAgent: navigator.userAgent
+      });
+      if (res && res.success && res.reportUrl) {
+        await chrome.tabs.create({ url: res.reportUrl, active: true });
+      }
+    } catch (_) {}
+    btn.disabled = false;
   });
   document.getElementById('btn-logs-clear')?.addEventListener('click', async () => {
     try { await sendMessage({ type: 'CLEAR_LOGS' }); } catch (_) {}

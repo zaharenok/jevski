@@ -1313,6 +1313,26 @@ html, body {
   box-shadow: none;
 }
 
+.btn-report-bug {
+  display: inline-block;
+  margin-top: 6px;
+  margin-left: 6px;
+  background: transparent;
+  border: 1px solid var(--border-mid);
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1;
+  padding: 4px 7px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.btn-report-bug:hover {
+  border-color: #ffaa00;
+  color: #ffaa00;
+}
+
 /* ── Typing Indicator ── */
 .typing-indicator {
   display: flex;

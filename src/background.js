@@ -3,7 +3,7 @@
  * Routes messages, orchestrates TypeSafe + z.ai APIs, manages side panel.
  */
 
-importScripts('core/site-profiles.js', 'core/jev-visual.js', 'core/jev-quadtree.js', 'core/jev-p12-checks.js', 'core/drawing-plan.js', 'core/jev-goal.js', 'core/jev-benchmark.js', 'core/jev-task.js', 'core/jev-scene.js', 'core/jev-guards.js', 'core/jev-fastpath.js', 'core/jev-run-pool.js', 'core/jev-agent-loop.js', 'core/jev-workflows.js'); // SITE_PROFILES + matchSiteProfile; JevVisual (VIS-01..03); JevQuadtree (L2 visual grounding); P1.2 checks + submit guard; FAST matchFastCommand; parallel auto-run pool (≤3 tabs + per-tab queue); JevAgentLoop one-call engine; JevWorkflows 1-click saved workflows
+importScripts('core/site-profiles.js', 'core/jev-visual.js', 'core/jev-quadtree.js', 'core/jev-p12-checks.js', 'core/drawing-plan.js', 'core/jev-goal.js', 'core/jev-benchmark.js', 'core/jev-task.js', 'core/jev-scene.js', 'core/jev-guards.js', 'core/jev-fastpath.js', 'core/jev-run-pool.js', 'core/jev-agent-loop.js', 'core/jev-workflows.js', 'core/jev-redact.js'); // SITE_PROFILES + matchSiteProfile; JevVisual (VIS-01..03); JevQuadtree (L2 visual grounding); P1.2 checks + submit guard; FAST matchFastCommand; parallel auto-run pool (≤3 tabs + per-tab queue); JevAgentLoop one-call engine; JevWorkflows 1-click saved workflows; JevRedact privacy redaction & bug report builder
 // Skills modules are authored as separate files; load each independently so a
 // missing module cannot prevent service-worker startup.
 for (const skillModule of ['skills/jev-skills.js', 'skills/jev-skill-store.js', 'skills/jev-skill-import.js', 'skills/jev-skill-learning.js', 'skills/jev-skill-runtime.js']) {
@@ -4706,11 +4706,15 @@ function jevLogSafeJson(d) {
   try { return JSON.stringify(d); } catch { return String(d); }
 }
 function JevLog(tag, msg, data, level = 'info') {
-  const entry = { t: Date.now(), tag, level, msg, data: jevLogSafeJson(data) || null };
+  const safeMsg = (typeof JevRedact !== 'undefined' && typeof msg === 'string') ? JevRedact.redactString(msg) : msg;
+  const safeData = (typeof JevRedact !== 'undefined' && data !== undefined && data !== null)
+    ? JevRedact.redactObject(data)
+    : data;
+  const entry = { t: Date.now(), tag, level, msg: safeMsg, data: jevLogSafeJson(safeData) || null };
   LOG_BUFFER.push(entry);
   if (LOG_BUFFER.length > LOG_MAX) LOG_BUFFER.splice(0, LOG_BUFFER.length - LOG_MAX);
   const ts = new Date(entry.t).toISOString().slice(11, 23);
-  const line = `[BG][${ts}][${tag}] ${msg}${entry.data ? ' ' + entry.data : ''}`;
+  const line = `[BG][${ts}][${tag}] ${safeMsg}${entry.data ? ' ' + entry.data : ''}`;
   if (level === 'error') console.error(line);
   else if (level === 'warn') console.warn(line);
   else console.log(line);
@@ -7496,6 +7500,37 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           LOG_BUFFER.length = 0;
           JevLog('LOG', 'buffer cleared');
           sendResponse({ success: true });
+          break;
+        }
+
+        case 'BUILD_BUG_REPORT': {
+          try {
+            const settings = await Storage.getSettings().catch(() => ({}));
+            const version = chrome.runtime.getManifest?.()?.version || '';
+            const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+            const lines = LOG_BUFFER.slice(-80).map(e => {
+              const ts = new Date(e.t).toISOString().slice(11, 23);
+              return `[${ts}][${e.tag}]${e.level !== 'info' ? '[' + e.level.toUpperCase() + ']' : ''} ${e.msg}${e.data ? ' ' + e.data : ''}`;
+            });
+            const opts = {
+              version,
+              userAgent: message.userAgent || (typeof navigator !== 'undefined' ? navigator.userAgent : ''),
+              provider: settings.llmProvider || '',
+              model: settings.model || '',
+              agentEngine: settings.agentEngine || '',
+              url: message.url || activeTab?.url || '',
+              goal: message.goal || '',
+              error: message.error || '',
+              stopReason: message.stopReason || '',
+              note: message.note || '',
+              logs: lines
+            };
+            const built = JevRedact.buildBugReport(opts);
+            const reportUrl = JevRedact.buildSiteReportUrl(opts);
+            sendResponse({ success: true, reportUrl, markdown: built.markdown, githubIssueUrl: built.githubIssueUrl });
+          } catch (err) {
+            sendResponse({ success: false, error: err.message });
+          }
           break;
         }
 
