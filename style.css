@@ -10,14 +10,18 @@
 :root {
   --bg: #0a0a0a;
   --bg-panel: #111111;
+  --bg-card: #111311;
   --text: #e0e0e0;
   --text-dim: #666666;
   --accent: #00ff41;
   --accent-dim: #00cc33;
   --border: #333333;
+  --border-soft: #242424;
+  --border-mid: #2c2c2c;
   --input-bg: #1a1a1a;
   --error: #ff3333;
   --warning: #ffaa00;
+  --glow: 0 0 8px rgba(0, 255, 65, 0.18);
 }
 
 html, body {
@@ -43,7 +47,7 @@ html, body {
   align-items: center;
   justify-content: space-between;
   padding: 8px 12px;
-  border-bottom: 2px solid var(--border);
+  border-bottom: 1px solid var(--border-soft);
   background: var(--bg-panel);
   flex-shrink: 0;
 }
@@ -57,17 +61,32 @@ html, body {
 
 #header .controls {
   display: flex;
-  gap: 8px;
+  gap: 6px;
+  align-items: center;
+}
+
+#header .controls-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-mid);
+  margin: 0 2px;
+  flex: none;
 }
 
 #header button {
   background: none;
-  border: 2px solid var(--border);
+  border: 1px solid var(--border-soft);
   color: var(--text-dim);
   font-family: inherit;
-  font-size: 12px;
-  padding: 2px 8px;
+  font-size: 11px;
+  padding: 3px 8px;
   cursor: pointer;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+#header button.btn-icon {
+  padding: 3px 6px;
 }
 
 #header button:hover {
@@ -79,6 +98,7 @@ html, body {
   border-color: var(--accent);
   color: var(--accent);
   background: rgba(0, 255, 65, 0.1);
+  box-shadow: var(--glow);
 }
 
 /* ── Status Bar ── */
@@ -87,7 +107,7 @@ html, body {
   align-items: center;
   gap: 8px;
   padding: 4px 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-soft);
   font-size: 11px;
   color: var(--text-dim);
   background: var(--bg);
@@ -108,6 +128,25 @@ html, body {
 
 #status-bar .dot.error {
   background: var(--error);
+}
+
+/* parallel background runs indicator (v0.2.130) */
+#active-runs-badge {
+  display: none;
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 10px;
+  letter-spacing: 0.5px;
+  border: 1px solid rgba(0, 255, 65, 0.35);
+  background: rgba(0, 255, 65, 0.07);
+  padding: 0 6px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+#active-runs-badge.visible {
+  display: inline-block;
+  box-shadow: var(--glow);
 }
 
 /* ── Chat Area ── */
@@ -137,20 +176,25 @@ html, body {
 /* ── Messages ── */
 .message {
   padding: 8px 12px;
-  border: 2px solid var(--border);
+  border: 1px solid #222222;
   font-size: 13px;
+  line-height: 1.55;
   word-wrap: break-word;
   white-space: pre-wrap;
+  position: relative;
 }
 
+/* user: thin neon rail + faint green tint — no heavy frame */
 .message.user {
-  border-color: var(--accent-dim);
-  background: rgba(0, 255, 65, 0.03);
+  border: 1px solid rgba(0, 255, 65, 0.10);
+  border-left: 3px solid var(--accent);
+  background: rgba(0, 255, 65, 0.04);
 }
 
+/* assistant: dark terminal card */
 .message.assistant {
-  border-color: var(--border);
-  background: var(--bg-panel);
+  border: 1px solid #222222;
+  background: var(--bg-card);
 }
 
 .message .role {
@@ -171,7 +215,9 @@ html, body {
 }
 
 .message.error {
-  border-color: var(--error);
+  border-color: rgba(255, 51, 51, 0.4);
+  border-left: 3px solid var(--error);
+  background: rgba(255, 51, 51, 0.05);
 }
 
 .message.error .role {
@@ -180,6 +226,34 @@ html, body {
 
 .message.thinking .role {
   color: var(--warning);
+}
+
+/* ⧉ copy answer — appears on hover in the top-right corner (v0.2.130) */
+.msg-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  opacity: 0;
+  pointer-events: none;
+  background: var(--bg);
+  border: 1px solid var(--border-mid);
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 6px;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+
+.message:hover .msg-copy {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.msg-copy:hover {
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
 /* ── DOM Preview ── */
@@ -196,10 +270,10 @@ html, body {
   scrollbar-color: var(--border) var(--bg);
 }
 
-/* ── Input Area ── */
+/* ── Input Area (two-story composer, v0.2.130) ── */
 #input-area {
   padding: 8px 12px;
-  border-top: 2px solid var(--border);
+  border-top: 1px solid var(--border-soft);
   background: var(--bg-panel);
   flex-shrink: 0;
 }
@@ -213,7 +287,7 @@ html, body {
 #user-input {
   flex: 1;
   background: var(--input-bg);
-  border: 2px solid var(--border);
+  border: 1px solid var(--border-mid);
   color: var(--text);
   font-family: inherit;
   font-size: 13px;
@@ -226,20 +300,57 @@ html, body {
 
 #user-input:focus {
   border-color: var(--accent);
+  box-shadow: var(--glow);
 }
 
 #user-input::placeholder {
   color: var(--text-dim);
 }
 
+/* bottom story: context tools left, send/stop right */
+#composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.composer-tools {
+  display: flex;
+  gap: 4px;
+}
+
+.composer-tools button {
+  background: none;
+  border: 1px solid var(--border-mid);
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+
+.composer-tools button:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.composer-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
 #send-btn {
   background: var(--bg);
-  border: 2px solid var(--accent);
+  border: 1px solid var(--accent);
   color: var(--accent);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
-  padding: 8px 16px;
+  padding: 7px 14px;
   cursor: pointer;
   white-space: nowrap;
   text-transform: uppercase;
@@ -249,6 +360,7 @@ html, body {
 #send-btn:hover {
   background: var(--accent);
   color: var(--bg);
+  box-shadow: var(--glow);
 }
 
 #send-btn:disabled {
@@ -256,6 +368,7 @@ html, body {
   color: var(--text-dim);
   cursor: not-allowed;
   background: var(--bg);
+  box-shadow: none;
 }
 
 #input-hint {
@@ -264,15 +377,15 @@ html, body {
   margin-top: 4px;
 }
 
-/* ── VIS-03: region select button + circled-region chip ── */
+/* ── VIS-03: region select button (composer toolbar) + circled-region chip ── */
 #btn-select-region {
-  background: var(--bg);
-  border: 2px solid var(--border);
+  background: none;
+  border: 1px solid var(--border-mid);
   color: var(--accent);
   font-family: inherit;
-  font-size: 15px;
+  font-size: 13px;
   line-height: 1;
-  padding: 8px 10px;
+  padding: 5px 8px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -333,7 +446,7 @@ html, body {
   color: #ff5555;
 }
 
-/* ── Settings Overlay ── */
+/* ── Settings Overlay (v0.2.130: 4 terminal tabs + sticky SAVE footer) ── */
 #settings-overlay {
   display: none;
   position: fixed;
@@ -343,14 +456,16 @@ html, body {
   bottom: 0;
   background: rgba(0, 0, 0, 0.9);
   z-index: 100;
-  padding: 24px;
+  padding: 20px 20px 0;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-mid) var(--bg);
 }
 
 #settings-overlay.visible {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 /* settings header row with ✕ close (v0.2.114) — mirrors onboarding's ob-top */
@@ -359,8 +474,10 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  border-bottom: 2px solid var(--accent);
+  border-bottom: 1px solid var(--accent);
+  box-shadow: 0 6px 12px -8px rgba(0, 255, 65, 0.18);
   padding-bottom: 8px;
+  flex-shrink: 0;
 }
 #settings-overlay h2 {
   font-size: 16px;
@@ -371,7 +488,7 @@ html, body {
 }
 #btn-settings-close {
   background: none;
-  border: 1px solid #333;
+  border: 1px solid var(--border-soft);
   color: var(--text-dim);
   font-size: 13px;
   width: 26px;
@@ -383,6 +500,207 @@ html, body {
 #btn-settings-close:hover { color: #ff5555; border-color: #ff5555; }
 /* transient highlight when the panel walks you to the VOICE section */
 .field.voice-flash { outline: 1px solid var(--accent); outline-offset: 6px; }
+
+/* ── tab strip: [ AI ] [ VOICE ] [ MCP ] [ SYS ] ── */
+#settings-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border-mid);
+  flex-shrink: 0;
+}
+
+.settings-tab {
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  padding: 6px 10px;
+  cursor: pointer;
+  text-transform: uppercase;
+}
+
+.settings-tab:hover { color: var(--text); }
+
+.settings-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  text-shadow: 0 0 8px rgba(0, 255, 65, 0.35);
+}
+
+/* ── panes ── */
+.settings-pane {
+  display: none;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-pane.active { display: flex; }
+
+/* collapsible blocks (ADVANCED / VOICE INSTRUCTION / AGENT SETUP PROMPT) */
+.settings-details {
+  border: 1px solid var(--border-soft);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.settings-details > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 8px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  user-select: none;
+}
+
+.settings-details > summary::-webkit-details-marker { display: none; }
+.settings-details > summary::before { content: '▸ '; color: var(--accent); }
+.settings-details[open] > summary::before { content: '▾ '; }
+.settings-details > summary:hover { color: var(--accent); }
+
+.settings-details .details-body {
+  padding: 2px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* inline row of controls (MODEL + VALIDATE, name+language, url+CONNECT) */
+.field-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.field-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.field-row input[type="text"],
+.field-row input[type="password"] {
+  min-width: 0;
+}
+
+.field-row input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+
+.field-row.checkbox-row label {
+  margin: 0;
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.field-row button {
+  background: #001a00;
+  border: 1px solid var(--border-mid);
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  padding: 6px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.field-row button:hover {
+  border-color: var(--accent);
+  box-shadow: var(--glow);
+}
+
+.field-row button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+/* SYS tab: launcher grid */
+.sys-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.sys-actions button {
+  background: var(--bg);
+  border: 1px solid var(--border-mid);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  text-align: left;
+  padding: 9px 10px;
+  cursor: pointer;
+}
+
+.sys-actions button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: var(--glow);
+}
+
+.sys-actions button.danger:hover {
+  border-color: var(--error);
+  color: var(--error);
+  box-shadow: none;
+}
+
+/* ── sticky footer: SAVE / CLOSE always visible without scrolling ── */
+#settings-footer {
+  position: sticky;
+  bottom: 0;
+  margin: auto -20px 0;
+  padding: 8px 20px 12px;
+  background: rgba(10, 10, 10, 0.97);
+  border-top: 1px solid var(--border-mid);
+  flex-shrink: 0;
+}
+
+.footer-btns {
+  display: flex;
+  gap: 8px;
+}
+
+.footer-btns button {
+  background: var(--bg);
+  border: 1px solid var(--border-mid);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 8px 16px;
+  cursor: pointer;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+
+.footer-btns button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.footer-btns button.save {
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: var(--glow);
+}
+
+.footer-btns button.save:hover {
+  background: var(--accent);
+  color: var(--bg);
+}
 
 .field {
   display: flex;
@@ -401,7 +719,7 @@ html, body {
 .field input,
 .field select {
   background: var(--input-bg);
-  border: 2px solid var(--border);
+  border: 1px solid var(--border-mid);
   color: var(--text);
   font-family: inherit;
   font-size: 13px;
@@ -412,6 +730,7 @@ html, body {
 .field input:focus,
 .field select:focus {
   border-color: var(--accent);
+  box-shadow: var(--glow);
 }
 
 .field input[type="password"] {
@@ -467,44 +786,11 @@ html, body {
   color: var(--accent-dim);
 }
 
-#settings-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-#settings-actions button {
-  background: var(--bg);
-  border: 2px solid var(--border);
-  color: var(--text);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 700;
-  padding: 8px 16px;
-  cursor: pointer;
-  text-transform: uppercase;
-  letter-spacing: 1px;
-}
-
-#settings-actions button:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-#settings-actions button.save {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-#settings-actions button.save:hover {
-  background: var(--accent);
-  color: var(--bg);
-}
-
 #settings-status {
   font-size: 11px;
   color: var(--text-dim);
   min-height: 16px;
+  margin-bottom: 4px;
 }
 
 /* ── Onboarding ── */
@@ -893,6 +1179,41 @@ html, body {
   max-width: 240px;
 }
 
+/* quick-command chips (v0.2.130) — terminal-style starters */
+#welcome-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+  width: 100%;
+  max-width: 240px;
+}
+
+.welcome-chip {
+  background: rgba(0, 255, 65, 0.04);
+  border: 1px solid var(--border-mid);
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 11px;
+  text-align: left;
+  padding: 7px 10px;
+  cursor: pointer;
+  letter-spacing: 0.3px;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.welcome-chip::before {
+  content: '▸ ';
+  color: var(--accent);
+  opacity: 0.7;
+}
+
+.welcome-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: var(--glow);
+}
+
 /* ── Typing Indicator ── */
 .typing-indicator {
   display: flex;
@@ -979,7 +1300,7 @@ html, body {
 #tabs-panel {
   border-bottom: 1px solid var(--border);
   background: var(--bg);
-  font-family: var(--font);
+  font-family: inherit;
   font-size: 11px;
   max-height: 200px;
   overflow: hidden;
@@ -1026,7 +1347,7 @@ html, body {
   font-size: 11px;
   padding: 1px 6px;
   cursor: pointer;
-  font-family: var(--font);
+  font-family: inherit;
 }
 
 #tabs-header button:hover {
@@ -1155,7 +1476,7 @@ html, body {
   border: 1px solid var(--border);
   background: none;
   padding: 2px 8px;
-  font-family: var(--font);
+  font-family: inherit;
   font-size: 11px;
   cursor: pointer;
 }
@@ -1404,7 +1725,7 @@ html, body {
   position: absolute;
   margin: 0;
   padding: 8px;
-  border: 2px solid transparent;
+  border: 1px solid transparent;
   font-family: inherit;
   font-size: 13px;
   line-height: 1.4;
@@ -1435,7 +1756,7 @@ html, body {
 .predict-chip {
   background: #001a00;
   color: #8fff8f;
-  border: 1px solid #333;
+  border: 1px solid var(--border-mid);
   padding: 3px 8px;
   cursor: pointer;
   font-family: monospace;
@@ -1446,7 +1767,7 @@ html, body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.predict-chip:hover { border-color: #00ff41; color: #00ff41; }
+.predict-chip:hover { border-color: #00ff41; color: #00ff41; box-shadow: var(--glow); }
 
 /* ghost overlay needs a positioning context over the textarea */
 #input-row { position: relative; }

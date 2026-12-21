@@ -71,9 +71,42 @@
     if (provider === 'commandcode') return 'Command Code';
     if (provider === 'opencode') return 'OpenCode Go';
     if (provider === 'local') return 'Local model server';
+    if (provider === 'jevski') return 'Jevski relay';
     return 'z.ai';
   }
-  function selectedProvider() { return ['zai', 'commandcode', 'opencode', 'local'].includes(inputLlmProvider.value) ? inputLlmProvider.value : 'zai'; }
+  function selectedProvider() {
+    const v = inputLlmProvider.value;
+    if (v === 'commandcode' || v === 'opencode' || v === 'local') return v;
+    return 'zai'; // zai + jevski (paid relay) both drive the z.ai/TypeSafe pair
+  }
+
+  // ── Dynamic key visibility (v0.2.130): the AI tab shows ONLY the key fields
+  // of the selected provider; the Jevski key + relay live in the ADVANCED
+  // details (auto-opened when the Jevski relay is picked).
+  const PROVIDER_KEY_FIELDS = {
+    commandcode: ['field-cmd-key'],
+    opencode: ['field-oc-key'],
+    zai: ['field-zai-key', 'field-typesafe-key'],
+    local: [],
+    jevski: []
+  };
+  function updateProviderKeyVisibility() {
+    const active = PROVIDER_KEY_FIELDS[inputLlmProvider.value] || [];
+    ['field-cmd-key', 'field-oc-key', 'field-zai-key', 'field-typesafe-key'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = active.includes(id) ? '' : 'none';
+    });
+    const adv = document.getElementById('settings-advanced');
+    if (adv && inputLlmProvider.value === 'jevski') adv.open = true;
+  }
+  // Voice tab mirrors the provider: only the relevant realtime key is shown
+  function syncVoiceKeyVisibility(provider) {
+    const p = provider || (inputVoiceProvider ? inputVoiceProvider.value : 'google');
+    const gem = document.getElementById('field-gemini-key');
+    const oai = document.getElementById('field-openai-key');
+    if (gem) gem.style.display = p === 'openai' ? 'none' : '';
+    if (oai) oai.style.display = p === 'openai' ? '' : 'none';
+  }
 
   // ── Tabs Panel ──
   const tabsPanel = document.getElementById('tabs-panel');
@@ -172,6 +205,10 @@
 
     let html = `<div class="role">${escapeHtml(roleLabel)}</div>`;
 
+    // ⧉ copy button — assistant answers only, revealed on hover (v0.2.130)
+    const canCopy = role === 'assistant' && !extra.thinking && content;
+    if (canCopy) html += `<button class="msg-copy" type="button" title="Копировать ответ">⧉</button>`;
+
     if (extra.thinking) {
       html += `<div class="content"><div class="typing-indicator"><span></span><span></span><span></span></div></div>`;
     } else {
@@ -211,6 +248,20 @@
 
     msgEl.innerHTML = html;
     chatArea.appendChild(msgEl);
+
+    // Bind the copy button (raw markdown answer → clipboard)
+    const copyBtn = msgEl.querySelector('.msg-copy');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(content);
+          copyBtn.textContent = '✓';
+        } catch (_) {
+          copyBtn.textContent = '✗';
+        }
+        setTimeout(() => { copyBtn.textContent = '⧉'; }, 1200);
+      });
+    }
 
     // Bind execute button
     const execBtn = msgEl.querySelector('.action-execute');
@@ -488,6 +539,10 @@
         if (inputSkillUpdates) {
           inputSkillUpdates.value = s.skillUpdates === 'bundled' ? 'bundled' : 'online';
         }
+        // Dynamic key visibility (v0.2.130): provider keys + voice key follow
+        // the selected provider selects
+        updateProviderKeyVisibility();
+        syncVoiceKeyVisibility();
       }
 
       // Load MCP URL
@@ -925,6 +980,7 @@
   document.getElementById('btn-ob-settings')?.addEventListener('click', () => {
     hideOnboarding();
     loadSettingsForm();
+    showSettingsTab('ai');
     settingsOverlay.classList.add('visible');
     btnSettings.classList.add('active');
   });
@@ -1283,6 +1339,21 @@
   if (btnSelectRegion) btnSelectRegion.addEventListener('click', startRegionSelection);
   if (regionChipClear) regionChipClear.addEventListener('click', clearSelectedRegion);
 
+  // ── Welcome quick-command chips (v0.2.130): fill the composer or start
+  // the lasso. Bindings survive CLEAR HISTORY — the chips live inside #welcome.
+  document.querySelectorAll('#welcome-chips .welcome-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      if (chip.dataset.action === 'region') {
+        startRegionSelection();
+        return;
+      }
+      userInput.value = chip.dataset.cmd || chip.textContent.trim();
+      userInput.dispatchEvent(new Event('input', { bubbles: true }));
+      updateChipsVisibility();
+      userInput.focus();
+    });
+  });
+
   // ── Event Listeners ──
   sendBtn.addEventListener('click', sendChatMessage);
   stopBtn.addEventListener('click', () => {
@@ -1342,8 +1413,22 @@
 
   userInput.addEventListener('input', autoResize);
 
+  // ── Settings tabs (v0.2.130): [ AI ][ VOICE ][ MCP ][ SYS ] ──
+  const settingsTabBtns = Array.from(settingsOverlay.querySelectorAll('.settings-tab'));
+  let currentSettingsTab = 'ai';
+  function showSettingsTab(name) {
+    currentSettingsTab = ['ai', 'voice', 'mcp', 'sys'].includes(name) ? name : 'ai';
+    settingsTabBtns.forEach(b => b.classList.toggle('active', b.dataset.settingsTab === currentSettingsTab));
+    settingsOverlay.querySelectorAll('.settings-pane').forEach(p => {
+      p.classList.toggle('active', p.dataset.pane === currentSettingsTab);
+    });
+    settingsOverlay.scrollTop = 0;
+  }
+  settingsTabBtns.forEach(b => b.addEventListener('click', () => showSettingsTab(b.dataset.settingsTab)));
+
   btnSettings.addEventListener('click', () => {
     loadSettingsForm();
+    showSettingsTab(currentSettingsTab);
     settingsOverlay.classList.add('visible');
     btnSettings.classList.add('active');
   });
@@ -1363,6 +1448,18 @@
     settingsOverlay.classList.remove('visible');
     btnSettings.classList.remove('active');
     showOnboarding('welcome');
+  });
+
+  // SYS tab shortcuts (v0.2.130): close settings, then jump to the tool
+  document.getElementById('btn-sys-logs')?.addEventListener('click', () => {
+    settingsOverlay.classList.remove('visible');
+    btnSettings.classList.remove('active');
+    setLogsOverlay(true);
+  });
+  document.getElementById('btn-sys-dom')?.addEventListener('click', () => {
+    settingsOverlay.classList.remove('visible');
+    btnSettings.classList.remove('active');
+    getDOM();
   });
 
   btnSaveSettings.addEventListener('click', saveSettingsForm);
@@ -1550,11 +1647,13 @@
     });
   }
 
-  // Open Settings on the VOICE section with a transient highlight and a hint
+  // Open Settings on the VOICE tab with a transient highlight and a hint
   function openSettingsForVoice(provider) {
     loadSettingsForm();
+    showSettingsTab('voice');
     settingsOverlay.classList.add('visible');
     btnSettings.classList.add('active');
+    syncVoiceKeyVisibility(provider);
     const field = document.getElementById(provider === 'openai' ? 'field-openai-key' : 'field-gemini-key');
     if (field) {
       field.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -1628,6 +1727,8 @@
       const d = VOICE_PROVIDER_DEFAULTS[inputVoiceProvider.value] || VOICE_PROVIDER_DEFAULTS.google;
       if (!inputVoiceModel.value.trim()) inputVoiceModel.value = d.model;
       if (!inputVoiceName.value.trim()) inputVoiceName.value = d.voice;
+      // only the selected provider's realtime key stays visible
+      syncVoiceKeyVisibility();
     });
   }
 
@@ -1963,24 +2064,26 @@
     if (logsTimer) { clearInterval(logsTimer); logsTimer = null; }
     btnLogs?.classList.remove('on');
   }
+  // One switch for every entry point: header 📜, SYS tab button, ✕ (v0.2.130)
+  function setLogsOverlay(open) {
+    if (!logsOverlay) return;
+    logsOverlay.classList.toggle('visible', open);
+    btnLogs?.classList.toggle('on', open);
+    if (open) {
+      logsSince = 0; logsAll = [];
+      pollLogs();
+      if (logsTimer) clearInterval(logsTimer);
+      logsTimer = setInterval(pollLogs, 1000);
+    } else {
+      stopLogsPolling();
+    }
+  }
   if (btnLogs) {
     btnLogs.addEventListener('click', () => {
-      logsOverlay.classList.toggle('visible');
-      const open = logsOverlay.classList.contains('visible');
-      btnLogs.classList.toggle('on', open);
-      if (open) {
-        logsSince = 0; logsAll = [];
-        pollLogs();
-        logsTimer = setInterval(pollLogs, 1000);
-      } else {
-        stopLogsPolling();
-      }
+      setLogsOverlay(!logsOverlay.classList.contains('visible'));
     });
   }
-  document.getElementById('btn-logs-close')?.addEventListener('click', () => {
-    logsOverlay.classList.remove('visible');
-    stopLogsPolling();
-  });
+  document.getElementById('btn-logs-close')?.addEventListener('click', () => setLogsOverlay(false));
   document.getElementById('btn-logs-copy')?.addEventListener('click', async (e) => {
     try {
       await navigator.clipboard.writeText(logsToText());
@@ -1995,14 +2098,16 @@
     logsAll = []; logsSince = Date.now(); renderLogs();
   });
 
-  // Provider switch rewrites the API base URL to that provider's default and
-  // invalidates the model list until the key is re-validated (v0.2.59)
+  // Provider switch rewrites the API base URL to that provider's default,
+  // invalidates the model list until the key is re-validated (v0.2.59) and
+  // shows only that provider's key fields (v0.2.130)
   inputLlmProvider.addEventListener('change', () => {
     const prov = selectedProvider();
     inputApiBaseUrl.value = PROVIDER_URLS[prov];
     inputModel.innerHTML = '<option value="">— validate the key to load models —</option>';
     inputModel.style.display = 'none';
-    settingsStatus.textContent = `${providerLabel(prov)} selected — URL updated, press VALIDATE KEY`;
+    updateProviderKeyVisibility();
+    settingsStatus.textContent = `${providerLabel(inputLlmProvider.value)} selected — URL updated, press VALIDATE KEY`;
     settingsStatus.style.color = '#00ff41';
   });
 
@@ -2342,6 +2447,7 @@
       return true;
     }
     if (msg?.type === 'AUTO_EXECUTE_STEP') {
+      updateRunsBadge(); // parallel-run count may have changed
       // ANSWER: concrete answer as a standalone chat message (also lands in chatHistory)
       if (msg.operation === 'ANSWER') {
         addMessage('assistant', msg.explanation);
@@ -2424,6 +2530,25 @@
       chatArea.scrollTop = chatArea.scrollHeight;
     }
   });
+
+  // ── Parallel background runs badge (v0.2.130): `● N в фоне` next to the
+  // status text while more than one run is queued/running in the pool.
+  const runsBadge = document.getElementById('active-runs-badge');
+  async function updateRunsBadge() {
+    if (!runsBadge) return;
+    try {
+      const st = await sendMessage({ type: 'AUTO_EXECUTE_STATUS' });
+      const n = Array.isArray(st?.activeRuns) ? st.activeRuns.length : 0;
+      if (n > 1) {
+        runsBadge.textContent = `● ${n} в фоне`;
+        runsBadge.classList.add('visible');
+      } else {
+        runsBadge.classList.remove('visible');
+      }
+    } catch (_) { /* background unreachable — badge keeps its last state */ }
+  }
+  setInterval(updateRunsBadge, 5000);
+  updateRunsBadge();
 
   // ── Auto-Execute Mode Toggle ──
   let autoMode = true;

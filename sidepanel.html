@@ -14,13 +14,11 @@
       <h1>JEVSKI://</h1>
       <div class="controls">
         <button id="btn-auto" title="Auto-execute mode">▶ AUTO</button>
-        <button id="btn-vision-toggle" title="Смотреть на картинку (Vision) — вкл/выкл">👁</button>
-        <button id="btn-predict" title="Prompt prediction (Tab to accept suggestions)">⚡</button>
-        <button id="btn-dom" title="Get DOM snapshot">DOM</button>
         <button id="btn-skills" title="Skills">SKILLS</button>
         <button id="btn-history" title="Session History">📋</button>
-        <button id="btn-voice" title="Voice session (duplex)">🎙</button>
-        <button id="btn-logs" title="Execution log">📜</button>
+        <span class="controls-sep" aria-hidden="true"></span>
+        <button id="btn-logs" title="Execution log" class="btn-icon">📜</button>
+        <button id="btn-dom" title="Get DOM snapshot" class="btn-icon">DOM</button>
         <button id="btn-settings" title="Settings">⚙</button>
       </div>
     </div>
@@ -29,6 +27,7 @@
     <div id="status-bar">
       <div class="dot" id="status-dot"></div>
       <span id="status-text">initializing</span>
+      <span id="active-runs-badge" title="Параллельные фоновые задачи"></span>
     </div>
 
     <!-- Tabs Panel (collapsible) -->
@@ -64,10 +63,15 @@
         <div class="logo" aria-hidden="true"><img src="icons/logo-neon.jpg" alt="" width="96" height="96"></div>
         <p>Jevski reads the page and clicks for you. Type a task.</p>
         <p id="welcome-hint">Choose how to power Jevski to begin.</p>
+        <div id="welcome-chips">
+          <button class="welcome-chip" type="button" data-cmd="Прочитай суть этой страницы">Прочитай суть страницы</button>
+          <button class="welcome-chip" type="button" data-cmd="Собери ссылки и цены с этой страницы">Собери ссылки и цены</button>
+          <button class="welcome-chip" type="button" data-action="region">Обвести область ◎</button>
+        </div>
       </div>
     </div>
 
-    <!-- Input Area -->
+    <!-- Input Area (two-story composer: textarea on top, task toolbar below) -->
     <div id="input-area">
       <div id="region-chip" class="hidden">
         <span id="region-chip-text"></span>
@@ -76,9 +80,18 @@
       <div id="predict-chips"></div>
       <div id="input-row">
         <textarea id="user-input" placeholder="Напиши задачу…" rows="1"></textarea>
-        <button id="btn-select-region" title="Обвести область на странице">◎</button>
-        <button id="send-btn">ОТПРАВИТЬ</button>
-        <button id="stop-btn" style="display:none;background:#330000;color:#ff3333;border:1px solid #ff3333;padding:6px 12px;cursor:pointer;font-family:monospace;font-size:11px;">■ СТОП</button>
+      </div>
+      <div id="composer-toolbar">
+        <div class="composer-tools">
+          <button id="btn-select-region" title="Обвести область на странице">◎</button>
+          <button id="btn-vision-toggle" title="Смотреть на картинку (Vision) — вкл/выкл">👁</button>
+          <button id="btn-voice" title="Voice session (duplex)">🎙</button>
+          <button id="btn-predict" title="Prompt prediction (Tab to accept suggestions)">⚡</button>
+        </div>
+        <div class="composer-actions">
+          <button id="send-btn">ОТПРАВИТЬ</button>
+          <button id="stop-btn" style="display:none;background:#1a0505;color:#ff5555;border:1px solid rgba(255,51,51,.55);padding:6px 14px;cursor:pointer;font-family:monospace;font-size:11px;">■ СТОП</button>
+        </div>
       </div>
       <div id="input-hint">Enter — отправить · Shift+Enter — новая строка · Tab — принять подсказку · ◎ — обвести область</div>
     </div>
@@ -220,7 +233,7 @@
     </div>
   </div>
 
-  <!-- Settings Overlay -->
+  <!-- Settings Overlay — 4 terminal tabs + sticky SAVE footer (v0.2.130) -->
   <div id="settings-overlay">
     <div class="settings-top">
       <h2>/// SETTINGS</h2>
@@ -228,170 +241,214 @@
     </div>
     <div class="oss-line">Open source and free — code and roadmap on <a href="https://github.com/zaharenok/jevski" target="_blank" rel="noopener">github.com/zaharenok/jevski</a></div>
 
-    <div class="field">
-      <label>JEVSKI API KEY</label>
-      <input type="password" id="input-jevski-key" placeholder="Enter your Jevski key (for paid features)">
-      <span class="hint">For paid users — key from jevski.com. With it, z.ai and TypeSafe keys are not needed.</span>
+    <div id="settings-tabs">
+      <button class="settings-tab active" data-settings-tab="ai" type="button">[ AI ]</button>
+      <button class="settings-tab" data-settings-tab="voice" type="button">[ VOICE ]</button>
+      <button class="settings-tab" data-settings-tab="mcp" type="button">[ MCP ]</button>
+      <button class="settings-tab" data-settings-tab="sys" type="button">[ SYS ]</button>
     </div>
 
-    <div class="field">
-      <label>TYPESAFE API KEY</label>
-      <input type="password" id="input-typesafe-key" placeholder="Enter your TypeSafe API key">
-      <span class="hint">TypeSafe Jev — get key at typesafe.ai</span>
-    </div>
-
-    <div class="field">
-      <label>z.ai API KEY</label>
-      <input type="password" id="input-zai-key" placeholder="Enter your z.ai API key">
-      <span class="hint">Zhipu AI — get key at open.bigmodel.cn (domestic) or api.z.ai (international)</span>
-    </div>
-
-    <div class="field">
-      <label>COMMAND CODE API KEY</label>
-      <input type="password" id="input-cmd-key" placeholder="Enter your Command Code API key">
-      <span class="hint">commandcode.ai — one key for chat models AND TypeSafe decisions (System One). Get key at commandcode.ai/studio</span>
-    </div>
-
-    <div class="field">
-      <label>OPENCODE API KEY</label>
-      <input type="password" id="input-oc-key" placeholder="Enter your OpenCode Console API key">
-      <span class="hint">opencode.ai/console — one key for chat models AND decisions. Go subscription (opencode.ai/console/go) covers chat models; free-tier models work only inside OpenCode itself. Get key: Console → API keys</span>
-    </div>
-
-    <div class="field" id="field-gemini-key">
-      <label>GEMINI API KEY (VOICE)</label>
-      <input type="password" id="input-gemini-key" placeholder="Enter your Google AI Studio API key">
-      <span class="hint">For voice sessions — Gemini Live. Get key at aistudio.google.com/apikey. The key stays in the service worker; the panel receives short-lived tokens only.</span>
-    </div>
-
-    <div class="field" id="field-openai-key">
-      <label>OPENAI API KEY (VOICE)</label>
-      <input type="password" id="input-openai-key" placeholder="Enter your OpenAI API key">
-      <span class="hint">Alternative voice provider — Realtime API (gpt-realtime-2.1). Get key at platform.openai.com</span>
-    </div>
-
-    <div class="field">
-      <label>VOICE PROVIDER</label>
-      <select id="input-voice-provider">
-        <option value="google">Google — Gemini Live (duplex)</option>
-        <option value="openai">OpenAI — Realtime</option>
-      </select>
-      <span class="hint">Duplex voice over WebRTC from this panel. Sessions work WITHOUT mic too — type text in the voice overlay.</span>
-    </div>
-
-    <div class="field">
-      <label>VOICE MODEL</label>
-      <input type="text" id="input-voice-model" placeholder="gemini-live-duplex-1">
-      <span class="hint">google: gemini-live-duplex-1 (full-duplex, EN-optimized, no typed input) or gemini-live-1 (turn-based, typed input OK) · openai: gpt-realtime-2.1</span>
-    </div>
-
-    <div class="field">
-      <label>VOICE NAME / LANGUAGE</label>
-      <div style="display:flex;gap:6px;">
-        <input type="text" id="input-voice-name" placeholder="Fola" style="flex:1">
-        <input type="text" id="input-voice-language" placeholder="ru-RU" style="flex:1">
+    <!-- ── Tab: AI (default) ── -->
+    <div class="settings-pane active" data-pane="ai">
+      <div class="field">
+        <label>LLM PROVIDER</label>
+        <select id="input-llm-provider">
+          <option value="commandcode">Command Code</option>
+          <option value="opencode">OpenCode Go</option>
+          <option value="zai">z.ai + TypeSafe</option>
+          <option value="local">Local (Ollama / LM Studio)</option>
+          <option value="jevski">Jevski Key (relay)</option>
+        </select>
+        <span class="hint">Explicit choice — no auto. Selecting a provider shows only its key fields and rewrites the API BASE URL (in ADVANCED); then press VALIDATE KEY. Jevski relay (if set) always takes priority. Local needs no key — just a running Ollama/LM Studio server.</span>
       </div>
-      <span class="hint">google: preset voice name (default Fola) + BCP-47 language · openai: voice (alloy, verse, …)</span>
-    </div>
 
-    <div class="field">
-      <label>VOICE INSTRUCTION (optional)</label>
-      <input type="text" id="input-voice-instruction" placeholder="Extra system instruction for the voice agent">
-      <span class="hint">Appended to Jevski's base voice prompt. The current page URL/title and a text excerpt are included automatically.</span>
-    </div>
-
-    <div class="field" id="field-voice-wake-word">
-      <label>WAKE WORD ("Jevski" / "Джевски")</label>
-      <div style="display:flex;gap:6px;align-items:center;">
-        <input type="checkbox" id="input-voice-wake-word" style="width:auto;margin:0;cursor:pointer;">
-        <label for="input-voice-wake-word" style="margin:0;cursor:pointer;font-size:11px;color:#00ff41;">ПРИНИМАТЬ КОМАНДЫ ТОЛЬКО С ПРЕФИКСОМ</label>
+      <div class="field" id="field-cmd-key">
+        <label>COMMAND CODE API KEY</label>
+        <input type="password" id="input-cmd-key" placeholder="Enter your Command Code API key">
+        <span class="hint">commandcode.ai — one key for chat models AND TypeSafe decisions (System One). Get key at commandcode.ai/studio</span>
       </div>
-      <span class="hint">Когда включено, голосовые команды начинаются с «Джевски» / "Jevski" («Джевски, открой YouTube») — префикс обрезается, остальная диктовка игнорируется. Alt+Space в панели — старт/стоп микрофона.</span>
-    </div>
 
-    <div class="field">
-      <label>LLM PROVIDER</label>
-      <select id="input-llm-provider">
-        <option value="zai">z.ai</option>
-        <option value="commandcode">Command Code</option>
-        <option value="opencode">OpenCode Go</option>
-        <option value="local">Local (Ollama / LM Studio)</option>
-      </select>
-      <span class="hint">Explicit choice — no auto. Selecting a provider rewrites the API BASE URL below; then press VALIDATE + MODELS to check the key. Jevski relay (if set) always takes priority. Local needs no key — just a running Ollama/LM Studio server.</span>
-    </div>
-
-    <div class="field">
-      <label>MODEL</label>
-      <select id="input-model" style="display:none;">
-        <option value="">— validate the key to load models —</option>
-      </select>
-      <button id="btn-load-models" style="margin-top:4px;padding:2px 8px;font-size:11px;background:#1a1a1a;color:#00ff41;border:1px solid #333;cursor:pointer;">VALIDATE KEY</button>
-      <span class="hint">Checks the selected provider's key, then shows the model list.</span>
-    </div>
-
-    <div class="field">
-      <label>ESCALATION MODEL (optional)</label>
-      <input type="text" id="input-escalation-model" placeholder="auto — provider default">
-      <span class="hint">Stronger chat model used when an auto run gets stuck (oscillation recovery / 2 steps with no page change). Empty = provider default: glm-5.4 (z.ai, OpenCode Go) or z-ai/glm-5.4 (Command Code). Used for resolver and answer steps of the next decision only.</span>
-    </div>
-
-
-
-    <div class="field">
-      <label>API BASE URL (follows provider)</label>
-      <input type="text" id="input-api-base-url" placeholder="https://api.z.ai/api/coding/paas/v4">
-      <span class="hint">z.ai: api.z.ai/api/coding/paas/v4 · Command Code: api.commandcode.ai/provider/v1 · OpenCode: opencode.ai/inference/go · Local: localhost:11434/v1 — switches automatically with the provider above</span>
-    </div>
-
-    <div class="field">
-      <label>SKILL UPDATES</label>
-      <select id="input-skill-updates">
-        <option value="online">Online — refresh catalog from GitHub (24h)</option>
-        <option value="bundled">Bundled only — offline</option>
-      </select>
-      <span class="hint">Site skills refresh from the public catalog (github.com/zaharenok/jevski) without extension updates. Bundled skills always stay as the fallback — offline still works.</span>
-    </div>
-
-    <div class="field">
-      <label>JEVSKI RELAY (paid)</label>
-      <input type="text" id="input-relay-url" placeholder="https://relay.jevski.com">
-      <span class="hint">Paid users: route z.ai/TypeSafe through the Jevski relay — real API keys stay on the server, only the Jevski key is used. Leave empty to call APIs directly.</span>
-    </div>
-
-    <div class="field">
-      <label>MCP SERVER</label>
-      <div style="display:flex;gap:4px;align-items:center;">
-        <input type="text" id="input-mcp-url" placeholder="http://localhost:8766" value="http://localhost:8766" style="flex:1">
-        <button id="btn-mcp-connect" style="background:#001a00;color:#00ff41;border:1px solid #333;padding:4px 12px;cursor:pointer;font-family:monospace;">CONNECT</button>
+      <div class="field" id="field-oc-key">
+        <label>OPENCODE API KEY</label>
+        <input type="password" id="input-oc-key" placeholder="Enter your OpenCode Console API key">
+        <span class="hint">opencode.ai/console — one key for chat models AND decisions. Go subscription (opencode.ai/console/go) covers chat models; free-tier models work only inside OpenCode itself. Get key: Console → API keys</span>
       </div>
-      <div style="display:flex;gap:6px;align-items:center;margin-top:6px;">
-        <input type="checkbox" id="chk-mcp-tailscale" style="width:auto;margin:0;cursor:pointer;">
-        <label for="chk-mcp-tailscale" style="margin:0;cursor:pointer;font-size:11px;color:#00ff41;">TAILSCALE BRIDGE</label>
+
+      <div class="field" id="field-zai-key">
+        <label>z.ai API KEY</label>
+        <input type="password" id="input-zai-key" placeholder="Enter your z.ai API key">
+        <span class="hint">Zhipu AI — get key at open.bigmodel.cn (domestic) or api.z.ai (international)</span>
       </div>
-      <div id="mcp-tailscale-fields" style="display:none;margin-top:6px;flex-direction:column;gap:4px;">
-        <input type="text" id="input-mcp-ts-url" placeholder="http://vps.tailxxxx.ts.net:8766 or http://100.x.y.z:8766">
-        <input type="password" id="input-mcp-key" placeholder="MCP API key (blank = default local key)">
-        <span class="hint">On the remote host run: <code>npx -y jevski-mcp --tailscale</code> (or set <code>JEVSKI_API_KEY</code> for a custom key).</span>
+
+      <div class="field" id="field-typesafe-key">
+        <label>TYPESAFE API KEY</label>
+        <input type="password" id="input-typesafe-key" placeholder="Enter your TypeSafe API key">
+        <span class="hint">TypeSafe Jev — get key at typesafe.ai</span>
       </div>
-      <span class="hint" id="mcp-status">Not connected</span>
-      <div id="mcp-start">
-        <span class="hint">paste this prompt into your agent (Claude / Cursor):</span>
-        <div class="mcp-cmd-row">
-          <code id="mcp-prompt">Configure the Jevski MCP server so you can control my browser tabs. Transport: stdio. Command: npx -y jevski-mcp. Once connected, list your tools and confirm the jev_* browser commands are available.</code>
-          <button id="btn-copy-mcp" type="button">COPY</button>
+
+      <div class="field">
+        <label>MODEL</label>
+        <div class="field-row">
+          <select id="input-model" style="display:none;">
+            <option value="">— validate the key to load models —</option>
+          </select>
+          <button id="btn-load-models" type="button">VALIDATE KEY</button>
         </div>
-        <span class="hint">manual: <code>npx -y jevski-mcp</code> · permanent (survives reboot): <code>npx -y jevski-mcp@latest --install-daemon</code> · from a repo clone: <code>node jev-mcp.js</code></span>
+        <span class="hint">Checks the selected provider's key, then shows the model list.</span>
+      </div>
+
+      <details class="settings-details" id="settings-advanced">
+        <summary>ADVANCED</summary>
+        <div class="details-body">
+          <div class="field">
+            <label>API BASE URL (follows provider)</label>
+            <input type="text" id="input-api-base-url" placeholder="https://api.z.ai/api/coding/paas/v4">
+            <span class="hint">z.ai: api.z.ai/api/coding/paas/v4 · Command Code: api.commandcode.ai/provider/v1 · OpenCode: opencode.ai/inference/go · Local: localhost:11434/v1 — switches automatically with the provider above</span>
+          </div>
+          <div class="field">
+            <label>ESCALATION MODEL (optional)</label>
+            <input type="text" id="input-escalation-model" placeholder="auto — provider default">
+            <span class="hint">Stronger chat model used when an auto run gets stuck (oscillation recovery / 2 steps with no page change). Empty = provider default: glm-5.4 (z.ai, OpenCode Go) or z-ai/glm-5.4 (Command Code). Used for resolver and answer steps of the next decision only.</span>
+          </div>
+          <div class="field">
+            <label>JEVSKI RELAY URL (paid)</label>
+            <input type="text" id="input-relay-url" placeholder="https://relay.jevski.com">
+            <span class="hint">Paid users: route z.ai/TypeSafe through the Jevski relay — real API keys stay on the server, only the Jevski key is used. Leave empty to call APIs directly.</span>
+          </div>
+          <div class="field">
+            <label>JEVSKI API KEY</label>
+            <input type="password" id="input-jevski-key" placeholder="Enter your Jevski key (for paid features)">
+            <span class="hint">For paid users — key from jevski.com. With it, z.ai and TypeSafe keys are not needed.</span>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- ── Tab: VOICE ── -->
+    <div class="settings-pane" data-pane="voice">
+      <div class="field">
+        <label>VOICE PROVIDER</label>
+        <select id="input-voice-provider">
+          <option value="google">Google — Gemini Live (duplex)</option>
+          <option value="openai">OpenAI — Realtime</option>
+        </select>
+        <span class="hint">Duplex voice over WebRTC from this panel. Sessions work WITHOUT mic too — type text in the voice overlay.</span>
+      </div>
+
+      <div class="field" id="field-gemini-key">
+        <label>GEMINI API KEY (VOICE)</label>
+        <input type="password" id="input-gemini-key" placeholder="Enter your Google AI Studio API key">
+        <span class="hint">For voice sessions — Gemini Live. Get key at aistudio.google.com/apikey. The key stays in the service worker; the panel receives short-lived tokens only.</span>
+      </div>
+
+      <div class="field" id="field-openai-key">
+        <label>OPENAI API KEY (VOICE)</label>
+        <input type="password" id="input-openai-key" placeholder="Enter your OpenAI API key">
+        <span class="hint">Alternative voice provider — Realtime API (gpt-realtime-2.1). Get key at platform.openai.com</span>
+      </div>
+
+      <div class="field">
+        <label>VOICE MODEL</label>
+        <input type="text" id="input-voice-model" placeholder="gemini-live-duplex-1">
+        <span class="hint">google: gemini-live-duplex-1 (full-duplex, EN-optimized, no typed input) or gemini-live-1 (turn-based, typed input OK) · openai: gpt-realtime-2.1</span>
+      </div>
+
+      <div class="field">
+        <label>VOICE NAME / LANGUAGE</label>
+        <div class="field-row">
+          <input type="text" id="input-voice-name" placeholder="Fola" style="flex:1">
+          <input type="text" id="input-voice-language" placeholder="ru-RU" style="flex:1">
+        </div>
+        <span class="hint">google: preset voice name (default Fola) + BCP-47 language · openai: voice (alloy, verse, …)</span>
+      </div>
+
+      <div class="field" id="field-voice-wake-word">
+        <label>WAKE WORD ("Jevski" / "Джевски")</label>
+        <div class="field-row checkbox-row">
+          <input type="checkbox" id="input-voice-wake-word">
+          <label for="input-voice-wake-word">ПРИНИМАТЬ КОМАНДЫ ТОЛЬКО С ПРЕФИКСОМ</label>
+        </div>
+        <span class="hint">Когда включено, голосовые команды начинаются с «Джевски» / "Jevski" («Джевски, открой YouTube») — префикс обрезается, остальная диктовка игнорируется. Alt+Space в панели — старт/стоп микрофона.</span>
+      </div>
+
+      <details class="settings-details" id="voice-instruction-details">
+        <summary>VOICE INSTRUCTION</summary>
+        <div class="details-body">
+          <div class="field">
+            <label>VOICE INSTRUCTION (optional)</label>
+            <input type="text" id="input-voice-instruction" placeholder="Extra system instruction for the voice agent">
+            <span class="hint">Appended to Jevski's base voice prompt. The current page URL/title and a text excerpt are included automatically.</span>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- ── Tab: MCP ── -->
+    <div class="settings-pane" data-pane="mcp">
+      <div class="field">
+        <label>MCP SERVER</label>
+        <div class="field-row">
+          <input type="text" id="input-mcp-url" placeholder="http://localhost:8766" value="http://localhost:8766" style="flex:1">
+          <button id="btn-mcp-connect" type="button">CONNECT</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>TAILSCALE BRIDGE</label>
+        <div class="field-row checkbox-row">
+          <input type="checkbox" id="chk-mcp-tailscale">
+          <label for="chk-mcp-tailscale">РЕЖИМ УДАЛЁННОГО МОСТА</label>
+        </div>
+        <div id="mcp-tailscale-fields" style="display:none;margin-top:6px;flex-direction:column;gap:4px;">
+          <input type="text" id="input-mcp-ts-url" placeholder="http://vps.tailxxxx.ts.net:8766 or http://100.x.y.z:8766">
+          <input type="password" id="input-mcp-key" placeholder="MCP API key (blank = default local key)">
+          <span class="hint">On the remote host run: <code>npx -y jevski-mcp --tailscale</code> (or set <code>JEVSKI_API_KEY</code> for a custom key).</span>
+        </div>
+        <span class="hint" id="mcp-status">Not connected</span>
+      </div>
+
+      <details class="settings-details" id="mcp-prompt-details">
+        <summary>AGENT SETUP PROMPT</summary>
+        <div class="details-body">
+          <div id="mcp-start">
+            <span class="hint">paste this prompt into your agent (Claude / Cursor):</span>
+            <div class="mcp-cmd-row">
+              <code id="mcp-prompt">Configure the Jevski MCP server so you can control my browser tabs. Transport: stdio. Command: npx -y jevski-mcp. Once connected, list your tools and confirm the jev_* browser commands are available.</code>
+              <button id="btn-copy-mcp" type="button">COPY</button>
+            </div>
+            <span class="hint">manual: <code>npx -y jevski-mcp</code> · permanent (survives reboot): <code>npx -y jevski-mcp@latest --install-daemon</code> · from a repo clone: <code>node jev-mcp.js</code></span>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- ── Tab: SYS ── -->
+    <div class="settings-pane" data-pane="sys">
+      <div class="field">
+        <label>SKILL UPDATES</label>
+        <select id="input-skill-updates">
+          <option value="online">Online — refresh catalog from GitHub (24h)</option>
+          <option value="bundled">Bundled only — offline</option>
+        </select>
+        <span class="hint">Site skills refresh from the public catalog (github.com/zaharenok/jevski) without extension updates. Bundled skills always stay as the fallback — offline still works.</span>
+      </div>
+
+      <div class="sys-actions">
+        <button id="btn-open-guide" type="button">OPEN GUIDE</button>
+        <button id="btn-sys-logs" type="button">EXECUTION LOGS 📜</button>
+        <button id="btn-sys-dom" type="button">DOM SNAPSHOT</button>
+        <button id="btn-clear-history" type="button">CLEAR HISTORY</button>
       </div>
     </div>
 
-    <div id="settings-actions">
-      <button class="save" id="btn-save-settings">SAVE</button>
-      <button id="btn-close-settings">CLOSE</button>
-      <button id="btn-open-guide">GUIDE</button>
-      <button id="btn-clear-history">CLEAR HISTORY</button>
+    <!-- Sticky footer: SAVE / CLOSE always visible (v0.2.130) -->
+    <div id="settings-footer">
+      <div id="settings-status"></div>
+      <div class="footer-btns">
+        <button class="save" id="btn-save-settings" type="button">SAVE</button>
+        <button id="btn-close-settings" type="button">CLOSE</button>
+      </div>
     </div>
-
-    <div id="settings-status"></div>
   </div>
 
   <!-- Voice Overlay (duplex voice session, v0.2.93) -->
