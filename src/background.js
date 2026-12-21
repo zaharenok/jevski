@@ -3258,7 +3258,11 @@ async function prepareScene(parsed,tabId) {
     scene = await goalModel(async()=>{
       const reply = await callZaiAPI([
         {role:'system',content:JevScene.prompt},
-        {role:'user',content:JSON.stringify({task,mode,previous:mode==='STRICT'?undefined:previous})}
+        {role:'user',content:JSON.stringify({
+          task, mode,
+          previous: mode === 'STRICT' ? undefined : previous,
+          ...(parsed.priorGoal ? { previousGoal: parsed.priorGoal, continuationHint: 'The user already drew previousGoal on this canvas. If task asks to add/extend/continue, draw ONLY the new additions positioned naturally relative to the existing drawing.' } : {})
+        })}
       ],{...settings,maxTokens:4000},{json:true});
       // Models wrap or slightly malform scene JSON — coerce repairs common
       // deviations (nested wrappers, tool synonyms, named colors, {x,y} points)
@@ -3587,6 +3591,7 @@ async function tryAutoDrawingCommand(state) {
     state.running = false;
     return true;
   }
+  if (state.priorGoal) parsed = { ...parsed, priorGoal: state.priorGoal };
   parsed = await prepareDrawing(parsed, state.tabId);
   if (!state.running) return true;
   if (parsed.clarify) {
@@ -5768,7 +5773,9 @@ async function runOneCallStep(state, dom, ctx) {
       selectedRegion: state.selectedRegion || null,
       oscWarn: state.oscWarn === true,
       includeText: includeTextSent,
-      questionGoal: isQuestionGoal(state.goal)
+      questionGoal: isQuestionGoal(state.goal),
+      priorGoal: state.priorGoal || null,
+      priorAnswer: state.priorAnswer || null
     });
     const settings = ocSettings || await Storage.getSettings();
     // Plain-text call (no response_format): the compact DSL is the
@@ -7862,6 +7869,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const priorGoal = (Array.isArray(msgHistory)
             ? [...msgHistory].reverse().find(m => m && m.role === 'user' && m.content && String(m.content).trim() !== String(goal).trim())?.content
             : null) || null;
+          const priorAnswer = (Array.isArray(msgHistory)
+            ? [...msgHistory].reverse().find(m => m && m.role === 'assistant' && m.content)?.content
+            : null) || null;
           let activeTab;
 
           // Use specific tab if provided, otherwise active tab
@@ -7933,6 +7943,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             sendResponse({ success: false, error: 'No active tab' });
             break;
           }
+          // Starting from a blank New Tab (chrome://newtab, about:blank):
+          // instead of refusing with RESTRICTED_URL_ERROR, navigate the tab to
+          // a real working surface (Excalidraw for drawing goals, Google search
+          // for web goals) so the user can launch tasks directly from New Tab.
+          const isBlankNewTab = /^(?:chrome|edge|brave|vivaldi|opera):\/\/newtab\/?$|^about:(?:blank|newtab)\/?$/i.test(String(activeTab.url || ''));
+          if (!navigated && !fastGate && isBlankNewTab) {
+            const targetUrl = (typeof JevScene !== 'undefined' && JevScene.parse(goal))
+              ? 'https://excalidraw.com/'
+              : ('https://www.google.com/search?q=' + encodeURIComponent(goal));
+            try {
+              await chrome.tabs.update(activeTab.id, { url: targetUrl, active: true });
+              navigatedUrl = targetUrl;
+              navigatedSite = registrableHost(targetUrl);
+              navigated = true;
+            } catch (e) {
+              console.warn('[BG] New-tab auto-navigate failed:', e.message);
+            }
+          }
           // Skip restricted check for freshly navigated tabs (they start at chrome://newtab)
           if (!navigated && !fastGate && isRestrictedUrl(activeTab.url)) {
             sendResponse({ success: false, error: RESTRICTED_URL_ERROR });
@@ -7958,7 +7986,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const runState = {
             running: true, tabId: activeTab.id,
             goal: (typeof effectiveGoal !== 'undefined' && effectiveGoal) ? effectiveGoal : goal,
-            maxSteps, step: 0, history: [], priorGoal,
+            maxSteps, step: 0, history: [], priorGoal, priorAnswer,
             // VIS-03: circled region rides with the goal into every decision
             // (TypeSafe state.selected_region) and the final text answer.
             selectedRegion: (msgRegion && typeof msgRegion === 'object') ? msgRegion : null,

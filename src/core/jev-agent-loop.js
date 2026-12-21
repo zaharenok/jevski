@@ -188,7 +188,7 @@
   ].join('\n');
 
   function buildOneCallMessages(opts = {}) {
-    const { goal, dom, history, notes, skills, siteHints, selectedRegion, oscWarn } = opts;
+    const { goal, dom, history, notes, skills, siteHints, selectedRegion, oscWarn, priorGoal, priorAnswer } = opts;
     const actions = actionsOf(dom);
     const sc = dom && dom.scroll;
     const vp = (dom && dom.h) || 0;
@@ -202,6 +202,12 @@
 
     const user = [];
     user.push('GOAL: ' + clip(goal || '', 500));
+    if (priorGoal) {
+      const prevLine = `PREVIOUS TURN: user asked "${qsafe(priorGoal, 180)}"` +
+        (priorAnswer ? ` -> result: "${qsafe(priorAnswer, 200)}"` : '') +
+        '. If GOAL is a follow-up or continuation, build on the current page state rather than starting over.';
+      user.push(prevLine);
+    }
     user.push('URL: ' + clip(dom && dom.url, 200));
     if (dom && dom.title) user.push('TITLE: ' + clip(dom.title, 120));
     if (wantText) {
