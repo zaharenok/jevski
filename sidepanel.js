@@ -50,6 +50,7 @@
   const inputSkillUpdates = document.getElementById('input-skill-updates');
   const inputLlmProvider = document.getElementById('input-llm-provider');
   const inputModel = document.getElementById('input-model');
+  const inputEscalationModel = document.getElementById('input-escalation-model');
   const inputApiBaseUrl = document.getElementById('input-api-base-url');
   const inputRelayUrl = document.getElementById('input-relay-url');
   const btnLoadModels = document.getElementById('btn-load-models');
@@ -57,7 +58,7 @@
   // Provider → default API base URL (v0.2.59: explicit provider, no auto;
   // switching the provider rewrites the URL field, VALIDATE + MODELS checks
   // the key against that provider and loads its models)
-  const PROVIDER_URLS = { zai: 'https://api.z.ai/api/coding/paas/v4', commandcode: 'https://api.commandcode.ai/provider/v1', opencode: 'https://opencode.ai/inference/go' };
+  const PROVIDER_URLS = { zai: 'https://api.z.ai/api/coding/paas/v4', commandcode: 'https://api.commandcode.ai/provider/v1', opencode: 'https://opencode.ai/inference/go', local: 'http://localhost:11434/v1' };
   const KEY_MASK = '••••••••';
   function providerUrlFor(provider, stored) {
     const known = Object.values(PROVIDER_URLS);
@@ -65,8 +66,13 @@
     return PROVIDER_URLS[provider] || PROVIDER_URLS.zai;
   }
   function providerKeyInput(provider) { return provider === 'commandcode' ? inputCmdKey : (provider === 'opencode' ? inputOcKey : inputZaiKey); }
-  function providerLabel(provider) { return provider === 'commandcode' ? 'Command Code' : (provider === 'opencode' ? 'OpenCode Go' : 'z.ai'); }
-  function selectedProvider() { return ['zai', 'commandcode', 'opencode'].includes(inputLlmProvider.value) ? inputLlmProvider.value : 'zai'; }
+  function providerLabel(provider) {
+    if (provider === 'commandcode') return 'Command Code';
+    if (provider === 'opencode') return 'OpenCode Go';
+    if (provider === 'local') return 'Local model server';
+    return 'z.ai';
+  }
+  function selectedProvider() { return ['zai', 'commandcode', 'opencode', 'local'].includes(inputLlmProvider.value) ? inputLlmProvider.value : 'zai'; }
 
   // ── Tabs Panel ──
   const tabsPanel = document.getElementById('tabs-panel');
@@ -448,10 +454,15 @@
       if (settingsResp.success) {
         const s = settingsResp.settings;
         inputModel.value = s.model || 'glm-4-flash';
-        const prov = selectedProvider();
+        // Restore the STORED provider (v0.2.92 regression: reading the select's
+        // own DOM value here never restored anything, so a saved
+        // commandcode/opencode/local choice was rewritten back to zai on save).
+        const prov = ['zai', 'commandcode', 'opencode', 'local'].includes(s.llmProvider) ? s.llmProvider : selectedProvider();
         inputLlmProvider.value = prov;
         inputApiBaseUrl.value = providerUrlFor(prov, s.apiBaseUrl || '');
         inputRelayUrl.value = s.relayUrl || '';
+        // Escalation model (osmodive): stronger chat model for stuck auto runs
+        if (inputEscalationModel) inputEscalationModel.value = s.escalationModel || '';
         // Voice settings (v0.2.93)
         if (inputVoiceProvider) {
           inputVoiceProvider.value = s.voiceProvider === 'openai' ? 'openai' : 'google';
@@ -519,6 +530,7 @@
           apiBaseUrl: inputApiBaseUrl.value.trim(),
           relayUrl: inputRelayUrl.value.trim(),
           llmProvider: selectedProvider(), // no auto (v0.2.59)
+          ...(inputEscalationModel ? { escalationModel: inputEscalationModel.value.trim() } : {}),
           ...(inputVoiceProvider ? {
             voiceProvider: inputVoiceProvider.value === 'openai' ? 'openai' : 'google',
             voiceModel: inputVoiceModel.value.trim(),
@@ -561,8 +573,9 @@
         userInput.focus();
       }, 1000);
 
-      // Auto-fetch models if an LLM key was saved
-      if (keys.zaiKey || inputZaiKey.value || keys.cmdKey || inputCmdKey.value || keys.ocKey || inputOcKey.value) {
+      // Auto-fetch models if an LLM key was saved (local needs none — its
+      // VALIDATE + MODELS works against a bare localhost server)
+      if (keys.zaiKey || inputZaiKey.value || keys.cmdKey || inputCmdKey.value || keys.ocKey || inputOcKey.value || inputLlmProvider.value === 'local') {
         fetchModels();
       }
     } catch (err) {

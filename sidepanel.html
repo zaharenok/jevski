@@ -300,8 +300,9 @@
         <option value="zai">z.ai</option>
         <option value="commandcode">Command Code</option>
         <option value="opencode">OpenCode Go</option>
+        <option value="local">Local (Ollama / LM Studio)</option>
       </select>
-      <span class="hint">Explicit choice — no auto. Selecting a provider rewrites the API BASE URL below; then press VALIDATE + MODELS to check the key. Jevski relay (if set) always takes priority.</span>
+      <span class="hint">Explicit choice — no auto. Selecting a provider rewrites the API BASE URL below; then press VALIDATE + MODELS to check the key. Jevski relay (if set) always takes priority. Local needs no key — just a running Ollama/LM Studio server.</span>
     </div>
 
     <div class="field">
@@ -313,12 +314,18 @@
       <span class="hint">Checks the selected provider's key, then shows the model list.</span>
     </div>
 
+    <div class="field">
+      <label>ESCALATION MODEL (optional)</label>
+      <input type="text" id="input-escalation-model" placeholder="auto — provider default">
+      <span class="hint">Stronger chat model used when an auto run gets stuck (oscillation recovery / 2 steps with no page change). Empty = provider default: glm-5.4 (z.ai, OpenCode Go) or z-ai/glm-5.4 (Command Code). Used for resolver and answer steps of the next decision only.</span>
+    </div>
+
 
 
     <div class="field">
       <label>API BASE URL (follows provider)</label>
       <input type="text" id="input-api-base-url" placeholder="https://api.z.ai/api/coding/paas/v4">
-      <span class="hint">z.ai: api.z.ai/api/coding/paas/v4 · Command Code: api.commandcode.ai/provider/v1 · OpenCode: opencode.ai/inference/go — switches automatically with the provider above</span>
+      <span class="hint">z.ai: api.z.ai/api/coding/paas/v4 · Command Code: api.commandcode.ai/provider/v1 · OpenCode: opencode.ai/inference/go · Local: localhost:11434/v1 — switches automatically with the provider above</span>
     </div>
 
     <div class="field">
