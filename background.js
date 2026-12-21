@@ -3,7 +3,7 @@
  * Routes messages, orchestrates TypeSafe + z.ai APIs, manages side panel.
  */
 
-importScripts('site-profiles.js', 'jev-visual.js', 'jev-p12-checks.js', 'drawing-plan.js', 'jev-goal.js', 'jev-benchmark.js', 'jev-task.js', 'jev-scene.js', 'jev-guards.js', 'jev-fastpath.js', 'jev-run-pool.js'); // SITE_PROFILES + matchSiteProfile; JevVisual (VIS-01..03); P1.2 checks + submit guard; FAST matchFastCommand; parallel auto-run pool (≤3 tabs + per-tab queue)
+importScripts('site-profiles.js', 'jev-visual.js', 'jev-p12-checks.js', 'drawing-plan.js', 'jev-goal.js', 'jev-benchmark.js', 'jev-task.js', 'jev-scene.js', 'jev-guards.js', 'jev-fastpath.js', 'jev-run-pool.js', 'jev-agent-loop.js'); // SITE_PROFILES + matchSiteProfile; JevVisual (VIS-01..03); P1.2 checks + submit guard; FAST matchFastCommand; parallel auto-run pool (≤3 tabs + per-tab queue); JevAgentLoop one-call engine
 // Skills modules are authored as separate files; load each independently so a
 // missing module cannot prevent service-worker startup.
 for (const skillModule of ['jev-skills.js', 'jev-skill-store.js', 'jev-skill-import.js', 'jev-skill-learning.js', 'jev-skill-runtime.js']) {
@@ -117,6 +117,9 @@ const Storage = {
         confirmActions: true,
         apiBaseUrl: 'https://api.z.ai/api/coding/paas/v4',
         llmProvider: 'zai',
+        // One-call agent engine (JevAgentLoop): 'onecall' | 'systemone' —
+        // routing resolved per step by resolveAgentEngine()
+        agentEngine: 'onecall',
         cmdModel: 'z-ai/glm-5.3-flash',
         // Escalation (osmodive): stronger chat model for stuck auto runs —
         // empty = provider default (glm-5.4 / z-ai/glm-5.4 on Command Code)
@@ -146,6 +149,7 @@ const Storage = {
         confirmActions: true,
         apiBaseUrl: 'https://api.z.ai/api/coding/paas/v4',
         llmProvider: 'zai',
+        agentEngine: 'onecall',
         cmdModel: 'z-ai/glm-5.3-flash',
         escalationModel: '',
         voiceProvider: 'google',
@@ -554,6 +558,15 @@ function opencodeActive(keys, settings) {
 // silently take over) and needs no key at all.
 function localActive(keys, settings) {
   return resolveLLMProvider(keys, settings) === 'local';
+}
+// Auto-loop decision engine (JevAgentLoop): 'onecall' = one chat-LLM call
+// plans up to 4 sequential actions; 'systemone' = the classic TypeSafe chain.
+// Default 'onecall' for every chat provider (zai/opencode/commandcode/local —
+// getEffectiveKeys synthesizes zaiKey for all of them); explicit
+// agentEngine:'systemone' or a missing chat key falls back to System One.
+function resolveAgentEngine(keys, settings) {
+  if (settings && settings.agentEngine === 'systemone') return 'systemone';
+  return keys && keys.zaiKey ? 'onecall' : 'systemone';
 }
 // Base URL for the local provider: the stored URL is respected unless it is a
 // stale remote provider default (provider switched before the URL field
@@ -5549,6 +5562,306 @@ function urlOriginOf(u) {
   } catch { return ''; }
 }
 
+// ── One-call agent step (JevAgentLoop) ──
+// ONE chat-LLM call replaces the TypeSafe chain (buildTypesafeRequest →
+// callTypesafeAPI → resolveElementByText → callZaiTextHelper): the model plans
+// 1-4 sequential actions and names field values itself; the batch executes
+// immediately, stopping on the first failed/ineffective step, navigation,
+// oscillation or user Stop. Every batch step lands in state.history +
+// AUTO_EXECUTE_STEP like a normal step. Returns a directive for the loop:
+//   'continue' — step handled, next iteration (fresh snapshot, fresh decision)
+//   'break'    — stop the run (stopReason already set)
+//   'fallback' — engine unavailable/parse failed → run the System One path
+async function runOneCallStep(state, dom, ctx) {
+  const ocStart = Date.now();
+  // escalateModel handling: a chat model escalates this call's model; a
+  // System One 'jev…' model is meaningless for a chat completion — ignore it.
+  let ocSettings = ctx.settings || null;
+  if (ctx.escalateModel && !/^jev/i.test(ctx.escalateModel)) {
+    ocSettings = { ...(ocSettings || {}), model: ctx.escalateModel };
+  }
+  let oc = null;
+  try {
+    const messages = JevAgentLoop.buildOneCallMessages({
+      goal: state.goal,
+      dom,
+      history: state.history,
+      skills: ctx.skillPayload !== undefined ? ctx.skillPayload : buildSkillPayload(ctx.skillContext),
+      siteHints: ctx.siteHints !== undefined ? ctx.siteHints : (typeof matchSiteProfile === 'function' ? (matchSiteProfile(dom.url)?.hints || null) : null),
+      selectedRegion: state.selectedRegion || null,
+      oscWarn: state.oscWarn === true
+    });
+    const raw = await callZaiAPI(messages, ocSettings || await Storage.getSettings(), { json: true });
+    if (!state.running) return { directive: 'break' }; // stopped while thinking
+    oc = JevAgentLoop.parseOneCallResponse(raw && raw.content, dom);
+    if (oc) {
+      JevLog('ONECALL', `plan: ${oc.actions.length} action(s)${oc.done ? ' +done' : ''}${oc.blocked ? ' +blocked' : ''}`,
+        { thought: oc.thought || undefined, ms: JevLogDuration(ocStart) });
+    }
+  } catch (err) {
+    if (JevGuards.isFatalProviderError(err)) throw err; // outer per-step catch stops the run
+    console.warn('[BG] One-call engine error:', err.message);
+  }
+  if (!oc) return { directive: 'fallback' };
+  state.oscWarn = false; // the warning applied to exactly this prompt
+
+  // Page-change measurement — same semantics as the System One path: a
+  // SCROLL step's verdict comes from the deferred content measurement.
+  let pageChanged;
+  if (state.lastExecutedOp === 'SCROLL' && state.scrollEffectNext !== undefined) {
+    pageChanged = state.scrollEffectNext;
+    state.scrollEffectNext = undefined;
+  } else if (state.prevFingerprint !== undefined) {
+    pageChanged = lastFingerprint !== state.prevFingerprint;
+  } else {
+    pageChanged = true; // First step always counts
+  }
+  if (shouldEscalateAuto(state, pageChanged)) await escalateAutoModel(state);
+
+  // Google search contract — the same hard rules the System One path
+  // enforces: DONE needs verified results, and before submission only the
+  // search field/submit may be touched.
+  if (ctx.goalSearchMode && isGoogleSearchUrlFor(ctx.searchUrlNow)) {
+    if (oc.done && (!ctx.googleReady || ctx.googleReady.evidence?.status !== 'ready')) {
+      const expected = state.expectedQuery || googleGoalQueryFor(state.goal, state.taskAnalysis) || state.goal;
+      recordAutoSearchStop(state, 'BLOCKED', `Google search not confirmed for «${expected}»`, 'no_progress');
+      return { directive: 'break' };
+    }
+    if (!state.searchSubmitted && !ctx.googleReady && oc.actions.length) {
+      const snapActions = domActions(dom);
+      const allowed = oc.actions.every(a => {
+        if (a.node == null) return false;
+        const el = snapActions.find(e => e.node === a.node && e.kind === a.kind);
+        return (a.kind === 'fill' && el?.isSearchInput) ||
+          (a.kind === 'click' && (el?.isSearchInput || el?.isSubmit));
+      });
+      if (!allowed) {
+        recordAutoSearchStop(state, 'BLOCKED', 'На странице Google до отправки поиска разрешены только поле и кнопка поиска.', 'no_progress');
+        return { directive: 'break' };
+      }
+    }
+  }
+
+  // Oscillation bookkeeping — one entry per STEP (the whole batch is one
+  // step), so the A,B,A detectors keep their System One cadence.
+  state.stateKeyHistory = state.stateKeyHistory || [];
+  state.stateKeyHistory.push(computeStateKey(dom));
+  state.urlHistory = state.urlHistory || [];
+  state.urlHistory.push(dom.url || '');
+  const skH = state.stateKeyHistory, uH = state.urlHistory;
+  const skOsc = skH.length >= 3 && skH[skH.length - 1] === skH[skH.length - 3];
+  const urlOsc = uH.length >= 3 && uH[uH.length - 1] === uH[uH.length - 3] && uH[uH.length - 1] !== uH[uH.length - 2];
+  if (skOsc || urlOsc) {
+    if (!state.oscRecovered) {
+      state.oscRecovered = true;
+      state.oscWarn = true;
+      JevLog('AUTO', 'one-call oscillation — recovery attempt', { step: state.step });
+      emitAutoProgress(state, { operation: 'NOTE', explanation: '↺ цикление — попытка выхода: модели дана подсказка идти вглубь' });
+      await escalateAutoModel(state); // first exit from oscillation → escalate (once per run)
+      return { directive: 'continue' };
+    }
+    console.log('[BG] One-call: oscillation detected, stopping');
+    state.history.push({ step: state.step, operation: 'NOTE', explanation: skOsc ? 'Oscillating actions — the page keeps returning to the same state' : 'Oscillating navigation — page keeps returning to the same URL', executed: false, done: true, timestamp: Date.now() });
+    state.stopReason = skOsc ? 'oscillation' : 'oscillation_url';
+    return { directive: 'break' };
+  }
+
+  // Terminal decisions
+  if (oc.done) {
+    // Subtask progression mirrors System One DONE: a confirmed non-final
+    // stage advances instead of ending the run.
+    if (ctx.subtaskIndex < ctx.subtasks.length - 1 && !isQuestionGoal(state.goal)) {
+      ctx.subtaskIndex++;
+      console.log(`[BG] One-call: subtask ${ctx.subtaskIndex}/${ctx.subtasks.length} done → next:`, ctx.subtasks[ctx.subtaskIndex]);
+      state.history.push({ step: state.step, operation: 'DONE', target: null, explanation: `Этап выполнен (${ctx.subtaskIndex}/${ctx.subtasks.length}): ${oc.thought || 'confirmed'}`, executed: true, pageChanged, timestamp: Date.now() });
+      try {
+        chrome.runtime.sendMessage({
+          type: 'AUTO_EXECUTE_STEP', step: 0, operation: 'SUBTASK', target: null,
+          explanation: `subtask ${ctx.subtaskIndex + 1}/${ctx.subtasks.length}: ${ctx.subtasks[ctx.subtaskIndex]}`,
+          executed: true, error: null, value: null, confidence: 1, durationMs: null
+        }).catch(() => {});
+      } catch {}
+      state.lastActionExecuted = false;
+      return { directive: 'continue' };
+    }
+    if (oc.answer) state.oneCallAnswer = oc.answer; // consumed by the finish flow (no extra text call)
+    state.history.push({ step: state.step, operation: 'DONE', target: null, explanation: oc.thought || 'All requirements satisfied', executed: true, pageChanged, done: true, timestamp: Date.now() });
+    state.stopReason = 'done';
+    console.log('[BG] One-call: DONE —', oc.thought || 'goal satisfied');
+    return { directive: 'break' };
+  }
+  if (oc.blocked) {
+    state.history.push({ step: state.step, operation: 'BLOCKED', target: null, explanation: oc.thought || 'No supported operation can progress', executed: false, pageChanged, done: true, timestamp: Date.now() });
+    state.stopReason = 'blocked';
+    console.log('[BG] One-call: BLOCKED —', oc.thought || 'no progress possible');
+    return { directive: 'break' };
+  }
+
+  // ── Execute the batch ──
+  const snapOrigin = urlOriginOf(dom.url);
+  const snapActions = domActions(dom);
+  state.prevFingerprint = lastFingerprint;
+  let scrolled = false;
+  for (let bi = 0; bi < oc.actions.length; bi++) {
+    const act = oc.actions[bi];
+    const actStart = Date.now();
+    // Stop wins between batch steps — never execute after it.
+    if (!state.running) return { directive: 'break' };
+    if (bi > 0) {
+      // Extra batch steps are real steps: spend the budget BEFORE executing.
+      // The first step was already accounted by the while-condition.
+      if (state.step >= state.maxSteps) break;
+      state.step++;
+    }
+
+    // Fresh-tab + origin guard before EVERY batch step: a click that
+    // navigated invalidates the remaining node ids (stale ids hit the
+    // WRONG element on a foreign page).
+    const tabNow = await chrome.tabs.get(state.tabId).catch(() => null);
+    if (!tabNow || isRestrictedUrl(tabNow.url)) {
+      console.log('[BG] One-call: tab gone/restricted before execute, stopping');
+      state.stopReason = state.stopReason || (tabNow ? 'restricted' : 'no_dom');
+      return { directive: 'break' };
+    }
+    const nowOrigin = urlOriginOf(tabNow.url);
+    if (snapOrigin && nowOrigin && snapOrigin !== nowOrigin) {
+      if (bi === 0) {
+        console.log('[BG] One-call: tab origin changed during decision — re-deciding');
+        state.history.push({ step: state.step, operation: 'NOTE', explanation: 'Вкладка ушла с исходного сайта во время решения — переснимаю и решаю заново.', executed: false, timestamp: Date.now() });
+        return { directive: 'continue' };
+      }
+    }
+    // Mid-batch navigation — ANY URL change (route, query, reload) invalidates
+    // the remaining steps' page assumptions: cancel the rest of the batch.
+    if (bi > 0 && String(dom.url || '') !== String(tabNow.url || '')) {
+      console.log('[BG] One-call: batch stopped — page navigated mid-batch');
+      state.history.push({ step: state.step, operation: 'NOTE', explanation: 'Страница перезагрузилась после действия — остаток батча отменён, переснимаю.', executed: false, timestamp: Date.now() });
+      break;
+    }
+
+    // Map the validated step onto the executor's action shape.
+    const action = { node: act.node, kind: act.kind };
+    if (act.kind === 'fill') { action.value = act.value; action.submit = act.submit !== false; }
+    else if (act.kind === 'select') action.value = act.value;
+    else if (act.kind === 'scroll') action.delta = act.delta || undefined;
+    else if (act.kind === 'key') action.key = act.key;
+    const elMeta = act.node != null ? snapActions.find(e => e.node === act.node && e.kind === act.kind) : null;
+    const stepLog = {
+      step: state.step,
+      operation: act.kind === 'fill' ? 'TYPE_TEXT' : act.kind === 'select' ? 'SELECT' : act.kind === 'scroll' ? 'SCROLL' : act.kind === 'key' ? 'KEYPRESS' : 'CLICK',
+      target: elMeta?.id ?? act.node ?? null,
+      explanation: oc.actions.length > 1 ? `[${bi + 1}/${oc.actions.length}] ${oc.thought || act.kind}` : (oc.thought || undefined),
+      timestamp: Date.now(),
+      pageChanged: bi === 0 ? pageChanged : null // mid-batch effects measured next iteration
+    };
+    if (elMeta?.label) stepLog.label = elMeta.label;
+
+    const execResult = await executeActionOnTab(state.tabId, action);
+    const stepOk = execResult.success && execResult.verified !== false;
+    stepLog.executed = stepOk;
+    stepLog.error = execResult.error ||
+      (execResult.verified === false ? 'step had no effect: value/checked unchanged (verified=false)' : null);
+    if (execResult.actualValue != null) stepLog.actualValue = execResult.actualValue;
+    if (execResult.beforeChecked != null) stepLog.beforeChecked = execResult.beforeChecked;
+    if (execResult.afterChecked != null) stepLog.afterChecked = execResult.afterChecked;
+    stepLog.durationMs = Date.now() - actStart;
+    // Auto-mode contract: a submitted fill carries Enter (submit defaults to
+    // true — the model sets false explicitly on mid-batch fills).
+    if (act.kind === 'fill' && action.submit) stepLog.submitted = true;
+
+    state.history.push(stepLog);
+    JevLog('ONECALL', `batch ${bi + 1}/${oc.actions.length}: ${stepLog.operation} → ${stepOk ? 'ok' : 'failed: ' + (stepLog.error || '?')}`,
+      { ms: stepLog.durationMs, target: stepLog.target });
+
+    // Stage 1: remember the exact typed/submitted query for Google checks.
+    if (stepOk && ctx.goalSearchMode && isGoogleSearchUrlFor(ctx.searchUrlNow)) {
+      if (act.kind === 'fill' && elMeta?.isSearchInput) {
+        const entered = typeof act.value === 'string' ? act.value.trim() : '';
+        if (entered) {
+          state.expectedQuery = entered;
+          state.searchSubmitted = !!action.submit;
+          stepLog.expectedQuery = entered;
+        }
+      } else if (act.kind === 'click' && elMeta?.isSubmit) {
+        const entered = googleQueryFromDomInput(dom, elMeta.formNode);
+        if (entered) {
+          state.expectedQuery = entered;
+          state.searchSubmitted = true;
+          stepLog.expectedQuery = entered;
+        }
+      }
+    }
+
+    // Repeated identical action — same guard as the System One path.
+    const prev = state.history[state.history.length - 2];
+    if (JevGuards.isRepeatedAction(prev, stepLog)) {
+      console.log('[BG] One-call: repeated identical action, stopping');
+      stepLog.done = true;
+      stepLog.explanation = 'Repeated the same action without progress';
+      state.stopReason = 'no_progress';
+      return { directive: 'break' };
+    }
+    // 3 consecutive no-change steps = loop (mid-batch entries carry null and
+    // never count toward it).
+    const last3 = state.history.slice(-3);
+    if (last3.length >= 3 && last3.every(h => h.pageChanged === false)) {
+      console.log('[BG] One-call: loop detected (3 steps, no page change), stopping');
+      stepLog.done = true;
+      stepLog.explanation = 'Loop detected: 3 consecutive steps with no page change';
+      state.stopReason = 'loop';
+      return { directive: 'break' };
+    }
+
+    // Panel + MCP SSE progress for every batch step
+    try {
+      chrome.runtime.sendMessage({
+        type: 'AUTO_EXECUTE_STEP',
+        step: state.step,
+        operation: stepLog.operation,
+        target: stepLog.target,
+        explanation: stepLog.explanation || '',
+        executed: stepLog.executed,
+        error: stepLog.error || null,
+        value: act.kind === 'fill' ? (act.value ?? null) : null,
+        confidence: null,
+        durationMs: stepLog.durationMs,
+        skills: state.skillSummary || summarizeSkillContext(ctx.skillContext)
+      }).catch(() => {});
+    } catch {}
+    try {
+      await fetch(`${MCP_URL}/api/result`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${MCP_KEY}` },
+        body: JSON.stringify({ id: -state.step, result: { type: 'step', sessionId: state.sessionId, step: state.step, operation: stepLog.operation, target: stepLog.target, explanation: stepLog.explanation || '', executed: stepLog.executed, durationMs: stepLog.durationMs, skills: state.skillSummary || summarizeSkillContext(ctx.skillContext) } })
+      }).catch(() => {});
+    } catch {}
+
+    // A failed or ineffective step ends the batch immediately — the loop
+    // re-decides on the current page state next iteration.
+    if (!stepOk) {
+      console.log('[BG] One-call: batch step failed — stopping batch');
+      break;
+    }
+    state.lastExecutedOp = stepLog.operation;
+    if (stepLog.operation === 'SCROLL') scrolled = true;
+  }
+
+  state.lastActionExecuted = true;
+  // SCROLL lazy content needs a beat to render — measure the content effect
+  // for the NEXT step's pageChanged (same contract as the System One path).
+  if (scrolled) {
+    await new Promise(r => setTimeout(r, SCROLL_SETTLE_MS));
+    const preKey = domContentKey(dom);
+    const fresh = await getDOMSnapshot(state.tabId, { force: true });
+    if (fresh?.success && fresh.dom) {
+      state.scrollEffectNext = domContentKey(fresh.dom) !== preKey;
+      console.log('[BG] One-call scroll:', state.scrollEffectNext ? 'new content loaded' : 'no new content');
+    }
+  }
+  await waitForPageLoad(state.tabId, 5000);
+  return { directive: 'continue' };
+}
+
 async function autoExecuteLoop(state) {
   JevLog('AUTO', 'run start', { goal: state.goal, tab: state.tabId, maxSteps: state.maxSteps, model: state.model || undefined });
   const runStart = Date.now();
@@ -5931,7 +6244,9 @@ async function autoExecuteLoop(state) {
 
       // 3. Call TypeSafe
       const keys = await Storage.getEffectiveKeys();
-      if (!keys.typesafeKey) {
+      // One-call engine (default) needs only a chat key; the System One path
+      // additionally requires a TypeSafe key (checked again on fallback).
+      if (!keys.typesafeKey && resolveAgentEngine(keys, await Storage.getSettings()) !== 'onecall') {
         console.log('[BG] Auto-execute: no TypeSafe key, stopping');
         state.stopReason = 'no_keys';
         break;
@@ -5948,6 +6263,34 @@ async function autoExecuteLoop(state) {
         state.escalated = false;
         escalateModel = state.escalationModel || null;
       }
+
+      // ── One-call agent engine (JevAgentLoop) ──
+      // One chat-LLM call plans up to 4 sequential actions and names the
+      // field values itself; the batch executes immediately. Any parse or
+      // engine failure falls through to the System One chain below.
+      if (resolveAgentEngine(keys, await Storage.getSettings()) === 'onecall') {
+        const ocCtx = {
+          settings: null, // runOneCallStep fetches fresh settings for the call
+          skillContext,
+          escalateModel,
+          googleReady,
+          goalSearchMode,
+          searchUrlNow,
+          subtasks,
+          subtaskIndex
+        };
+        const ocRes = await runOneCallStep(state, dom, ocCtx);
+        subtaskIndex = ocCtx.subtaskIndex; // advanced when a stage confirmed done
+        if (ocRes.directive === 'break') break;
+        if (ocRes.directive === 'continue') continue;
+        if (!keys.typesafeKey) {
+          console.log('[BG] Auto-execute: one-call fallback but no TypeSafe key, stopping');
+          state.stopReason = 'no_keys';
+          break;
+        }
+        console.log('[BG] One-call unavailable — System One fallback');
+      }
+
       let tsPayload = buildTypesafeRequest(dom, state.goal, state.history, state.taskAnalysis, curSubtask, skillContext, { oscWarn: state.oscWarn === true, selectedRegion: state.selectedRegion || null });
       if (escalateModel && /^jev/i.test(escalateModel)) tsPayload = { ...tsPayload, model: escalateModel };
       state.oscWarn = false; // the warning applies to exactly one decision
@@ -6417,6 +6760,32 @@ async function autoExecuteLoop(state) {
   // generate a text answer from the final page state
   let answerText = state.fatalError ? `⚠ ${state.fatalError}` : null;
   if ((isQuestionGoal(state.goal) || isReadonlyInfoGoal(state.goal)) && !state.searchFailure && !cancelledByUser && !state.fatalError) {
+    if (state.oneCallAnswer) {
+      // One-call engine answered inline (answer field on its done decision) —
+      // reuse it, no extra text-model round trip.
+      answerText = state.oneCallAnswer;
+      JevLog('ANSWER', 'one-call answer reused', { preview: String(answerText || '').slice(0, 120) });
+      try {
+        chrome.runtime.sendMessage({
+          type: 'AUTO_EXECUTE_STEP',
+          step: 0,
+          operation: 'ANSWER',
+          target: null,
+          explanation: answerText,
+          executed: true,
+          value: null,
+          confidence: null,
+          durationMs: null
+        }).catch(() => {});
+      } catch {}
+      try {
+        await fetch(`${MCP_URL}/api/result`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${MCP_KEY}` },
+          body: JSON.stringify({ id: 0, result: { type: 'answer', sessionId: state.sessionId, content: answerText } })
+        }).catch(() => {});
+      } catch {}
+    } else {
     JevLog('ANSWER', 'question goal — generating text answer');
     try {
       await waitForPageLoad(state.tabId, 5000);
@@ -6474,6 +6843,7 @@ async function autoExecuteLoop(state) {
       }
     } catch (e) {
       console.warn('[BG] Question answer generation failed:', e.message);
+    }
     }
   }
 
