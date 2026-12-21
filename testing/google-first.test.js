@@ -40,8 +40,8 @@ vm.createContext(ctx);
 // The pool module is normally importScripts'd — load it the same way (as a
 // vm-context global) before background.js, mirroring the service worker.
 vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '..', 'src', 'core', 'jev-run-pool.js'), 'utf8'), ctx);
-vm.runInContext(code + '\n;globalThis.__x = { wantsGoogleFirst, explicitGoogleSearch };', ctx);
-const { wantsGoogleFirst } = ctx.__x;
+vm.runInContext(code + '\n;globalThis.__x = { wantsGoogleFirst, explicitGoogleSearch, navTargetFromGoal, siteHasNamedDomain };', ctx);
+const { wantsGoogleFirst, navTargetFromGoal, siteHasNamedDomain } = ctx.__x;
 
 const cont = { url: 'https://how2austria.com/vse-stati/', priorGoal: 'открой свежие статьи how2austria' };
 
@@ -86,4 +86,17 @@ test('never hijacks a freshly navigated site or already-open real website to Goo
     false,
     'already-open non-Google website must stay on that site'
   );
+});
+
+test('single-letter domains (x.com, t.co, z.ai) resolve directly instead of Google', () => {
+  assert.equal(siteHasNamedDomain('открой x.com и скажи о чем первый твит там?'), true);
+  assert.equal(siteHasNamedDomain('зайди на z.ai'), true);
+  assert.equal(siteHasNamedDomain('check t.co/abc'), true);
+  assert.equal(wantsGoogleFirst('открой x.com и скажи о чем первый твит там?', null, null, { url: 'https://www.google.com/' }), false);
+  const r1 = navTargetFromGoal('открой x.com и скажи о чем первый твит там?');
+  assert.equal(r1?.url, 'https://x.com');
+  assert.equal(r1?.newTab, false);
+  const r2 = navTargetFromGoal('открой x.com в новой вкладке и скажи о чем первый твит там?');
+  assert.equal(r2?.url, 'https://x.com');
+  assert.equal(r2?.newTab, true);
 });

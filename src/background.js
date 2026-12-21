@@ -5355,7 +5355,7 @@ async function playbookApply(tabId, url, goal) {
 // keep answering from the current page — note QUESTION_RE is too loose for
 // this gate (it matches «найди»), hence a dedicated narrow regex.
 const NAMED_SITES_RE = /\b(amazon|ebay|ozon|wildberries|aliexpress|alibaba|youtube|youtu\.be|instagram|facebook|tiktok|reddit|wikipedia|gmail|booking|airbnb|oebb|öbb|flixbus|trainline|omio|raileurope|skyscanner|idealo|aviasales|google|yandex|twitter|linkedin|pinterest|etsy|stackoverflow|github|gitlab|habr|vc\.ru|drom|auto\.ru|avito|excalidraw|jspaint)\b/i;
-const DOMAIN_RE = /\b[a-z][a-z0-9-]{1,}\.(com|at|de|org|net|io|ru|hu|cz|sk|ch|fr|es|it|pl|nl|co\.uk|edu|gov|info|shop|store|online|site|app|dev)\b/i;
+const DOMAIN_RE = /\b[a-z0-9][a-z0-9-]*\.(com|at|de|org|net|io|ru|hu|cz|sk|ch|fr|es|it|pl|nl|co\.uk|edu|gov|info|shop|store|online|site|app|dev|ai|co|me|tv|gg|sh|fm|ly|so|to|ua|uk|eu|ca|au|in|xyz|pro|cc|jp|cn|br|kr|se|no|fi|dk|be|pt)\b/i;
 const INFO_Q_RE = /(сколько|какая|какой|какое|какие|что\s+за|что\s+такое|кто\s+такой|what\s+is|what\s+are|how\s+much|how\s+many)/i;
 function siteHasNamedDomain(goal) {
   const g = String(goal || '');
@@ -5367,7 +5367,7 @@ const NEW_TAB_RE = /(в\s+новой\s+вкладке|в\s+отдельной\s+
 // → go straight there without the LLM classifier (works with no key at all).
 // Subdomain-aware extraction (hpanel.hostinger.com must survive intact —
 // DOMAIN_RE's single-label TLD match would strip it to hostinger.com)
-const FULL_DOMAIN_RE = /\b(?:[a-z][a-z0-9-]{1,}\.)+(?:com|at|de|org|net|io|ru|hu|cz|sk|ch|fr|es|it|pl|nl|co\.uk|edu|gov|info|shop|store|online|site|app|dev)\b/i;
+const FULL_DOMAIN_RE = /\b(?:[a-z0-9][a-z0-9-]*\.)+(?:com|at|de|org|net|io|ru|hu|cz|sk|ch|fr|es|it|pl|nl|co\.uk|edu|gov|info|shop|store|online|site|app|dev|ai|co|me|tv|gg|sh|fm|ly|so|to|ua|uk|eu|ca|au|in|xyz|pro|cc|jp|cn|br|kr|se|no|fi|dk|be|pt)\b/i;
 function navTargetFromGoal(goal) {
   const g = String(goal || '');
   if (!NAV_INTENT_RE.test(g)) return null;
@@ -7963,7 +7963,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             const direct = navTargetFromGoal(goal);
             const nav = direct && isDrawingHostUrl(direct.url) && JevScene.parse(goal)
               ? { ...direct, remainingTask: goal }
-              : await classifyNavigationIntent(goal, settings);
+              : (await classifyNavigationIntent(goal, settings)) || ((!activeTab?.id || isRestrictedUrl(activeTab.url)) ? direct : null);
             if (nav?.url && (!activeTab?.id || !activeTab.url?.startsWith(nav.url.split('?')[0]))) {
               navigatedUrl = normalizeUrl(nav.url);
               navigatedSite = registrableHost(navigatedUrl);
