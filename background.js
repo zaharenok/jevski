@@ -133,7 +133,7 @@ const Storage = {
         gestureVision: false,
         // Voice wake word: spoken commands must start with «джевски»/«jevski»
         voiceWakeWord: false,
-        skillUpdates: 'online',
+        skillUpdates: 'bundled',
         ...(result.jev_settings || {})
       };
     } catch (err) {
@@ -7892,8 +7892,10 @@ async function mcpPoll() {
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${MCP_KEY}` },
       body: JSON.stringify({ id: cmd.id, result, error })
     });
+    return true;
   } catch (err) {
-    // MCP server not running — silent fail
+    // MCP server not running — back off so the SW never tight-loops
+    return false;
   }
 }
 
@@ -7908,13 +7910,15 @@ async function mcpPollLoop() {
   await loadMcpConfig();
   console.log('[BG] MCP poll loop started →', MCP_URL);
   while (mcpPolling) {
+    let ok = false;
     try {
-      await mcpPoll();
+      ok = (await mcpPoll()) !== false;
     } catch (err) {
-      // Silent — server may be offline or config changed
+      ok = false;
     }
-    // Minimal yield between polls (10ms instead of 100ms for instant MCP chaining)
-    await new Promise(r => setTimeout(r, 10));
+    // Instant re-poll (10ms) when bridge is up; 1000ms backoff when offline
+    // so a disconnected bridge never spins the service worker CPU.
+    await new Promise(r => setTimeout(r, ok ? 10 : 1000));
   }
 }
 

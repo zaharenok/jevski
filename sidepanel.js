@@ -546,7 +546,7 @@
         if (btnVisionToggle) btnVisionToggle.classList.toggle('on', gestureVision);
         // Skill update mode (v0.2.106)
         if (inputSkillUpdates) {
-          inputSkillUpdates.value = s.skillUpdates === 'bundled' ? 'bundled' : 'online';
+          inputSkillUpdates.value = s.skillUpdates === 'online' ? 'online' : 'bundled';
         }
         // Dynamic key visibility (v0.2.130): provider keys + voice key follow
         // the selected provider selects
@@ -616,7 +616,7 @@
             voiceInstruction: inputVoiceInstruction.value.trim(),
             ...(inputVoiceWakeWord ? { voiceWakeWord: inputVoiceWakeWord.checked } : {})
           } : {}),
-          ...(inputSkillUpdates ? { skillUpdates: inputSkillUpdates.value === 'bundled' ? 'bundled' : 'online' } : {})
+          ...(inputSkillUpdates ? { skillUpdates: inputSkillUpdates.value === 'online' ? 'online' : 'bundled' } : {})
         }
       });
 
