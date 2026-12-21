@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Jevski: Open-Source AI Browser Agent",
-  "version": "0.2.148",
+  "version": "0.2.149",
   "description": "Unleashed open-source Skydive alternative for Chrome. Voice, DOM and vision, Ollama, background tabs, and 27 MCP tools for Claude.",
   "homepage_url": "https://jevski.com",
   "permissions": [

@@ -74,8 +74,7 @@
   // ── Core snapshot function (returns DOM state) ──
   async function runSnapshot(options = {}) {
     if (options.visual !== false) {
-      const focus = __jevReadingFocus();
-      __jevShowCursorAt(focus.x, focus.y, focus.rect);
+      __jevOverlay(); // keep neon frame & corner brackets glowing calmly; cursor moves only on real actions
     }
     // Settle before snapshotting if requested
     if (options.settle !== false) await settle({ quiet: options.quiet || 100, max: options.maxSettle || 800 });
@@ -1710,8 +1709,19 @@
         // semantics = INSERT at cursor (inputs keep replace semantics).
         if (node.isContentEditable) {
           document.execCommand('insertText', false, action.value || '');
-          if (action.submit) document.execCommand('insertParagraph');
-          return { success: true, result: action.submit ? 'typed+newline' : 'typed' };
+          if (action.submit) {
+            const isDocEditor = /(?:docs|sheets|slides)\.google\.com|notion\.so/i.test(location.hostname || '');
+            if (isDocEditor) {
+              document.execCommand('insertParagraph');
+              return { success: true, result: 'typed+newline', submitted: false };
+            }
+            const enterEv = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+            node.dispatchEvent(new KeyboardEvent('keydown', enterEv));
+            node.dispatchEvent(new KeyboardEvent('keypress', enterEv));
+            node.dispatchEvent(new KeyboardEvent('keyup', enterEv));
+            return { success: true, result: 'typed+enter', submitted: true };
+          }
+          return { success: true, result: 'typed' };
         }
         const val = action.value || '';
         // FIX-02 (v0.2.127): React/controlled inputs roll back direct

@@ -1226,7 +1226,7 @@
       const entry = inflight.get(record.key);
       if (!entry) return { recorded: false, error: 'unknown in-flight submission' };
       inflight.delete(record.key);
-      if (result && result.success) {
+      if (result && result.success && result.result !== 'typed+newline' && result.submitted !== false) {
         const t = clock();
         const rec = {
           tabId: record.tabId, formKey: record.formKey, payloadHash: record.payloadHash,
