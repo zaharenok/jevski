@@ -3,7 +3,7 @@
  * Routes messages, orchestrates TypeSafe + z.ai APIs, manages side panel.
  */
 
-importScripts('site-profiles.js', 'jev-p12-checks.js', 'drawing-plan.js', 'jev-goal.js', 'jev-benchmark.js', 'jev-task.js', 'jev-scene.js', 'jev-guards.js'); // SITE_PROFILES + matchSiteProfile; P1.2 checks + submit guard
+importScripts('site-profiles.js', 'jev-p12-checks.js', 'drawing-plan.js', 'jev-goal.js', 'jev-benchmark.js', 'jev-task.js', 'jev-scene.js', 'jev-guards.js', 'jev-fastpath.js'); // SITE_PROFILES + matchSiteProfile; P1.2 checks + submit guard; FAST matchFastCommand
 // Skills modules are authored as separate files; load each independently so a
 // missing module cannot prevent service-worker startup.
 for (const skillModule of ['jev-skills.js', 'jev-skill-store.js', 'jev-skill-import.js', 'jev-skill-learning.js', 'jev-skill-runtime.js']) {
@@ -2001,6 +2001,75 @@ async function executeActionOnPage(tabId, action) {
   }
 }
 
+// ── Zero-LLM Fast-Path: trivial single commands in <50ms ──
+// matchFastCommand (jev-fastpath.js, pure) recognizes switch/close tab,
+// history, reload, edge scroll and arithmetic. Compound goals never match
+// (connector guard inside the module), so multi-step tasks always reach the
+// full pipeline. tryFastCommand executes the match and returns
+// { ok, note, kind, ms } — or null to fall through to the normal flow.
+
+async function findTabByQuery(query) {
+  const q = String(query || '').toLowerCase().trim();
+  if (!q) return null;
+  const tabs = await chrome.tabs.query({}).catch(() => []);
+  const hit = tabs.find(t => String(t.title || '').toLowerCase().includes(q)) ||
+    tabs.find(t => String(t.url || '').toLowerCase().includes(q));
+  return hit ? { id: hit.id, title: hit.title || '', url: hit.url || '' } : null;
+}
+
+async function runFastCommand(fast, tabId, lockedTabId) {
+  // switch_tab is the unlock remedy itself — allowed even while locked.
+  if (fast.kind === 'switch_tab') {
+    const tab = await findTabByQuery(fast.query);
+    if (!tab) return null; // no open tab matches → normal flow (may open one)
+    try { await chrome.tabs.update(tab.id, { active: true }); }
+    catch (err) { return { ok: false, note: '⚠ Не удалось переключить вкладку: ' + err.message }; }
+    return { ok: true, note: '✓ Переключился на вкладку: ' + (tab.title || tab.url), kind: fast.kind };
+  }
+  if (!tabId) return null;
+  if (lockedTabId && tabId !== lockedTabId) return null; // respect the lock → lock message upstream
+  switch (fast.kind) {
+    case 'close_tab':
+      try { await chrome.tabs.remove(tabId); }
+      catch (err) { return { ok: false, note: '⚠ Не удалось закрыть вкладку: ' + err.message }; }
+      return { ok: true, note: '✓ Вкладка закрыта.', kind: fast.kind };
+    case 'history':
+      try { await (fast.dir === 'back' ? chrome.tabs.goBack(tabId) : chrome.tabs.goForward(tabId)); }
+      catch (err) { return { ok: false, note: '⚠ Навигация по истории: ' + err.message }; }
+      return { ok: true, note: fast.dir === 'back' ? '✓ Назад.' : '✓ Вперёд.', kind: fast.kind };
+    case 'reload':
+      try { await chrome.tabs.reload(tabId); }
+      catch (err) { return { ok: false, note: '⚠ Не удалось обновить страницу: ' + err.message }; }
+      return { ok: true, note: '✓ Страница обновляется.', kind: fast.kind };
+    case 'scroll_edge': {
+      // Nodeless scroll — delta overflows are clamped by the page itself.
+      const delta = fast.edge === 'bottom' ? 200000 : -200000;
+      try {
+        await injectMainWorldScript(tabId);
+        await ensureContentScript(tabId);
+        const r = await executeActionOnTab(tabId, { node: null, kind: 'scroll', delta });
+        if (!r || r.success === false) {
+          return { ok: false, note: '⚠ Не удалось прокрутить: ' + (r?.error || 'страница не отвечает') };
+        }
+      } catch (err) { return { ok: false, note: '⚠ Не удалось прокрутить: ' + err.message }; }
+      return { ok: true, note: fast.edge === 'bottom' ? '✓ Прокрутил в самый низ.' : '✓ Наверху страницы.', kind: fast.kind };
+    }
+    case 'calc':
+      return { ok: true, note: '✓ ' + fast.expression + ' = ' + fast.value, kind: fast.kind };
+  }
+  return null;
+}
+
+async function tryFastCommand(goal, tabId) {
+  const fast = JevFastPath.matchFastCommand(goal); // pure matcher — zero LLM, zero keys
+  if (!fast) return null;
+  const startedAt = Date.now();
+  const res = await runFastCommand(fast, tabId, lockedTabId);
+  JevLog('FAST', res ? 'fast command executed' : 'fast match skipped (fall-through)',
+    { kind: fast.kind, query: fast.query, ms: JevLogDuration(startedAt) });
+  return res ? { ...res, ms: JevLogDuration(startedAt) } : null;
+}
+
 // ── Drawing (P0.2): plan → UI tool/color selection → gestures ──
 // Gestures use the shared contract executeAction({kind:'gesture', points, durationMs})
 // in CSS px viewport coordinates; the P0.1 canvas-bounds dependency is read via
@@ -3246,6 +3315,19 @@ async function handleChatMessage(userMessage, history = []) {
 
   // 1. Get DOM snapshot from active tab
   let [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+
+  // 0. Zero-LLM fast-path — trivial commands (switch/close tab, history,
+  // reload, edge scroll, arithmetic) execute instantly: no keys, no DOM
+  // snapshot, no model call. Compound goals never match, so multi-step tasks
+  // always reach the full pipeline below. switch_tab works even while locked
+  // (the lock error itself tells the user to switch); every other kind
+  // respects the lock and falls through to the lock message.
+  const fastCmd = await tryFastCommand(userMessage, activeTab?.id);
+  if (fastCmd) {
+    return fastCmd.ok
+      ? { success: true, content: fastCmd.note, steps: [] }
+      : { success: false, content: fastCmd.note };
+  }
 
   // Tab lock check
   if (lockedTabId && activeTab?.id !== lockedTabId) {
@@ -5213,6 +5295,24 @@ async function autoExecuteLoop(state) {
     return;
   }
 
+  // Zero-LLM fast-path — trivial single commands (tab switch/close, history,
+  // reload, edge scroll, arithmetic) finish the run in one step: no keys, no
+  // decisions, no DOM snapshot. Compound goals never match and continue below.
+  const fastCmd = await tryFastCommand(state.goal, state.tabId);
+  if (fastCmd) {
+    state.stopReason = 'done';
+    state.step = (state.step || 0) + 1;
+    state.history.push({
+      step: state.step, operation: 'ANSWER', target: null,
+      explanation: fastCmd.note, executed: fastCmd.ok, error: null,
+      durationMs: fastCmd.ms || null, timestamp: Date.now(), pageChanged: false, done: true
+    });
+    emitAutoProgress(state, { step: state.step, operation: 'ANSWER', explanation: fastCmd.note, executed: fastCmd.ok, durationMs: fastCmd.ms || null });
+    if (state.sessionId) await Storage.saveSession({ id: state.sessionId, goal: state.goal, stopReason: 'done', answer: fastCmd.note, steps: state.history, finishedAt: Date.now() });
+    state.running = false;
+    return;
+  }
+
   // Wait for page to load (important for newly navigated tabs)
   await waitForPageLoad(state.tabId, 8000);
 
@@ -6578,7 +6678,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
           // Navigation intent (same as manual chat): "открой youtube и найди X"
           // must open the site FIRST, even from a restricted/new-tab page.
+          // Zero-LLM fast-path gate: trivial commands skip the classifier,
+          // the restricted-page gate and every model call — autoExecuteLoop
+          // finishes them in one instant step.
+          const fastGate = JevFastPath.matchFastCommand(goal);
           let navigated = false;
+          if (!fastGate) {
           try {
             const settings = await Storage.getSettings();
             const direct = navTargetFromGoal(goal);
@@ -6596,13 +6701,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           } catch (e) {
             console.warn('[BG] Auto-start nav classify failed:', e.message);
           }
+          }
 
           if (!activeTab?.id) {
             sendResponse({ success: false, error: 'No active tab' });
             break;
           }
           // Skip restricted check for freshly navigated tabs (they start at chrome://newtab)
-          if (!navigated && isRestrictedUrl(activeTab.url)) {
+          if (!navigated && !fastGate && isRestrictedUrl(activeTab.url)) {
             sendResponse({ success: false, error: RESTRICTED_URL_ERROR });
             break;
           }
