@@ -1040,6 +1040,7 @@
   const goObByokFromTrial = () => showOnboardingStep('byok');
   document.getElementById('btn-ob-trial-byok')?.addEventListener('click', goObByokFromTrial);
   document.getElementById('btn-ob-copy-mcp')?.addEventListener('click', copyObMcpPrompt);
+  document.getElementById('btn-ob-mcp-byok')?.addEventListener('click', () => showOnboardingStep('byok'));
   document.getElementById('btn-ob-mcp-done')?.addEventListener('click', () => completeOnboarding('mcp'));
 
   // ── Get DOM snapshot ──

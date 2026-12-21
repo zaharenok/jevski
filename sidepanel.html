@@ -224,9 +224,14 @@
       <section class="ob-step" data-ob-step="mcp">
         <h2>CONNECT AN MCP CLIENT</h2>
         <p class="ob-sub">Use Codex, Claude, Cursor, Gemini CLI or another MCP client as the planner. Jevski provides the browser tools; the client uses its own AI subscription.</p>
+        <div class="ob-wait">
+          <strong>Heads up: MCP alone does not activate Jevski's built-in AI</strong>
+          <span>Without an AI key inside Jevski, MCP only gives your external agent low-level browser tools (<code>jev_get_snapshot</code>, <code>jev_execute</code>). To also unlock the side panel chat, built-in skills, drawing, and autonomous <code>jev_chat</code>, add a Command Code, OpenCode Go, z.ai + TypeSafe, or Jevski key.</span>
+        </div>
         <div class="mcp-cmd-row"><code id="ob-mcp-prompt">Configure the Jevski MCP server so you can control my browser tabs. Transport: stdio. Command: npx -y jevski-mcp. Once connected, list your tools and confirm the jev_* browser commands are available.</code><button id="btn-ob-copy-mcp" type="button">COPY</button></div>
-        <div class="ob-note">Run the local bridge if your client does not start it: <code>npx -y jevski-mcp</code>. Then open the MCP connection panel in this extension's settings.</div>
-        <div class="ob-actions compact"><button class="ob-btn primary" id="btn-ob-mcp-done" type="button">DONE</button><button class="ob-btn ghost ob-back" data-back="choose" type="button">← BACK</button></div>
+        <div class="ob-note">Run the local bridge if your client does not start it: <code>npx -y jevski-mcp</code> (or <code>--tailscale</code> for remote hosts).</div>
+        <div class="ob-actions compact"><button class="ob-btn primary" id="btn-ob-mcp-byok" type="button">ADD AI KEY TOO →</button><button class="ob-btn ghost" id="btn-ob-mcp-done" type="button">MCP ONLY (DONE)</button></div>
+        <div class="ob-actions"><button class="ob-btn ghost ob-back" data-back="choose" type="button">← BACK</button></div>
       </section>
 
       <div id="ob-status" class="ob-status"></div>
