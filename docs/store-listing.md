@@ -2,7 +2,7 @@
 
 Ready-to-paste copy for the Chrome Web Store developer dashboard, edited with the `humanizer` skill and tuned for organic search around `AI browser agent`, `open source Skydive alternative`, `unleashed Skydive alternative`, `browser automation`, `Chrome side panel agent`, `voice browser control`, `Ollama Chrome agent`, `MCP server for Chrome`, `Claude`, `Cursor`, `Codex`, and `автоматизация браузера`.
 
-> **CWS policy note:** Competitor names ("Skydive", "OpenAI") stay out of the Name and Short Description to avoid trademark rejection, and appear once in the opening of the Full Description as factual context.
+> **CWS policy note:** `Skydive alternative` is placed in the Short Description and opening of the Full Description for maximum search reach (kept out of the Title). If a CWS reviewer flags the trademark in Short Description, swap it back to `AI browser agent`.
 
 ---
 
@@ -12,10 +12,10 @@ Ready-to-paste copy for the Chrome Web Store developer dashboard, edited with th
 Jevski: Open-Source AI Browser Agent
 ```
 
-## Short description (EN, 127/132)
+## Short description (EN, 130/132)
 
 ```
-Unleashed open-source AI browser agent for Chrome. Voice, DOM and vision, Ollama, background tabs, and 27 MCP tools for Claude.
+Unleashed open-source Skydive alternative for Chrome. Voice, DOM and vision, Ollama, background tabs, and 27 MCP tools for Claude.
 ```
 
 ## Full description (EN)
@@ -65,16 +65,16 @@ Works in English, Russian, German, Chinese, and other languages.
 Jevski: Open-Source AI-агент браузера
 ```
 
-## Короткое описание (RU, 127/132)
+## Короткое описание (RU, 128/132)
 
 ```
-Открытый AI-агент для Chrome: голос, быстрый DOM и vision, локальный Ollama, фоновые вкладки и 27 MCP-инструментов для Claude.
+Открытый аналог Skydive для Chrome: голос, быстрый DOM и vision, локальный Ollama, фоновые вкладки и 27 MCP-инструментов Claude.
 ```
 
 ## Полное описание (RU)
 
 ```
-Jevski — открытый и свободный аналог Skydive для управления браузером. Дай задачу голосом или текстом в боковой панели Chrome, работай дальше в своих вкладках и вернись к проверенному результату.
+Jevski: открытый и свободный аналог Skydive для управления браузером. Дай задачу голосом или текстом в боковой панели Chrome, работай дальше в своих вкладках и вернись к проверенному результату.
 
 Работает на macOS, Windows и Linux, в ЕС, UK и по всему миру без гео-блокировок, лимита за $100 в месяц, отдельного браузера и прав администратора на всю ОС.
 
