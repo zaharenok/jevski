@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Jevski — AI Browser Agent",
-  "version": "0.2.125",
+  "version": "0.2.126",
   "description": "AI browser agent: clicks, fills forms, scrapes, draws, voice control. MCP server for Claude & Cursor. Автоматизация браузера.",
   "homepage_url": "https://jevski.com",
   "permissions": [

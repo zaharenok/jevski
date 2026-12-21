@@ -161,3 +161,53 @@ test('giant unlabeled cursor:pointer backdrop is not captured as a button', asyn
   const snap = await runSnapshotInSandbox([root, backdrop], () => backdrop);
   assert.equal(snap.actions.length, 0);
 });
+
+test('executeAction click does not stall when tab is hidden and rAF is paused', async () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'jev-snapshot.js'), 'utf8');
+  const dispatched = [];
+  const btn = makeEl({ tag: 'BUTTON', text: 'Close', rect: { x: 500, y: 400, w: 80, h: 30 } });
+  btn.dispatchEvent = ev => { dispatched.push(ev.type); return true; };
+  const body = makeEl({ tag: 'BODY', rect: { x: 0, y: 0, w: 1200, h: 800 } });
+  const sandbox = {
+    window: null,
+    innerWidth: 1200,
+    innerHeight: 800,
+    scrollX: 0,
+    scrollY: 0,
+    location: { href: 'https://the-internet.herokuapp.com/entry_ad', hostname: 'the-internet.herokuapp.com', pathname: '/entry_ad' },
+    performance: { timeOrigin: 1000 },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MouseEvent: class { constructor(type) { this.type = type; } },
+    getComputedStyle: el => ({ cursor: el.cursor || 'auto', display: 'block', visibility: 'visible', opacity: '1' }),
+    requestAnimationFrame: () => 1, // deliberately never invokes callback (background tab behavior)
+    cancelAnimationFrame: () => {},
+    matchMedia: () => ({ matches: false }), // reduced-motion OFF
+    addEventListener: () => {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    document: {
+      hidden: true,
+      visibilityState: 'hidden',
+      title: 'The Internet',
+      body,
+      documentElement: { scrollHeight: 800, appendChild() {} },
+      querySelectorAll: sel => sel === '*' ? [btn] : [],
+      getElementById: () => null,
+      createTreeWalker: () => ({ nextNode: () => null }),
+      createRange: () => ({ selectNodeContents() {}, getBoundingClientRect: () => ({ width: 0, height: 0, top: 0, bottom: 0, left: 0, right: 0 }) }),
+      elementFromPoint: () => btn
+    },
+    console: { log() {}, warn() {}, error() {} },
+    WeakMap, Map, Set, URL, Math, Date, Object, Array, String, Number, Boolean, RegExp, JSON, Promise, setTimeout, clearTimeout
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(src, sandbox, { filename: 'jev-snapshot.js' });
+  const snap = await sandbox.__jevSnapshot({ visual: false });
+  const t0 = Date.now();
+  const res = await sandbox.__jevExecuteAction({ kind: 'click', node: snap.actions[0].node });
+  const elapsed = Date.now() - t0;
+  assert.equal(res.success, true);
+  assert.deepEqual(dispatched, ['mousedown', 'mouseup', 'click']);
+  assert.ok(elapsed < 500, `expected instant click in hidden tab, took ${elapsed}ms`);
+});

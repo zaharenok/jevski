@@ -670,6 +670,9 @@
   async function flashTarget(node, kind) {
     try {
       __jevCancelScan(); // reading scan yields to a real target
+      // Background / occluded tabs pause requestAnimationFrame in Chrome;
+      // skipping cosmetic cursor animation keeps background execution instant.
+      if (document.hidden || document.visibilityState === 'hidden') return;
       const r = node.getBoundingClientRect();
       const onScreen = r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
       if (!onScreen) return; // element scrolled out — click still fires, no animation
@@ -691,7 +694,11 @@
         const dist = Math.hypot(dx, dy);
         const k = dist < 24 ? 0 : Math.min(0.3, 90 / dist);
         const ctrl = { x: (start.x + tx) / 2 - dy * k, y: (start.y + ty) / 2 + dx * k };
-        await new Promise(res => __jevAnimateArc(__jevCursorEl, start, ctrl, { x: tx, y: ty }, res));
+        // Hard safety cap: throttled/occluded windows on macOS can stall rAF
+        await Promise.race([
+          new Promise(res => __jevAnimateArc(__jevCursorEl, start, ctrl, { x: tx, y: ty }, res)),
+          new Promise(res => setTimeout(res, 800))
+        ]);
       }
       __jevCursorEl._pos = { x: tx, y: ty };
       if (!__jevReducedMotion() && kind !== 'click') __jevCursorEl.style.transform = 'rotate(0deg)';
