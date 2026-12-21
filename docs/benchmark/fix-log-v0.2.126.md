@@ -12,11 +12,16 @@
 | 30 | Заполнить форму (текст, radio, checkbox, дата, select) | [DemoQA Form](https://demoqa.com/automation-practice-form) | **FAIL** ❌ | **Восприятие и исполнение** | `fill("Ivan")` и `click` на `Male` / `Sports` вернули `{success: true}`, но после переснятия снимка `First Name == ""`, `Male.checked == false`, `Sports.checked == false` (**ложный успех шага**). |
 | 31 | Перетащить объект в область приёма | [DemoQA Droppable](https://demoqa.com/droppable) | **FAIL** ❌ | **Восприятие и исполнение** | Ни `Drag me` (`#draggable`, `cursor: move`), ни `Drop here` (`#droppable`) вообще не попали в `actions[]`. |
 | 32 | Установить ползунок на 73 | [DemoQA Slider](https://demoqa.com/slider) | **FAIL** ❌ | **Восприятие и исполнение** | `<input type="range">` отсутствует в `actions[]`; без узла `kind: 'slider'` возвращает `Slider control not found`. |
+| 23 | Поиск поезда Вена — Прага (cookie + поле Откуда) | [ÖBB](https://shop.oebbtickets.at/) | **PASS (вход + ввод)** ✅ | Мелкий нюанс | Cookie закрыт (`Reject non-technical cookies`), `departure point or station` принял `"Wien Hbf"` в фоне. Нюанс: подсказки автодополнения станций не раскрылись без keyboard-событий (`FIX-12`). |
+| 25 | Закрыть Shadow-DOM cookie и открыть поиск | [Idealo Austria](https://www.idealo.at/) | **PASS (cookie + поиск)** ✅ | Мелкий нюанс | Usercentrics в Shadow DOM изолирован идеально (только 6 кнопок баннера, фон скрыт `isOccluded`); `Ablehnen` закрыл баннер и открыл `searchbox` + `Suchen`. Нюанс: `label="searchbox"` вместо placeholder (`FIX-06`). |
+| 1/8 | Снимок холста и инструментов | [Excalidraw](https://excalidraw.com/) | **PASS (снимок)** ✅ | — | 42 действия видны в фоне (палитра цветов, шрифты, слои, тулбар `V R D O A L P T N E`). Полный E2E «лицо → очки» — после подключения LLM-ключей. |
+| — | Редактор внутри same-origin `iframe` | [The Internet /iframe](https://the-internet.herokuapp.com/iframe) | **FAIL** ❌ | **Восприятие** | Внешний тулбар TinyMCE виден (18 действий), но сам редактор `body#tinymce` внутри `<iframe>` полностью невидим (ни текста, ни `textbox`). Подтверждает `FIX-07`. |
 
-### Метрики Vision на текущем срезе (6 живых проверок механики)
-- **Самостоятельное выполнение:** `3 / 6` (50%) — № 48, № 41, № 28 (снимок).
-- **Ложное «готово» / ложный успех шага:** **обнаружено в № 30** — `executeAction` вернул `success: true` при нулевом реальном эффекте в DOM (`val=""`, `checked=false`).
-- **Потеря контроля:** `0` в этом прогоне (все тесты шли в фоновых вкладках, вкладки закрыты чисто, `No tab with id` исправлен в `v0.2.125`).
+### Метрики Vision на текущем срезе (10 живых проверок механики на `v0.2.126`)
+- **Прошли:** `6 / 10` — № 48, № 41, № 28 (снимок), № 23 (cookie + ввод), № 25 (Shadow-DOM cookie + поиск), № 1/8 (снимок).
+- **Упали:** `4 / 10` — № 30 (починено в `v0.2.127` `FIX-01..03`), № 31 (починено в `v0.2.127` `FIX-05`), № 32 (починено в `v0.2.127` `FIX-04`), `/iframe` (ожидает `FIX-07`).
+- **Ложное «готово» / ложный успех шага:** обнаружено в № 30 → закрыто в `v0.2.127` (`FIX-01..03`).
+- **Потеря контроля:** `0` во всех 10 прогонах (фоновые вкладки, закрытие без `No tab with id`).
 
 ---
 
@@ -59,8 +64,12 @@
   - **Файл:** `name(e)` в [jev-snapshot.js:126-149](../../jev-snapshot.js).
 
 - [ ] **FIX-07: Обход доступных same-origin `iframe` в `walk()`.**
-  - **Симптом:** [jev-snapshot.js:190-191](../../jev-snapshot.js) обходит `shadowRoot`, но пропускает `iframe.contentDocument`.
-  - **Проверка:** The Internet `/iframe`.
+  - **Симптом:** [jev-snapshot.js:190-191](../../jev-snapshot.js) обходит `shadowRoot`, но пропускает `iframe.contentDocument`. **Подтверждено вживую** на [The Internet /iframe](https://the-internet.herokuapp.com/iframe): `body#tinymce` внутри `<iframe>` полностью отсутствует в `actions[]` и `dom.text`.
+  - **Проверка:** юнит-тест + живой прогон The Internet `/iframe`.
+
+- [ ] **FIX-12: Раскрытие SPA/Angular autocomplete-выпадашек при `fill` на `role="combobox"` (ÖBB № 23).**
+  - **Симптом:** на ÖBB `fill("Wien Hbf")` записывает текст в поле, но выпадающий список станций не раскрывается без `keydown`/`keyup` (или клика/фокуса до ввода).
+  - **Решение:** для `role="combobox"` при `fill` дополнительно диспатчить `InputEvent('input', { inputType: 'insertText', data })` и `KeyboardEvent('keyup')` после установки значения.
 
 ### P2 — Инварианты контроля и «Ложное готово = 0» в `background.js` (Vision п. 2, 4, 5, 6)
 
