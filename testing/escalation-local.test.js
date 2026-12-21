@@ -25,6 +25,7 @@ const ctx = {
   crypto: { randomUUID: () => 'x' },
   importScripts() {},
   JevP12: { createSubmitGuard: () => ({ check: async () => ({ ok: true }) }) },
+  JevRunPool: require('../jev-run-pool.js').JevRunPool,
   chrome: {
     runtime: {
       onMessage: L, onInstalled: L, onStartup: L, getURL: p => p, id: 'test',
