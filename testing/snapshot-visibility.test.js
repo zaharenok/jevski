@@ -14,6 +14,7 @@ function makeEl(opts) {
   const attrs = { ...(opts.attrs || {}) };
   const el = {
     tagName: (opts.tag || 'DIV').toUpperCase(),
+    id: opts.id || '',
     type: opts.type || '',
     value: opts.value || '',
     checked: !!opts.checked,
@@ -210,4 +211,70 @@ test('executeAction click does not stall when tab is hidden and rAF is paused', 
   assert.equal(res.success, true);
   assert.deepEqual(dispatched, ['mousedown', 'mouseup', 'click']);
   assert.ok(elapsed < 500, `expected instant click in hidden tab, took ${elapsed}ms`);
+});
+
+// ── v0.2.127 FIX-04: range/date/color inputs become visible ──
+
+test('FIX-04: input[type=range] captured as slider; date as textbox; color as button', async () => {
+  const range = makeEl({ tag: 'INPUT', type: 'range', attrs: { type: 'range' }, value: '35', rect: { x: 100, y: 100, w: 200, h: 30 } });
+  const date = makeEl({ tag: 'INPUT', type: 'date', attrs: { type: 'date' }, rect: { x: 100, y: 200, w: 150, h: 30 } });
+  const color = makeEl({ tag: 'INPUT', type: 'color', attrs: { type: 'color' }, rect: { x: 100, y: 300, w: 40, h: 30 } });
+  const at = (x, y) => {
+    for (const el of [range, date, color]) {
+      const r = el._rect;
+      if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return el;
+    }
+    return null;
+  };
+
+  const snap = await runSnapshotInSandbox([range, date, color], at);
+  const slider = snap.actions.find(a => a.role === 'slider');
+  assert.ok(slider, `expected range input as slider action, got: ${JSON.stringify(snap.actions)}`);
+  assert.equal(slider.kind, 'click');
+  assert.equal(slider.value, '35');
+
+  const dateFill = snap.actions.find(a => a.role === 'textbox' && a.kind === 'fill');
+  assert.ok(dateFill, 'expected date input as fillable textbox');
+
+  assert.ok(snap.actions.some(a => a.role === 'button'), 'expected color input captured as button');
+});
+
+// ── v0.2.127 FIX-05: drag sources & drop targets become visible ──
+
+test('FIX-05: cursor:move drag source and #droppable target are captured with flags', async () => {
+  const drag = makeEl({ tag: 'DIV', text: 'Drag me', cursor: 'move', rect: { x: 100, y: 100, w: 200, h: 50 } });
+  const drop = makeEl({ tag: 'DIV', text: 'Drop here', id: 'droppable', rect: { x: 100, y: 300, w: 300, h: 150 } });
+  const at = (x, y) => (y < 200 ? drag : drop);
+
+  const snap = await runSnapshotInSandbox([drag, drop], at);
+  const d = snap.actions.find(a => a.label === 'Drag me');
+  assert.ok(d, `expected "Drag me" in actions, got: ${JSON.stringify(snap.actions)}`);
+  assert.equal(d.draggable, true);
+  assert.equal(d.role, 'button');
+  const t = snap.actions.find(a => a.label === 'Drop here');
+  assert.ok(t, `expected "Drop here" in actions, got: ${JSON.stringify(snap.actions)}`);
+  assert.equal(t.droppable, true);
+  assert.equal(t.role, 'button');
+});
+
+test('FIX-05: draggable=true attribute and ui-draggable class are captured', async () => {
+  const html5 = makeEl({ tag: 'DIV', text: 'HTML5 drag', attrs: { draggable: 'true' }, rect: { x: 50, y: 50, w: 120, h: 40 } });
+  const jq = makeEl({ tag: 'DIV', text: 'UI drag', className: 'ui-draggable ui-widget-content', rect: { x: 50, y: 150, w: 120, h: 40 } });
+  const at = (x, y) => (y < 100 ? html5 : jq);
+
+  const snap = await runSnapshotInSandbox([html5, jq], at);
+  assert.ok(snap.actions.find(a => a.label === 'HTML5 drag' && a.draggable === true),
+    `expected draggable=true div captured, got: ${JSON.stringify(snap.actions)}`);
+  assert.ok(snap.actions.find(a => a.label === 'UI drag' && a.draggable === true),
+    `expected ui-draggable div captured, got: ${JSON.stringify(snap.actions)}`);
+});
+
+test('FIX-05: empty unlabeled drop zone is not captured as a fake button', async () => {
+  const drag = makeEl({ tag: 'DIV', text: 'Drag me', cursor: 'move', rect: { x: 100, y: 100, w: 200, h: 50 } });
+  const emptyDrop = makeEl({ tag: 'DIV', text: '', id: 'droppable', rect: { x: 100, y: 300, w: 300, h: 150 } });
+  const at = (x, y) => (y < 200 ? drag : emptyDrop);
+
+  const snap = await runSnapshotInSandbox([drag, emptyDrop], at);
+  assert.equal(snap.actions.length, 1);
+  assert.equal(snap.actions[0].label, 'Drag me');
 });

@@ -169,6 +169,12 @@
         if (['button','submit','reset','image'].includes(e.type)) return 'button';
         if (e.type==='search') return 'searchbox';
         if (e.type==='number') return 'spinbutton';
+        // FIX-04 (v0.2.127): range/date/color inputs were invisible to the
+        // snapshot (role() returned null → dropped) — DemoQA Slider № 32 and
+        // Selenium "Example range"/"Color picker" never appeared in actions[].
+        if (e.type==='range') return 'slider';
+        if (['date','datetime-local','time','month','week'].includes(e.type)) return 'textbox';
+        if (e.type==='color') return 'button';
         if (['text','email','url','tel'].includes(e.type)) return 'textbox';
       }
       return null;
@@ -216,13 +222,28 @@
       let matchesSelector = false;
       let pointerClickable = false;
       let tableHeader = false;
+      let dragSource = false;  // FIX-05 (v0.2.127)
+      let dropTarget = false;  // FIX-05 (v0.2.127)
       try { matchesSelector = e.matches(selector); } catch {}
+
+      // FIX-05: drag sources & drop targets — perception for drag-and-drop
+      // goals (DemoQA Droppable № 31: "Drag me"/"Drop here" never appeared
+      // in actions[], so the agent could not even see the pieces to drag).
+      // Sources: draggable=true, jQuery-UI draggable class or move/grab cursor.
+      // Targets: #droppable, [aria-dropeffect], jQuery-UI droppable class.
+      {
+        const cls = typeof e.className === 'string' ? ' ' + e.className + ' '
+          : ' ' + (e.getAttribute('class') || '') + ' ';
+        if (e.getAttribute('draggable') === 'true' || cls.includes('ui-draggable')) dragSource = true;
+        else if (e.id === 'droppable' || e.hasAttribute('aria-dropeffect') || cls.includes('ui-droppable')) dropTarget = true;
+      }
 
       // Also detect cursor:pointer divs/spans/p (JS-bound clickables like modal Close)
       if (!matchesSelector) {
         const tag = e.tagName?.toLowerCase();
-        if (tag && !['html','body','label','svg','path'].includes(tag) && e.parentElement) {
-          const cur = getComputedStyle(e).cursor;
+        const tagOk = tag && !['html','body','label','svg','path'].includes(tag);
+        const cur = tagOk ? getComputedStyle(e).cursor : null;
+        if (tagOk && e.parentElement) {
           const parentCur = getComputedStyle(e.parentElement).cursor;
           if (cur === 'pointer' && parentCur !== 'pointer' && !e.parentElement.closest('a, button, [role=button]')) {
             matchesSelector = true;
@@ -234,6 +255,10 @@
           matchesSelector = true;
           tableHeader = true;
         }
+        // FIX-05: CSS-cursor drag sources without attribute/class signals
+        if (cur === 'move' || cur === 'grab' || cur === 'grabbing') dragSource = true;
+        // Drag/drop elements without any other role signal still need capture
+        if ((dragSource || dropTarget) && !matchesSelector) matchesSelector = true;
       }
 
       if (!matchesSelector) continue;
@@ -255,7 +280,7 @@
       if (r.width <= 0 || r.height <= 0 || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
 
       let rname = role(e);
-      if (!rname && (pointerClickable || tableHeader || e.hasAttribute('onclick') || e.hasAttribute('ondblclick'))) {
+      if (!rname && (pointerClickable || tableHeader || dragSource || dropTarget || e.hasAttribute('onclick') || e.hasAttribute('ondblclick'))) {
         // Avoid turning huge clickable backdrops or empty wrappers into fake buttons
         const huge = r.width > innerWidth * 0.9 && r.height > innerHeight * 0.7;
         if (huge || !name(hit)) continue;
@@ -267,6 +292,10 @@
 
       const base={node:identity(hit),role:rname,label:name(hit)||rname,
         rect:{x:r.x,y:r.y,w:r.width,h:r.height}};
+      // FIX-05 (v0.2.127): surface drag capability — agents pick these nodes
+      // as fromNode/toNode for executeAction({kind:'drag'}).
+      if (dragSource) base.draggable = true;
+      if (dropTarget) base.droppable = true;
       // Surface link/media URLs — agents can read hrefs directly instead of clicking
       if (hit.tagName==='A' && hit.href) base.href = hit.href;
       else if (['IMG','SOURCE','VIDEO','IFRAME'].includes(hit.tagName) && (hit.currentSrc||hit.src)) base.src = hit.currentSrc||hit.src;
@@ -1339,8 +1368,26 @@
         const x = r.x + r.width / 2, y = r.y + r.height / 2;
         node.dispatchEvent(new MouseEvent('mousedown', {bubbles:true, clientX:x, clientY:y}));
         node.dispatchEvent(new MouseEvent('mouseup', {bubbles:true, clientX:x, clientY:y}));
-        node.dispatchEvent(new MouseEvent('click', {bubbles:true, clientX:x, clientY:y}));
-        return { success: true, result: 'clicked' };
+        // FIX-01 (v0.2.127): finish with native activation — a synthetic
+        // MouseEvent('click') never runs default activation behavior, so
+        // <label> never forwarded to its control, checkbox/radio never
+        // toggled, <a href> never navigated and submit never fired (DemoQA
+        // № 30: "successful" clicks with checked still false). node.click()
+        // runs the full activation path; MouseEvent fallback keeps legacy
+        // elements (or stubs) working.
+        const toggleable = node.type === 'checkbox' || node.type === 'radio';
+        const beforeChecked = toggleable ? !!node.checked : null; // FIX-03: effect check
+        let native = false;
+        if (typeof node.click === 'function') { node.click(); native = true; }
+        else node.dispatchEvent(new MouseEvent('click', {bubbles:true, clientX:x, clientY:y}));
+        const out = { success: true, result: native ? 'clicked' : 'clicked-synthetic' };
+        if (toggleable) { // FIX-03: verify the toggle actually happened
+          const afterChecked = !!node.checked;
+          out.beforeChecked = beforeChecked;
+          out.afterChecked = afterChecked;
+          out.verified = afterChecked !== beforeChecked;
+        }
+        return out;
       }
       if (action.kind === 'fill') {
         node.focus();
@@ -1353,7 +1400,22 @@
           if (action.submit) document.execCommand('insertParagraph');
           return { success: true, result: action.submit ? 'typed+newline' : 'typed' };
         }
-        node.value = action.value || '';
+        const val = action.value || '';
+        // FIX-02 (v0.2.127): React/controlled inputs roll back direct
+        // .value writes — the value tracker sees the prototype setter never
+        // ran, so onChange keeps the state value and the field snaps back
+        // (DemoQA № 30: "filled" First Name reverted to ""). Go through the
+        // prototype setter when the native class is available, then fire
+        // input + change like a real keystroke.
+        let protoSetter = null;
+        try {
+          if (node.tagName === 'TEXTAREA' && typeof HTMLTextAreaElement !== 'undefined')
+            protoSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+          else if (node.tagName === 'INPUT' && typeof HTMLInputElement !== 'undefined')
+            protoSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        } catch {}
+        if (protoSetter) protoSetter.call(node, val);
+        else node.value = val;
         node.dispatchEvent(new Event('input', {bubbles:true}));
         node.dispatchEvent(new Event('change', {bubbles:true}));
         if (action.submit) {
@@ -1363,14 +1425,19 @@
           node.dispatchEvent(new KeyboardEvent('keypress', {key:'Enter', code:'Enter', keyCode:13, which:13, bubbles:true, cancelable:true}));
           node.dispatchEvent(new KeyboardEvent('keyup', {key:'Enter', code:'Enter', keyCode:13, which:13, bubbles:true, cancelable:true}));
         }
-        return { success: true, result: action.submit ? 'filled+submitted' : 'filled' };
+        // FIX-03 (v0.2.127): report the ACTUAL field value so a step that
+        // silently rolled back is not reported as success (verified=false).
+        const actualValue = 'value' in node ? String(node.value) : val;
+        return { success: true, result: action.submit ? 'filled+submitted' : 'filled',
+          actualValue, verified: actualValue === val };
       }
       if (action.kind === 'select') {
         if (node.tagName === 'SELECT') {
           node.value = action.value;
           node.dispatchEvent(new Event('input', {bubbles:true}));
           node.dispatchEvent(new Event('change', {bubbles:true}));
-          return { success: true, result: 'selected' };
+          // FIX-03 (v0.2.127): verify the option actually got selected
+          return { success: true, result: 'selected', actualValue: node.value, verified: node.value === action.value };
         }
       }
       return { success: false, error: 'Unknown action kind: ' + action.kind };

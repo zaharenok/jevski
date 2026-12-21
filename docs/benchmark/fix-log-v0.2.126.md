@@ -26,30 +26,30 @@
 
 ### P0 — Ложный успех шага и сломанная активация элементов (`jev-snapshot.js`)
 
-- [ ] **FIX-01: `executeAction` (`click`) должен вызывать нативную активацию (`node.click()`), а не только синтетический `MouseEvent`.**
+- [x] **FIX-01: `executeAction` (`click`) должен вызывать нативную активацию (`node.click()`), а не только синтетический `MouseEvent`.** ✅ `v0.2.127`
   - **Симптом:** на DemoQA Form (№ 30) клики по `<label>` / `radio` (`Male`) и `checkbox` (`Sports`) возвращают `{success: true}`, но `checked` остаётся `false`; на Entry Ad (№ 48) клик по `<a href>` не вызывает дефолтную навигацию.
   - **Причина:** [jev-snapshot.js:1340-1342](../../jev-snapshot.js) диспатчит `new MouseEvent('click', {bubbles:true})` без `node.click()` — браузер не запускает default activation behavior.
   - **Решение:** диспатчить `mousedown` → `mouseup` → `node.click()` (если `typeof node.click === 'function'`, иначе fallback на `MouseEvent('click')`).
   - **Проверка:** юнит-тест + живой прогон DemoQA Form (`Male` и `Sports` становятся `checked === "true"`).
 
-- [ ] **FIX-02: `executeAction` (`fill`) на React / контролируемых полях должен использовать нативный setter прототипа + проверять итоговое значение.**
+- [x] **FIX-02: `executeAction` (`fill`) на React / контролируемых полях должен использовать нативный setter прототипа + проверять итоговое значение.** ✅ `v0.2.127`
   - **Симптом:** на DemoQA Form (№ 30) `fill(node=10, "Ivan")` возвращает `{success: true, result: "filled"}`, но React сразу откатывает `First Name` обратно в `""`.
   - **Причина:** [jev-snapshot.js:1354](../../jev-snapshot.js) делает прямое `node.value = ...`, что ломает React value tracker.
   - **Решение:** использовать `Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(node, val)` (и `HTMLTextAreaElement.prototype` для `TEXTAREA`), затем `new Event('input', {bubbles:true})` + `new Event('change', {bubbles:true})`. Возвращать фактическое `actualValue: node.value` (и `verified: node.value === expected`), чтобы шаг не врал про успех.
   - **Проверка:** юнит-тест + живой прогон DemoQA Form (`First Name === "Ivan"`).
 
-- [ ] **FIX-03: Проверка эффекта шага прямо в `executeAction` (Vision п. 3).**
+- [x] **FIX-03: Проверка эффекта шага прямо в `executeAction` (Vision п. 3).** ✅ `v0.2.127`
   - **Симптом:** `executeAction` всегда возвращает `{success: true}` после `dispatchEvent`, даже если состояние контрола не изменилось.
   - **Решение:** для `fill` возвращать `{verified, actualValue}`, для `checkbox`/`radio` — `{beforeChecked, afterChecked}`, для `select` — `{actualValue}`. В `autoExecuteLoop` не засчитывать шаг как успешный, если `verified === false`.
 
 ### P1 — Восприятие элементов в `jev-snapshot.js` (Vision п. 1)
 
-- [ ] **FIX-04: Добавить `input[type=range] → 'slider'`, `input[type=date|datetime-local|time|month|week] → 'textbox'`, `input[type=color] → 'button'` в `role(e)`.**
+- [x] **FIX-04: Добавить `input[type=range] → 'slider'`, `input[type=date|datetime-local|time|month|week] → 'textbox'`, `input[type=color] → 'button'` в `role(e)`.** ✅ `v0.2.127`
   - **Симптом:** DemoQA Slider (№ 32) и Selenium Web Form (`Example range`, `Color picker`) не видят ползунок вообще — `role(e)` возвращает `null`.
   - **Файл:** [jev-snapshot.js:163-177](../../jev-snapshot.js).
   - **Проверка:** юнит-тест + живой прогон DemoQA Slider (№ 32: установить `73` и подтвердить значение `73`).
 
-- [ ] **FIX-05: Видеть перетаскиваемые элементы (`cursor: move` / `cursor: grab` / `[draggable="true"]` / `.ui-draggable`) и зоны сброса (`#droppable` / `[aria-dropeffect]` / `.ui-droppable`) в `runSnapshot()`.**
+- [x] **FIX-05: Видеть перетаскиваемые элементы (`cursor: move` / `cursor: grab` / `[draggable="true"]` / `.ui-draggable`) и зоны сброса (`#droppable` / `[aria-dropeffect]` / `.ui-droppable`) в `runSnapshot()`.** ✅ `v0.2.127`
   - **Симптом:** на DemoQA Droppable (№ 31) `Drag me` и `Drop here` отсутствуют в `actions[]`.
   - **Файл:** [jev-snapshot.js:195-245](../../jev-snapshot.js).
   - **Проверка:** юнит-тест + живой прогон DemoQA Droppable (№ 31: `drag` `fromNode → toNode` → появление `Dropped!`).

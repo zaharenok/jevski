@@ -5783,8 +5783,17 @@ async function autoExecuteLoop(state) {
         const targetAction = parsedTargetAction(dom, parsed);
         if (parsed.operation === 'TYPE_TEXT') { parsed.action.submit = true; stepLog.submitted = true; }
         const execResult = await executeActionOnTab(state.tabId, parsed.action);
-        stepLog.executed = execResult.success;
-        stepLog.error = execResult.error || null;
+        // FIX-03 (v0.2.127): executeAction reports the real effect of the step
+        // (verified/actualValue/beforeChecked/afterChecked). A fill that React
+        // rolled back or a checkbox that failed to toggle must NOT count as an
+        // executed step — no false step success (DemoQA № 30).
+        const stepOk = execResult.success && execResult.verified !== false;
+        stepLog.executed = stepOk;
+        stepLog.error = execResult.error ||
+          (execResult.verified === false ? 'step had no effect: value/checked unchanged (verified=false)' : null);
+        if (execResult.actualValue != null) stepLog.actualValue = execResult.actualValue;
+        if (execResult.beforeChecked != null) stepLog.beforeChecked = execResult.beforeChecked;
+        if (execResult.afterChecked != null) stepLog.afterChecked = execResult.afterChecked;
         stepLog.durationMs = Date.now() - stepStart;
         // P0.3: gesture verification is distinct from gesture execution.
         // Stop on cancellation, confirmed absence, ambiguity or human review.
@@ -5818,7 +5827,7 @@ async function autoExecuteLoop(state) {
             }
           }
         }
-        JevLog('EXEC', `${parsed.operation} → ${execResult.success ? 'ok' : 'failed: ' + (execResult.error || '?')}`,
+        JevLog('EXEC', `${parsed.operation} → ${stepLog.executed ? 'ok' : 'failed: ' + (stepLog.error || '?')}`,
           { ms: stepLog.durationMs, target: parsed.target ?? null, kind: parsed.action?.kind || null });
         if (gestureStopReason) {
           stepLog.done = true;
@@ -5832,8 +5841,8 @@ async function autoExecuteLoop(state) {
             operation: parsed.operation,
             target: parsed.target,
             explanation: stepLog.explanation || parsed.explanation,
-            executed: execResult.success,
-            error: execResult.error || null,
+            executed: stepLog.executed,
+            error: stepLog.error || null,
             value: parsed.operation === 'TYPE_TEXT' ? (parsed.action?.value ?? null) : null,
             confidence: parsed.confidence,
             durationMs: stepLog.durationMs,
@@ -5845,7 +5854,7 @@ async function autoExecuteLoop(state) {
           await fetch(`${MCP_URL}/api/result`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${MCP_KEY}` },
-            body: JSON.stringify({ id: -state.step, result: { type: 'step', sessionId: state.sessionId, step: state.step, operation: parsed.operation, target: parsed.target, explanation: stepLog.explanation || parsed.explanation, executed: execResult.success, durationMs: stepLog.durationMs, skills: state.skillSummary || summarizeSkillContext(skillContext) } })
+            body: JSON.stringify({ id: -state.step, result: { type: 'step', sessionId: state.sessionId, step: state.step, operation: parsed.operation, target: parsed.target, explanation: stepLog.explanation || parsed.explanation, executed: stepLog.executed, durationMs: stepLog.durationMs, skills: state.skillSummary || summarizeSkillContext(skillContext) } })
           }).catch(() => {});
         } catch {}
         if (gestureStopReason) {
