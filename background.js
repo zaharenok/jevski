@@ -1416,6 +1416,7 @@ async function getDOMSnapshot(tabId, { force = false, settle = true, visual = tr
 //   result { success, error? } + optional verification block (this layer)
 //   cancellation: window.__jevCancelGesture(reason?) in the page MAIN world
 const MAX_GESTURE_POINTS = 2000;
+const MAX_GESTURE_BATCH_STROKES = 40;
 const MAX_GESTURE_DURATION_MS = 120000;
 const GESTURE_REGION_PADDING = 16;
 const GESTURE_SNAPSHOT_SETTLE_MS = 80;
@@ -1431,6 +1432,7 @@ let gestureSeq = 0;
 
 function validateGestureAction(action) {
   if (!action || typeof action !== 'object') return 'Invalid gesture action';
+  if (action.kind === 'gestures') return validateGestureBatchAction(action);
   if (!Array.isArray(action.points) || action.points.length < 2) return 'Gesture requires at least two points';
   if (action.points.length > MAX_GESTURE_POINTS) return `Gesture has too many points (max ${MAX_GESTURE_POINTS})`;
   for (let i = 0; i < action.points.length; i++) {
@@ -1445,11 +1447,37 @@ function validateGestureAction(action) {
   return null;
 }
 
+// kind:'gestures' — the whole scene in one call; each stroke is validated
+// with the single-gesture rules (durationMs defaults to 400 when omitted).
+function validateGestureBatchAction(action) {
+  if (!Array.isArray(action.strokes) || action.strokes.length === 0) return 'Batch gesture requires a strokes array with at least one stroke';
+  if (action.strokes.length > MAX_GESTURE_BATCH_STROKES) return `Batch gesture has too many strokes (max ${MAX_GESTURE_BATCH_STROKES})`;
+  let totalPoints = 0;
+  for (let i = 0; i < action.strokes.length; i++) {
+    const s = action.strokes[i];
+    if (!s || typeof s !== 'object') return `Stroke ${i} must be an object`;
+    const invalid = validateGestureAction({ ...s, kind: 'gesture', durationMs: s.durationMs == null ? 400 : s.durationMs });
+    if (invalid) return `Stroke ${i}: ${invalid}`;
+    totalPoints += s.points.length;
+    if (s.pauseMs !== undefined && (!Number.isFinite(s.pauseMs) || s.pauseMs < 0 || s.pauseMs > 10000)) {
+      return `Stroke ${i}: pauseMs must be a finite number in 0..10000`;
+    }
+  }
+  if (totalPoints > MAX_GESTURE_POINTS * MAX_GESTURE_BATCH_STROKES) {
+    return `Batch gesture has too many points (max ${MAX_GESTURE_POINTS * MAX_GESTURE_BATCH_STROKES})`;
+  }
+  return null;
+}
+
 function computeGestureRegion(action, viewport) {
   if (!viewport || !(viewport.width > 0) || !(viewport.height > 0)) return { error: 'Invalid viewport metrics' };
   const vw = viewport.width, vh = viewport.height;
-  for (let i = 0; i < action.points.length; i++) {
-    const p = action.points[i];
+  // Batch gesture: the region covers the union bbox of every stroke.
+  const points = action.kind === 'gestures' && Array.isArray(action.strokes)
+    ? action.strokes.flatMap(s => Array.isArray(s?.points) ? s.points : [])
+    : action.points;
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
     if (p.x < 0 || p.y < 0 || p.x > vw || p.y > vh) {
       return { error: `Gesture point ${i} (${p.x},${p.y}) is outside the viewport (${vw}x${vh} CSS px)` };
     }
@@ -1462,9 +1490,9 @@ function computeGestureRegion(action, viewport) {
     }
     minX = r.x; minY = r.y; maxX = r.x + r.width; maxY = r.y + r.height;
   } else {
-    minX = maxX = action.points[0].x;
-    minY = maxY = action.points[0].y;
-    for (const p of action.points) {
+    minX = maxX = points[0].x;
+    minY = maxY = points[0].y;
+    for (const p of points) {
       if (p.x < minX) minX = p.x;
       if (p.x > maxX) maxX = p.x;
       if (p.y < minY) minY = p.y;
@@ -1831,7 +1859,8 @@ async function drawingLayerStamp(tabId, region) {
 }
 
 async function executeGestureWithVerification(tabId, action, prepareStroke) {
-  if (action.durationMs == null) action = { ...action, durationMs: 400 };
+  // Batch strokes carry their own per-stroke durationMs (default 400 in the page).
+  if (action.kind !== 'gestures' && action.durationMs == null) action = { ...action, durationMs: 400 };
   const invalid = validateGestureAction(action);
   if (invalid) return { success: false, error: invalid, gestureExecuted: false };
   const entry = { token: ++gestureSeq, tabId, action, cancelled: false, reason: null, finished: false };
@@ -2101,7 +2130,7 @@ async function executeActionOnTab(tabId, action, prepareStroke) {
       activeGestures.delete(entry.token);
     }
   }
-  if (action && action.kind === 'gesture') {
+  if (action && (action.kind === 'gesture' || action.kind === 'gestures')) {
     // Await the outline paint first so the capture-time hide stylesheet is
     // injected after it and wins the cascade for the screenshot.
     try { await markControlledTab(tabId); } catch {}
@@ -2116,7 +2145,7 @@ async function executeActionOnTab(tabId, action, prepareStroke) {
 }
 
 async function executeActionOnPage(tabId, action) {
-  if (isControlInput(action) || action?.kind === 'gesture') return executeActionOnTab(tabId, action);
+  if (isControlInput(action) || action?.kind === 'gesture' || action?.kind === 'gestures') return executeActionOnTab(tabId, action);
   try {
     return await executeP12Guarded(tabId, action, () => chrome.tabs.sendMessage(tabId, { type: 'EXECUTE_ACTION', action }));
   } catch (err) {
@@ -6243,7 +6272,7 @@ async function autoExecuteLoop(state) {
         // P0.3: gesture verification is distinct from gesture execution.
         // Stop on cancellation, confirmed absence, ambiguity or human review.
         let gestureStopReason = null;
-        const gestureVerification = parsed.action.kind === 'gesture' ? execResult.verification || null : null;
+        const gestureVerification = (parsed.action.kind === 'gesture' || parsed.action.kind === 'gestures') ? execResult.verification || null : null;
         if (execResult.blocked) {
           gestureStopReason = execResult.code || 'cancelled';
         } else if (execResult.cancelled || (gestureVerification && gestureVerification.status === 'cancelled')) {

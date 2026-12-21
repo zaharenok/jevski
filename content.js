@@ -69,7 +69,14 @@
     if (message.type === 'EXECUTE_ACTION') {
       // A gesture holds the button for its full durationMs — the 5s default
       // would report a false timeout while the stroke is still in flight.
-      const gestureMs = ['gesture', 'drag', 'slider'].includes(message.action?.kind) ? Number(message.action.durationMs) || 0 : 0;
+      // kind:'gestures' holds it for every stroke + pause of the whole scene.
+      let gestureMs = 0;
+      if (['gesture', 'drag', 'slider'].includes(message.action?.kind)) {
+        gestureMs = Number(message.action.durationMs) || 0;
+      } else if (message.action?.kind === 'gestures' && Array.isArray(message.action.strokes)) {
+        gestureMs = message.action.strokes.reduce(
+          (t, s) => t + (Number(s?.durationMs) || 400) + (Number(s?.pauseMs) || 40), 0);
+      }
       const keyDelay = ['keys', 'key'].includes(message.action?.kind)
         ? Math.min(5000, Math.max(0, Number(message.action.gapMs ?? message.action.delayMs) || 0)) * 49 : 0;
       const timeoutMs = 5000 + Math.max(keyDelay, Math.min(120000, gestureMs), 0);
