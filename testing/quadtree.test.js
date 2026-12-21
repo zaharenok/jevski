@@ -391,3 +391,28 @@ test('jev-mcp.js: command timeout for jev_visual_locate raised', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'jev-mcp.js'), 'utf8');
   assert.ok(/jev_visual_locate[^}]*return 90000/.test(src), '90s timeout for ≤3 vision round-trips');
 });
+
+test('isVisionUnsupportedError: detects text-only model rejections', () => {
+  assert.equal(Q.isVisionUnsupportedError('HTTP 400: Model glm-5.3-flash does not support image input'), true);
+  assert.equal(Q.isVisionUnsupportedError('image_url is not supported by this model'), true);
+  assert.equal(Q.isVisionUnsupportedError('Invalid request: content must be a string'), true);
+  assert.equal(Q.isVisionUnsupportedError(new Error('This is not a vision model')), true);
+  assert.equal(Q.isVisionUnsupportedError('Rate limit exceeded 429'), false);
+  assert.equal(Q.isVisionUnsupportedError('Network timeout'), false);
+});
+
+test('isKnownVisionModel: classifies vision vs text-only vs unknown', () => {
+  assert.equal(Q.isKnownVisionModel('glm-4.6v'), true);
+  assert.equal(Q.isKnownVisionModel('gpt-4o-mini'), true);
+  assert.equal(Q.isKnownVisionModel('claude-sonnet-4'), true);
+  assert.equal(Q.isKnownVisionModel('gemini-2.5-flash'), true);
+  assert.equal(Q.isKnownVisionModel('glm-5.3-flash'), false);
+  assert.equal(Q.isKnownVisionModel('deepseek-chat'), false);
+  assert.equal(Q.isKnownVisionModel('my-custom-local-model'), null);
+});
+
+test('formatVisionUnsupportedNotice: clear English notice naming the model', () => {
+  const msg = Q.formatVisionUnsupportedNotice('glm-5.3-flash');
+  assert.ok(msg.includes('glm-5.3-flash'));
+  assert.ok(msg.includes('Settings → AI'));
+});

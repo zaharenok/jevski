@@ -244,9 +244,39 @@
     };
   }
 
+  // Detect provider errors indicating the active model is text-only and
+  // cannot accept image_url / multimodal content blocks.
+  const VISION_UNSUPPORTED_RE = /(?:does not support (?:image|images|vision|multimodal)|not support(?:ed)?.*(?:image|vision|multimodal)|image_url.*(?:not supported|invalid|unsupported)|unsupported.*image|vision.*not (?:supported|available|enabled)|not a (?:vision|multimodal) model|content must be a string|expected (?:a )?string.*content|unknown variant [`'"]image_url[`'"]|cannot process images|input image.*not supported|invalid content type.*image)/i;
+
+  function isVisionUnsupportedError(errOrMsg) {
+    const msg = typeof errOrMsg === 'string'
+      ? errOrMsg
+      : (errOrMsg && (errOrMsg.message || String(errOrMsg))) || '';
+    return VISION_UNSUPPORTED_RE.test(msg);
+  }
+
+  // Best-effort heuristic for warning the user when toggling Vision on:
+  // returns true (known vision), false (known text-only), or null (unknown).
+  const KNOWN_VISION_RE = /(?:glm-4(?:\.\d+)?v\b|glm-5(?:\.\d+)?v\b|\bvision\b|-vl\b|vl-|gpt-4o|gpt-4\.1|gpt-4\.5|gpt-5|claude-3|claude-4|claude-(?:sonnet|opus|haiku)|gemini|pixtral|llava|minicpm-v|internvl|\bo[134](?:-mini|-pro)?\b|qwen[\d.]*-?vl)/i;
+  const KNOWN_TEXT_ONLY_RE = /(?:glm-5(?:\.\d+)?-(?:flash|air|plus)|glm-4(?:\.\d+)?-(?:flash|air|plus|long)|deepseek-(?:chat|reasoner|r1|v3)|qwen[\d.]*-coder|codestral|starcoder|command-r)/i;
+
+  function isKnownVisionModel(modelId) {
+    const m = String(modelId || '').trim();
+    if (!m) return null;
+    if (KNOWN_VISION_RE.test(m)) return true;
+    if (KNOWN_TEXT_ONLY_RE.test(m)) return false;
+    return null;
+  }
+
+  function formatVisionUnsupportedNotice(modelName) {
+    const label = String(modelName || 'current model').trim() || 'current model';
+    return `Current model (${label}) does not support screenshots/images. Switch to a vision-capable model (e.g. glm-4.6v, gpt-4o, gemini, claude) in Settings → AI to use visual grounding.`;
+  }
+
   const api = {
     subdivideBox, boxCenter, parseSectorChoice, buildQuadtreePrompt,
-    cropAndOverlayGrid, locateTargetInImage
+    cropAndOverlayGrid, locateTargetInImage,
+    isVisionUnsupportedError, isKnownVisionModel, formatVisionUnsupportedNotice
   };
   root.JevQuadtree = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

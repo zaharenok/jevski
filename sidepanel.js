@@ -2035,6 +2035,17 @@
       gestureVision = !gestureVision;
       btnVisionToggle.classList.toggle('on', gestureVision);
       await sendMessage({ type: 'SAVE_SETTINGS', settings: { gestureVision } }).catch(() => {});
+      if (gestureVision) {
+        try {
+          const resp = await sendMessage({ type: 'GET_SETTINGS' });
+          const model = resp?.settings?.model || '';
+          const looksTextOnly = /(?:glm-5(?:\.\d+)?-(?:flash|air|plus)|glm-4(?:\.\d+)?-(?:flash|air|plus|long)|deepseek-(?:chat|reasoner|r1|v3)|qwen[\d.]*-coder|codestral)/i.test(model)
+            && !/(?:glm-[45](?:\.\d+)?v\b|vision|-vl\b)/i.test(model);
+          if (looksTextOnly) {
+            addMessage('system', `⚠ Current model (${model}) may not support screenshots/images. Switch to a vision model (e.g. glm-4.6v, gpt-4o, gemini, claude) in Settings → AI if visual steps fail.`);
+          }
+        } catch (_) {}
+      }
     });
   }
   loadVisionToggle();
@@ -2467,7 +2478,18 @@
     autoProgressLines = [];
   }
 
+  let lastVisionWarnModel = null;
   chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+    if (msg?.type === 'VISION_UNSUPPORTED') {
+      const key = msg.model || 'unknown';
+      if (lastVisionWarnModel !== key) {
+        lastVisionWarnModel = key;
+        addMessage('system', `⚠ ${msg.message || 'Current model does not support screenshots. Switch to a vision model in Settings → AI.'}`);
+        setStatus('warning', 'Vision model required');
+        chatArea.scrollTop = chatArea.scrollHeight;
+      }
+      return;
+    }
     if (msg?.type === 'REQUEST_SUBMIT_CONFIRMATION') {
       if (sender.tab || sender.id !== chrome.runtime.id) return;
       chrome.windows.getCurrent().then(win => {
@@ -2517,17 +2539,18 @@
         return;
       }
 
-      // AWAIT_AUTH: manual-login breakpoint — meta line, the run pauses here
-      if (msg.operation === 'AWAIT_AUTH') {
+      // AWAIT_AUTH / VISION_NOTICE: inline notice inside the process block
+      if (msg.operation === 'AWAIT_AUTH' || msg.operation === 'VISION_NOTICE') {
         if (!autoProgressEl || !autoProgressEl.isConnected) {
           autoProgressEl = addProcessBlock();
           autoProgressLines = [];
         }
-        autoProgressLines.push(msg.explanation);
+        const text = msg.operation === 'VISION_NOTICE' ? `⚠ ${msg.explanation}` : msg.explanation;
+        autoProgressLines.push(text);
         const stepsEl = autoProgressEl.querySelector('.process-steps');
         if (stepsEl) stepsEl.innerHTML = autoProgressLines.map(l => formatText(l)).join('<br>');
         const statusEl = autoProgressEl.querySelector('.process-status');
-        if (statusEl) statusEl.textContent = msg.explanation;
+        if (statusEl) statusEl.textContent = text;
         chatArea.scrollTop = chatArea.scrollHeight;
         return;
       }

@@ -1783,7 +1783,16 @@ async function visualLocateOnTab(tabId, { target, depth = 2, finalGrid = 2, clic
       try { bitmap.close(); } catch {}
     }
   } catch (err) {
-    return { success: false, error: err.message || String(err) };
+    const msg = err && err.message ? err.message : String(err);
+    if (typeof JevQuadtree !== 'undefined' && JevQuadtree.isVisionUnsupportedError(msg)) {
+      const s = await Storage.getSettings().catch(() => ({}));
+      const model = (s && s.model) || 'current model';
+      const notice = JevQuadtree.formatVisionUnsupportedNotice(model);
+      console.warn('[BG] Visual locate unavailable (text-only model):', model);
+      try { chrome.runtime.sendMessage({ type: 'VISION_UNSUPPORTED', model, message: notice }).catch(() => {}); } catch {}
+      return { success: false, code: 'vision_unsupported', model, error: notice };
+    }
+    return { success: false, error: msg };
   }
 }
 
@@ -5754,6 +5763,17 @@ async function runOneCallStep(state, dom, ctx) {
         if (Array.isArray(state.history)) state.history.push(stepEntry);
         if (typeof broadcastAutoStep === 'function') broadcastAutoStep(state, stepEntry);
         return { directive: 'continue' };
+      }
+      if (vRes && vRes.code === 'vision_unsupported' && !state.visionUnsupportedNotified) {
+        state.visionUnsupportedNotified = true;
+        if (typeof broadcastAutoStep === 'function') {
+          broadcastAutoStep(state, {
+            step: state.step || 0,
+            operation: 'VISION_NOTICE',
+            explanation: vRes.error,
+            executed: false
+          });
+        }
       }
       JevLog('ONECALL', `see "${oc.seeTarget}" → L2 miss (${vRes?.error || 'not found'}), falling back to text re-decide`);
     }
