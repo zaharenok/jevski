@@ -3,7 +3,7 @@
  * Routes messages, orchestrates TypeSafe + z.ai APIs, manages side panel.
  */
 
-importScripts('site-profiles.js', 'jev-p12-checks.js', 'drawing-plan.js', 'jev-goal.js', 'jev-benchmark.js', 'jev-task.js', 'jev-scene.js', 'jev-guards.js'); // SITE_PROFILES + matchSiteProfile; P1.2 checks + submit guard
+importScripts('site-profiles.js', 'jev-p12-checks.js', 'drawing-plan.js', 'jev-goal.js', 'jev-benchmark.js', 'jev-task.js', 'jev-scene.js', 'jev-guards.js', 'jev-run-pool.js'); // SITE_PROFILES + matchSiteProfile; P1.2 checks + submit guard; parallel auto-run pool (≤3 tabs + per-tab queue)
 // Skills modules are authored as separate files; load each independently so a
 // missing module cannot prevent service-worker startup.
 for (const skillModule of ['jev-skills.js', 'jev-skill-store.js', 'jev-skill-import.js', 'jev-skill-learning.js', 'jev-skill-runtime.js']) {
@@ -1899,7 +1899,9 @@ async function executeP12Guarded(tabId, action, send) {
   let decision = p12SubmitGuard.beforeExecute(tabId, action);
   persistP12GuardState(); // FIX-11: the decision may have created a pending confirmation
   if (decision.code === 'confirmation_required') {
-    const run = autoExecuteState?.running ? autoExecuteState : null;
+    // Multi-run: the approval window belongs to THIS tab's run, not to the
+    // global primary (another tab's run may be the primary meanwhile).
+    const run = runPool.activeRun(tabId);
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     // FIX-09 (v0.2.128): a background auto-run tab used to be refused
     // SILENTLY (`tab?.active && …` never sent the request). The confirmation
@@ -1919,7 +1921,7 @@ async function executeP12Guarded(tabId, action, send) {
     // their tab inactive — approval via the panel + unchanged URL is the
     // actual consent signal.
     if (!response?.approved || current?.url !== tab?.url ||
-        (run && (!run.running || run !== autoExecuteState))) {
+        (run && (!run.running || runPool.activeRun(tabId) !== run))) {
       p12SubmitGuard.refuse(decision.token);
       persistP12GuardState();
       return { success: false, blocked: true, cancelled: true, error: 'Отправка не подтверждена' };
@@ -4072,6 +4074,11 @@ Be concise and direct. When describing ACTIONS you would take on the page, refer
 
 // ── Auto-Execute State ──
 let autoExecuteState = null;
+// Parallel run pool: up to 3 auto runs on distinct tabs; same-tab tasks queue
+// (FIFO, max 3); the 4th distinct tab is refused with a clear error.
+// `autoExecuteState` stays as the SINGLE-RUN compat pointer (the last started
+// still-running run — same object `runPool.activeRun()` returns).
+const runPool = JevRunPool.create();
 // Last goal-slice compression stats (buildTypesafeRequest) — exposed via
 // jev_status.payloadSlice so MCP clients can verify payload shrinking
 let lastPayloadSlice = null;
@@ -4172,6 +4179,8 @@ chrome.tabs?.onRemoved?.addListener?.((tabId) => {
     clearTimeout(controlMarkTimer);
   }
   if (tabId === lockedTabId) lockedTabId = null;
+  // Multi-run: a closed tab's run can't continue — stop it and drop its queue.
+  runPool.removeTab(tabId);
 });
 
 // ── Fingerprint Cache ──
@@ -6620,7 +6629,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             } catch {}
           }
 
-          // Start autonomous loop
+          // Start autonomous loop — through the run pool: same-tab tasks queue
+          // (FIFO ≤3), the 4th distinct busy tab is refused with a clear error.
           const sessionId = 'sess_' + Date.now().toString(36);
           const runState = {
             running: true, tabId: activeTab.id,
@@ -6629,28 +6639,59 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             lastActionExecuted: false, prevFingerprint: undefined, sessionId,
             url: activeTab.url || '', title: activeTab.title || ''
           };
-          autoExecuteState = runState;
-          sendResponse({ success: true, started: true, sessionId, tabId: activeTab.id, locked: !!lock });
-
           // Run loop in background (don't await — fire and forget).
           // Release the lock on the tab the loop ENDED on — named-site nav may
-          // have moved state.tabId to a newly created tab.
-          autoExecuteLoop(runState).catch(err => {
-            console.error('[BG] Auto-execute error:', err);
-            runState.running = false;
-          }).finally(() => releaseTabLock(runState.tabId));
+          // have moved state.tabId to a newly created tab. Queued starts
+          // re-arm the lock: the first run's finish already released it.
+          const lockedForRun = !!lock;
+          const loopTab = activeTab.id;
+          const autoLoopFn = async () => {
+            if (lockedForRun && lockedTabId !== loopTab) {
+              lockedTabId = loopTab;
+              safeSetBadge('🔒', loopTab, '#00ff41');
+              paintControlledTab(loopTab);
+            }
+            try {
+              await autoExecuteLoop(runState);
+            } catch (err) {
+              console.error('[BG] Auto-execute error:', err);
+              runState.running = false;
+            } finally {
+              releaseTabLock(runState.tabId);
+            }
+          };
+          const permit = runPool.run(runState, autoLoopFn);
+          if (!permit.ok) {
+            if (lockedForRun) releaseTabLock(loopTab); // refused — undo the lock we took above
+            sendResponse({ success: false, error: permit.error, tabId: loopTab, limitReached: true });
+            break;
+          }
+          if (!permit.queued) {
+            autoExecuteState = runState; // single-run compat pointer = last started run
+          }
+          sendResponse({
+            success: true, started: true, sessionId, tabId: activeTab.id, locked: !!lock,
+            queued: !!permit.queued, queuePosition: permit.queuePosition || 0
+          });
           break;
         }
 
         case 'AUTO_EXECUTE_STOP': {
-          const runTabId = autoExecuteState?.tabId ?? null;
-          if (autoExecuteState) {
-            autoExecuteState.running = false;
-          }
+          // Stop the given tab's run, or every active run when no tabId is
+          // given — and drop the queued entries along with them.
+          const stopTabId = typeof message.tabId === 'number' ? message.tabId : null;
+          const stopRes = runPool.stopRun(stopTabId);
+          const stoppedTabs = [...new Set(stopRes.stopped.map(r => r.tabId))];
           // P0.3: Stop reaches an in-flight gesture in the page; remaining
           // gesture/plan actions must not continue after cancellation.
-          const cancelledGestures = await cancelActiveGestures(runTabId, 'stopped');
-          sendResponse({ success: true, stopped: true, cancelledGestures });
+          const cancelledGestures = [];
+          for (const t of (stoppedTabs.length ? stoppedTabs : [stopTabId ?? autoExecuteState?.tabId ?? null])) {
+            cancelledGestures.push(...await cancelActiveGestures(t, 'stopped'));
+            if (!runPool.activeRun(t)) releaseTabLock(t); // no survivor on the tab — free its lock
+          }
+          sendResponse({ success: true, stopped: true, cancelledGestures,
+            stoppedRuns: stopRes.stopped.map(r => ({ sessionId: r.sessionId, tabId: r.tabId, goal: r.goal || '' })),
+            cancelledQueued: stopRes.cancelledQueued });
           break;
         }
 
@@ -6662,16 +6703,30 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         case 'AUTO_EXECUTE_STATUS': {
+          // Primary = the run relevant to the requester: explicit tabId wins,
+          // otherwise the last started run (single-run compat — including a
+          // FINISHED one, so the completion report keeps stopReason/lastAction).
+          const st = runPool.status();
+          let primary = message.tabId != null ? runPool.activeRun(message.tabId) : (runPool.activeRun() || autoExecuteState);
+          let primaryQueued = false;
+          if (!primary) {
+            const queuedRuns = st.activeRuns.filter(r => r.queued && (message.tabId == null || r.tabId === message.tabId));
+            if (queuedRuns.length) { primary = queuedRuns[queuedRuns.length - 1]; primaryQueued = true; }
+          }
           sendResponse({
             success: true,
-            running: autoExecuteState?.running || false,
-            step: autoExecuteState?.step || 0,
-            maxSteps: autoExecuteState?.maxSteps || 20,
-            goal: autoExecuteState?.goal || '',
-            stopReason: autoExecuteState?.stopReason || null,
-            fatalError: autoExecuteState?.fatalError || null,
-            lastAction: autoExecuteState?.history?.slice(-1)[0] || null,
-            skills: autoExecuteState?.skillSummary || null
+            running: primaryQueued ? true : !!(primary && primary.running),
+            queued: primaryQueued,
+            step: primary ? (primary.step || 0) : 0,
+            maxSteps: primary ? (primary.maxSteps || 20) : 20,
+            goal: primary ? (primary.goal || '') : '',
+            stopReason: primaryQueued ? null : (primary?.stopReason || null),
+            fatalError: primaryQueued ? null : (primary?.fatalError || null),
+            lastAction: !primaryQueued && primary?.history?.length ? primary.history[primary.history.length - 1] : null,
+            skills: !primaryQueued ? (primary?.skillSummary || null) : null,
+            activeRuns: st.activeRuns,
+            runningCount: st.runningCount,
+            queuedCount: st.queuedCount
           });
           break;
         }
@@ -6719,12 +6774,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             title: tab.title || '',
             replayOf: sess.id
           };
-          autoExecuteState = replayState;
-          sendResponse({ success: true, started: true, newSessionId: replayState.sessionId });
-          autoExecuteLoop(replayState).catch(err => {
-            console.error('[BG] Replay error:', err);
-            autoExecuteState.running = false;
+          const replayPermit = runPool.run(replayState, async () => {
+            try {
+              await autoExecuteLoop(replayState);
+            } catch (err) {
+              console.error('[BG] Replay error:', err);
+              replayState.running = false;
+            }
           });
+          if (!replayPermit.ok) {
+            sendResponse({ success: false, error: replayPermit.error, limitReached: true });
+            break;
+          }
+          if (!replayPermit.queued) autoExecuteState = replayState;
+          sendResponse({ success: true, started: true, newSessionId: replayState.sessionId, queued: !!replayPermit.queued, queuePosition: replayPermit.queuePosition || 0 });
           break;
         }
 
@@ -6760,12 +6823,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             title: sessRef.title || '',
             replayOf: sessRef.id
           };
-          autoExecuteState = refreshState;
-          sendResponse({ success: true, started: true, newSessionId: refreshState.sessionId });
-          autoExecuteLoop(refreshState).catch(err => {
-            console.error('[BG] Refresh error:', err);
-            autoExecuteState.running = false;
+          const refreshPermit = runPool.run(refreshState, async () => {
+            try {
+              await autoExecuteLoop(refreshState);
+            } catch (err) {
+              console.error('[BG] Refresh error:', err);
+              refreshState.running = false;
+            }
           });
+          if (!refreshPermit.ok) {
+            sendResponse({ success: false, error: refreshPermit.error, limitReached: true });
+            break;
+          }
+          if (!refreshPermit.queued) autoExecuteState = refreshState;
+          sendResponse({ success: true, started: true, newSessionId: refreshState.sessionId, queued: !!refreshPermit.queued, queuePosition: refreshPermit.queuePosition || 0 });
           break;
         }
 
@@ -6879,12 +6950,18 @@ function checkTabLock(tabId) {
 
 // Wait for an auto-execute session to finish by polling its persisted session
 // record for the answer (question goals) or the loop to stop running.
+// Multi-run: "still going" is decided for THIS sessionId (running or queued in
+// the pool); only when the pool doesn't track the id at all do we fall back to
+// the single-run pointer (same session, as in the pre-pool world).
 async function waitForAutoCompletion(sessionId, timeoutMs = 180000, pollMs = 1000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const sessions = await Storage.getSessions();
     const s = sessions.find(x => x.id === sessionId);
-    if (s && (s.answer || !autoExecuteState?.running)) {
+    const run = runPool.runById(sessionId);
+    const pending = run ? !!(run.running || run.queued)
+      : !!(autoExecuteState && autoExecuteState.sessionId === sessionId && autoExecuteState.running);
+    if (s && (s.answer || !pending)) {
       return { done: true, answer: s.answer || null, assessment: s.assessment || null, brief: s.brief || null, steps: s.steps || [], plan: s.plan || [], stopReason: s.stopReason || (s.answer ? 'done' : 'completed'), finalPage: s.finalPage || null, skills: s.skills || null };
     }
     await new Promise(r => setTimeout(r, pollMs));
@@ -6942,12 +7019,15 @@ async function mcpPoll() {
         case 'jev_job': {
           const jobId = cmd.args.jobId || cmd.args.sessionId;
           if (!jobId) { error = 'jobId required'; break; }
-          if (autoExecuteState?.running && autoExecuteState.sessionId === jobId) {
-            result = { jobId, status: autoExecuteState.phase === 'awaiting_auth' ? 'awaiting_auth' : 'running',
-              phase: autoExecuteState.phase || 'running', auth: autoExecuteState.authWait || null,
-              step: autoExecuteState.step, maxSteps: autoExecuteState.maxSteps,
-              goal: autoExecuteState.goal, lastAction: autoExecuteState.history.slice(-1)[0] || null,
-              skills: autoExecuteState.skillSummary || null };
+          const jobRun = runPool.runById(jobId);
+          if (jobRun && (jobRun.running || jobRun.queued)) {
+            result = { jobId,
+              status: jobRun.queued ? 'queued' : (jobRun.phase === 'awaiting_auth' ? 'awaiting_auth' : 'running'),
+              phase: jobRun.queued ? 'queued' : (jobRun.phase || 'running'),
+              queued: !!jobRun.queued, auth: jobRun.authWait || null,
+              step: jobRun.step, maxSteps: jobRun.maxSteps,
+              goal: jobRun.goal, lastAction: jobRun.history.slice(-1)[0] || null,
+              skills: jobRun.skillSummary || null };
           } else {
             const jobSessions = await Storage.getSessions();
             const js = jobSessions.find(x => x.id === jobId);
@@ -7033,13 +7113,17 @@ async function mcpPoll() {
         case 'jev_status': {
           const kS = await Storage.getEffectiveKeys();
           const setS = await Storage.getSettings();
+          const runStatus = runPool.status();
+          const primaryRun = runPool.activeRun() || autoExecuteState;
           result = {
             extensionVersion: chrome.runtime.getManifest().version,
             lock: lockedTabId ?? null,
-            autoRunning: !!autoExecuteState?.running,
-            sessionId: autoExecuteState?.sessionId || null,
-            step: autoExecuteState?.step || 0,
-            goal: autoExecuteState?.goal || null,
+            autoRunning: !!runStatus.runningCount,
+            sessionId: primaryRun?.sessionId || null,
+            step: primaryRun?.step || 0,
+            goal: primaryRun?.goal || null,
+            activeRuns: runStatus.activeRuns,
+            runs: { running: runStatus.runningCount, queued: runStatus.queuedCount, maxRuns: runStatus.maxRuns },
             payloadSlice: lastPayloadSlice,
             skills: await skillStatusForMcp(),
             keys: { zai: !!kS.zaiKey, typesafe: !!kS.typesafeKey, jevski: !!kS.jevskiKey, cmd: !!kS.cmdKey, oc: !!kS.ocKey, provider: kS.effectiveProvider || resolveLLMProvider(kS, setS), relay: !!setS.relayUrl }
@@ -7088,17 +7172,33 @@ async function mcpPoll() {
               history: [], priorGoal: null, lastActionExecuted: false, prevFingerprint: undefined,
               sessionId: autoId, url: autoTabInfo.url || '', title: autoTabInfo.title || ''
             };
-            autoExecuteState = mcpRun;
-            const loopPromise = autoExecuteLoop(mcpRun).catch(err => {
-              console.error('[BG] MCP auto error:', err);
-              mcpRun.running = false;
-            });
+            const mcpLoopFn = async () => {
+              // Queued starts re-arm the lock: the previous run's finish
+              // already released it (the lock was taken before admission).
+              if (lockedTabId == null) {
+                lockedTabId = autoTab;
+                safeSetBadge('🔒', autoTab, '#00ff41');
+                paintControlledTab(autoTab);
+              }
+              try {
+                await autoExecuteLoop(mcpRun);
+              } catch (err) {
+                console.error('[BG] MCP auto error:', err);
+                mcpRun.running = false;
+              } finally {
+                releaseTabLock(mcpRun.tabId);
+              }
+            };
+            const mcpPermit = runPool.run(mcpRun, mcpLoopFn);
+            if (!mcpPermit.ok) { error = mcpPermit.error; break; }
+            if (!mcpPermit.queued) autoExecuteState = mcpRun;
             if (cmd.args.async) {
               // Async job mode — return immediately. The client polls
               // jev_job { jobId } and/or subscribes to GET /api/sse for live
               // step events (MCP client tool timeouts are ~60s; runs take longer).
-              loopPromise.finally(() => releaseTabLock(mcpRun.tabId));
-              result = { jobId: autoId, sessionId: autoId, status: 'running', goal: cmd.args.message,
+              result = { jobId: autoId, sessionId: autoId, status: mcpPermit.queued ? 'queued' : 'running',
+                queued: !!mcpPermit.queued, queuePosition: mcpPermit.queuePosition || 0,
+                goal: cmd.args.message,
                 skills: mcpRun.skillSummary || null,
                 hint: 'poll jev_job { jobId } for status/answer; live steps stream on GET /api/sse' };
             } else {
@@ -7321,18 +7421,24 @@ async function mcpPoll() {
           if (!replayTab?.id) { error = 'No active tab'; break; }
           if (isRestrictedUrl(replayTab.url)) { error = RESTRICTED_URL_ERROR; break; }
           const replayId = 'sess_' + Date.now().toString(36);
-          autoExecuteState = {
+          const replayMcpState = {
             running: true, tabId: replayTab.id, goal: sess.goal,
             maxSteps: Math.max((sess.steps || []).length, 20), step: 0,
             history: [], lastActionExecuted: false, prevFingerprint: undefined,
             sessionId: replayId, url: replayTab.url || '', title: replayTab.title || '',
             replayOf: sess.id
           };
-          autoExecuteLoop(autoExecuteState).catch(err => {
-            console.error('[BG] MCP replay error:', err);
-            autoExecuteState.running = false;
+          const replayMcpPermit = runPool.run(replayMcpState, async () => {
+            try {
+              await autoExecuteLoop(replayMcpState);
+            } catch (err) {
+              console.error('[BG] MCP replay error:', err);
+              replayMcpState.running = false;
+            }
           });
-          result = { started: true, sessionId: replayId, goal: sess.goal };
+          if (!replayMcpPermit.ok) { error = replayMcpPermit.error; break; }
+          if (!replayMcpPermit.queued) autoExecuteState = replayMcpState;
+          result = { started: true, sessionId: replayId, goal: sess.goal, queued: !!replayMcpPermit.queued };
           break;
         }
         case 'jev_delete_session': {
@@ -7412,9 +7518,13 @@ chrome.tabs.onActivated?.addListener?.(({ tabId }) => {
   const gestureTabs = [...new Set([...activeGestures.values()].filter(g => !g.finished && g.tabId !== tabId).map(g => g.tabId))];
   if (!gestureTabs.length) return;
   for (const t of gestureTabs) cancelGestureInTab(t, 'tab_switched').catch(() => {});
-  if (autoExecuteState?.running && gestureTabs.includes(autoExecuteState.tabId)) {
-    autoExecuteState.running = false;
-    autoExecuteState.stopReason = 'tab_switched';
+  // Multi-run: stop every run whose tab got an in-flight-gesture cancellation
+  // (the pre-pool code did this for the single global run).
+  for (const run of runPool.list()) {
+    if (gestureTabs.includes(run.tabId)) {
+      run.running = false;
+      run.stopReason = 'tab_switched';
+    }
   }
 });
 

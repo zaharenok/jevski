@@ -33,6 +33,9 @@ const ctx = {
   fetch: async () => ({ ok: true, status: 200, json: async () => ({}) })
 };
 vm.createContext(ctx);
+// The pool module is normally importScripts'd — load it the same way (as a
+// vm-context global) before background.js, mirroring the service worker.
+vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '..', 'jev-run-pool.js'), 'utf8'), ctx);
 vm.runInContext(code + '\n;globalThis.__x = { isQuestionGoal, isReadonlyInfoGoal };', ctx);
 const { isQuestionGoal, isReadonlyInfoGoal } = ctx.__x;
 
