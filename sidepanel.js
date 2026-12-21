@@ -133,6 +133,12 @@
   // VIS-03: the region the user circled on the page (bg relays the lasso
   // result); attached to the next chat message, cleared after sending.
   let selectedRegion = null;
+  // 1-Click Saved Workflows (★ SAVE): the goal of the task currently running —
+  // non-empty ⇒ completed result blocks carry the ★ SAVE button. Workflow
+  // chips pre-set the effective goal (the stored one, not the "run <name>"
+  // trigger) via pendingWorkflowGoal.
+  let lastCompletedGoal = '';
+  let pendingWorkflowGoal = '';
 
   // ── Utility: Send message to background ──
   function sendMessage(msg) {
@@ -306,6 +312,35 @@
       });
     }
 
+    // ★ SAVE — 1-Click Saved Workflows: completed result blocks (assistant
+    // answer / auto-run summary) can be saved as a named 1-click workflow.
+    if (role === 'assistant' && !extra.thinking && content && lastCompletedGoal) {
+      const saveBtn = document.createElement('button');
+      saveBtn.className = 'btn-save-workflow';
+      saveBtn.type = 'button';
+      saveBtn.textContent = '★ SAVE';
+      saveBtn.title = 'Save this task as a 1-click workflow';
+      saveBtn.addEventListener('click', async () => {
+        if (saveBtn.disabled) return;
+        const defaultName = lastCompletedGoal.replace(/\s+/g, ' ').trim().slice(0, 40);
+        const name = window.prompt('Workflow name:', defaultName);
+        if (!name || !name.trim()) return; // cancelled or empty — keep ★ SAVE
+        saveBtn.disabled = true;
+        try {
+          const res = await sendMessage({ type: 'SAVE_WORKFLOW', workflow: { name: name.trim(), goal: lastCompletedGoal, startUrl: currentUrl || '' } });
+          if (res && res.success) {
+            saveBtn.textContent = '★ SAVED';
+            refreshWorkflowChips();
+          } else {
+            saveBtn.disabled = false;
+          }
+        } catch (_) {
+          saveBtn.disabled = false;
+        }
+      });
+      msgEl.appendChild(saveBtn);
+    }
+
     // Scroll to bottom
     chatArea.scrollTop = chatArea.scrollHeight;
 
@@ -351,6 +386,10 @@
     // Add user message to UI and history
     addMessage('user', text);
     chatHistory.push({ role: 'user', content: text });
+    // ★ SAVE anchor: completed result blocks save this goal as a workflow
+    // (workflow chips pre-set the stored goal, plain sends the typed text)
+    lastCompletedGoal = pendingWorkflowGoal || text;
+    pendingWorkflowGoal = '';
     // Reset total timer if this seems like a new task (first message or long gap)
     if (!totalStartTime || (Date.now() - totalStartTime > 60000)) {
       totalStartTime = Date.now();
@@ -1293,6 +1332,9 @@
     // Load settings
     await loadSettingsForm();
 
+    // 1-Click Saved Workflows: populate the welcome-screen chips
+    refreshWorkflowChips();
+
     // Load tabs
     refreshTabs();
 
@@ -1383,6 +1425,60 @@
       userInput.focus();
     });
   });
+
+  // ── 1-Click Saved Workflows (★ SAVE): neon chips on the welcome screen.
+  // Click runs the workflow ("run <name>" — the background expands it to the
+  // stored goal + startUrl, zero LLM); the tiny × deletes it. The block lives
+  // inside #welcome, so CLEAR HISTORY restores it with the welcome screen.
+  const workflowChipsEl = document.getElementById('workflow-chips');
+  let savedWorkflows = [];
+
+  async function refreshWorkflowChips() {
+    try {
+      const res = await sendMessage({ type: 'GET_WORKFLOWS' });
+      savedWorkflows = (res && res.success && Array.isArray(res.workflows)) ? res.workflows : [];
+    } catch (_) {
+      savedWorkflows = []; // background unreachable — keep the welcome clean
+    }
+    renderWorkflowChips();
+  }
+
+  function renderWorkflowChips() {
+    if (!workflowChipsEl) return;
+    workflowChipsEl.innerHTML = '';
+    workflowChipsEl.style.display = savedWorkflows.length ? '' : 'none';
+    savedWorkflows.forEach(wf => {
+      if (!wf || !wf.name) return;
+      const chip = document.createElement('div');
+      chip.className = 'workflow-chip';
+      const runBtn = document.createElement('button');
+      runBtn.className = 'workflow-chip-run';
+      runBtn.type = 'button';
+      runBtn.textContent = `★ ${wf.name}`;
+      runBtn.title = wf.goal || wf.name;
+      runBtn.addEventListener('click', () => {
+        // Pre-set the SAVE anchor to the stored goal (not the trigger text),
+        // then run the trigger — the background expands it + opens startUrl.
+        pendingWorkflowGoal = wf.goal || `run ${wf.name}`;
+        userInput.value = `run ${wf.name}`;
+        updateChipsVisibility();
+        sendChatMessage();
+      });
+      const delBtn = document.createElement('button');
+      delBtn.className = 'workflow-chip-del';
+      delBtn.type = 'button';
+      delBtn.textContent = '×';
+      delBtn.title = 'Delete workflow';
+      delBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        try { await sendMessage({ type: 'DELETE_WORKFLOW', id: wf.id, name: wf.name }); } catch (_) {}
+        refreshWorkflowChips();
+      });
+      chip.appendChild(runBtn);
+      chip.appendChild(delBtn);
+      workflowChipsEl.appendChild(chip);
+    });
+  }
 
   // ── Event Listeners ──
   sendBtn.addEventListener('click', sendChatMessage);

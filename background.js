@@ -3,7 +3,7 @@
  * Routes messages, orchestrates TypeSafe + z.ai APIs, manages side panel.
  */
 
-importScripts('site-profiles.js', 'jev-visual.js', 'jev-quadtree.js', 'jev-p12-checks.js', 'drawing-plan.js', 'jev-goal.js', 'jev-benchmark.js', 'jev-task.js', 'jev-scene.js', 'jev-guards.js', 'jev-fastpath.js', 'jev-run-pool.js', 'jev-agent-loop.js'); // SITE_PROFILES + matchSiteProfile; JevVisual (VIS-01..03); JevQuadtree (L2 visual grounding); P1.2 checks + submit guard; FAST matchFastCommand; parallel auto-run pool (≤3 tabs + per-tab queue); JevAgentLoop one-call engine
+importScripts('site-profiles.js', 'jev-visual.js', 'jev-quadtree.js', 'jev-p12-checks.js', 'drawing-plan.js', 'jev-goal.js', 'jev-benchmark.js', 'jev-task.js', 'jev-scene.js', 'jev-guards.js', 'jev-fastpath.js', 'jev-run-pool.js', 'jev-agent-loop.js', 'jev-workflows.js'); // SITE_PROFILES + matchSiteProfile; JevVisual (VIS-01..03); JevQuadtree (L2 visual grounding); P1.2 checks + submit guard; FAST matchFastCommand; parallel auto-run pool (≤3 tabs + per-tab queue); JevAgentLoop one-call engine; JevWorkflows 1-click saved workflows
 // Skills modules are authored as separate files; load each independently so a
 // missing module cannot prevent service-worker startup.
 for (const skillModule of ['jev-skills.js', 'jev-skill-store.js', 'jev-skill-import.js', 'jev-skill-learning.js', 'jev-skill-runtime.js']) {
@@ -3698,6 +3698,25 @@ async function handleChatMessage(userMessage, history = [], selectedRegion = nul
   // 1. Get DOM snapshot from active tab
   let [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
 
+  // 0-. 1-Click Saved Workflows — "run <name>" / "workflow <name>" / the exact
+  // saved name expands to the stored goal before any other gate (zero LLM);
+  // a saved startUrl navigates first when the tab sits elsewhere. Fail-open
+  // to the normal flow on any storage/lookup error.
+  try {
+    const wf = JevWorkflows.matchWorkflowByGoal(await loadWorkflows(), userMessage);
+    if (wf) {
+      console.log('[BG] Workflow match:', wf.name, '→', wf.goal);
+      if (wf.startUrl && activeTab?.id && !isRestrictedUrl(wf.startUrl) &&
+          registrableHost(activeTab.url || '') !== registrableHost(wf.startUrl)) {
+        const wfUrl = normalizeUrl(wf.startUrl);
+        await chrome.tabs.update(activeTab.id, { url: wfUrl });
+        await waitForPageLoad(activeTab.id, 8000);
+        activeTab = { ...activeTab, url: wfUrl };
+      }
+      userMessage = wf.goal;
+    }
+  } catch (err) { console.warn('[BG] Workflow expand failed:', err.message); }
+
   // 0. Zero-LLM fast-path — trivial commands (switch/close tab, history,
   // reload, edge scroll, arithmetic) execute instantly: no keys, no DOM
   // snapshot, no model call. Compound goals never match, so multi-step tasks
@@ -7116,6 +7135,29 @@ async function autoExecuteLoop(state) {
 }
 
 // ── Message Router ──
+// ── 1-Click Saved Workflows (★ SAVE) — storage CRUD over chrome.storage.local;
+// the pure list logic lives in jev-workflows.js (JevWorkflows). ──
+async function loadWorkflows() {
+  try {
+    const res = await chrome.storage.local.get(JevWorkflows.STORAGE_KEY);
+    const list = res ? res[JevWorkflows.STORAGE_KEY] : null;
+    return Array.isArray(list) ? list : [];
+  } catch (err) {
+    console.warn('[BG] loadWorkflows failed:', err.message);
+    return [];
+  }
+}
+
+async function saveWorkflows(list) {
+  try {
+    await chrome.storage.local.set({ [JevWorkflows.STORAGE_KEY]: Array.isArray(list) ? list : [] });
+    return true;
+  } catch (err) {
+    console.warn('[BG] saveWorkflows failed:', err.message);
+    return false;
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   console.log('[BG] Message:', message.type, 'from:', sender.tab?.id || 'sidepanel');
 
@@ -7264,6 +7306,33 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           // Normalize legacy 'auto'/absent to the explicit provider the UI shows
           settings.llmProvider = resolveLLMProvider(await Storage.getKeys(), settings);
           sendResponse({ success: true, settings });
+          break;
+        }
+
+        case 'GET_WORKFLOWS': {
+          const workflows = await loadWorkflows();
+          sendResponse({ success: true, workflows });
+          break;
+        }
+
+        case 'SAVE_WORKFLOW': {
+          const wf = JevWorkflows.normalizeWorkflow(message.workflow);
+          if (!wf) {
+            sendResponse({ success: false, error: 'Workflow goal is required' });
+            break;
+          }
+          const workflows = JevWorkflows.upsertWorkflow(await loadWorkflows(), wf);
+          await saveWorkflows(workflows);
+          console.log('[BG] Workflow saved:', wf.name);
+          sendResponse({ success: true, workflow: wf, workflows });
+          break;
+        }
+
+        case 'DELETE_WORKFLOW': {
+          const before = await loadWorkflows();
+          const workflows = JevWorkflows.removeWorkflow(before, message.id || message.name);
+          await saveWorkflows(workflows);
+          sendResponse({ success: true, workflows, removed: workflows.length < before.length });
           break;
         }
 
@@ -7624,7 +7693,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         case 'AUTO_EXECUTE_START': {
-          const { goal, maxSteps = 20, tabId: msgTabId, lock = false, history: msgHistory, selectedRegion: msgRegion } = message;
+          const { goal: requestedGoal, maxSteps = 20, tabId: msgTabId, lock = false, history: msgHistory, selectedRegion: msgRegion } = message;
+          let goal = requestedGoal;
           // Previous user request (chat history from the sidepanel) — grounds
           // follow-up goals like «надо раздел VPS» on the site from the last request
           const priorGoal = (Array.isArray(msgHistory)
@@ -7639,13 +7709,30 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
           }
 
+          // 1-Click Saved Workflows (★ SAVE): "run <name>" / "workflow <name>" /
+          // the exact saved name expands to the stored goal before the fast-path
+          // and classifier gates — zero LLM. Saved startUrl opens in a background
+          // run tab when the current tab sits elsewhere. Fail-open on any error.
+          let navigated = false;
+          try {
+            const wf = JevWorkflows.matchWorkflowByGoal(await loadWorkflows(), goal);
+            if (wf) {
+              console.log('[BG] Workflow match:', wf.name, '→', wf.goal);
+              goal = wf.goal;
+              if (wf.startUrl && activeTab?.id && !isRestrictedUrl(wf.startUrl) &&
+                  registrableHost(activeTab.url || '') !== registrableHost(wf.startUrl)) {
+                activeTab = await openAutoRunTab(normalizeUrl(wf.startUrl));
+                navigated = true;
+              }
+            }
+          } catch (e) { console.warn('[BG] Workflow expand failed:', e.message); }
+
           // Navigation intent (same as manual chat): "открой youtube и найди X"
           // must open the site FIRST, even from a restricted/new-tab page.
           // Zero-LLM fast-path gate: trivial commands skip the classifier,
           // the restricted-page gate and every model call — autoExecuteLoop
           // finishes them in one instant step.
           const fastGate = JevFastPath.matchFastCommand(goal);
-          let navigated = false;
           if (!fastGate) {
           try {
             const settings = await Storage.getSettings();

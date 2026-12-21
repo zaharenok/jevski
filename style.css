@@ -1214,6 +1214,105 @@ html, body {
   box-shadow: var(--glow);
 }
 
+/* ── 1-Click Saved Workflows (★ SAVE) — welcome chips + result save button ── */
+#workflow-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  width: 100%;
+  max-width: 240px;
+}
+
+#workflow-chips:empty {
+  display: none;
+}
+
+.workflow-chip {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--accent-dim);
+  background: rgba(0, 255, 65, 0.05);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.workflow-chip:hover {
+  border-color: var(--accent);
+  box-shadow: var(--glow);
+}
+
+.workflow-chip-run {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 11px;
+  text-align: left;
+  padding: 6px 8px;
+  cursor: pointer;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workflow-chip-run::before {
+  content: '▸ ';
+  opacity: 0.7;
+}
+
+.workflow-chip-run:hover {
+  color: var(--accent);
+  text-shadow: 0 0 6px rgba(0, 255, 65, 0.5);
+}
+
+.workflow-chip-del {
+  background: none;
+  border: none;
+  border-left: 1px solid var(--accent-dim);
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+
+.workflow-chip-del:hover {
+  color: #ff5555;
+  border-left-color: #ff5555;
+}
+
+.btn-save-workflow {
+  display: inline-block;
+  margin-top: 6px;
+  background: rgba(0, 255, 65, 0.04);
+  border: 1px solid var(--border-mid);
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 10px;
+  letter-spacing: 0.5px;
+  line-height: 1;
+  padding: 4px 8px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.btn-save-workflow:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: var(--glow);
+}
+
+.btn-save-workflow:disabled {
+  border-color: var(--accent-dim);
+  color: var(--accent);
+  cursor: default;
+  box-shadow: none;
+}
+
 /* ── Typing Indicator ── */
 .typing-indicator {
   display: flex;
