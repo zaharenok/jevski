@@ -772,6 +772,7 @@
     } catch { /* cursor is cosmetic — never block the operation */ }
   }
   window.__jevPointAt = __jevPointAt;
+  window.__jevCancelScan = __jevCancelScan;
 
   function __jevStartScan(el) {
     try {
@@ -815,7 +816,7 @@
       const tx = Math.max(10, Math.min(x, innerWidth - 10));
       const ty = Math.max(10, Math.min(y, innerHeight - 10));
       const start = el._pos || { x: innerWidth / 2, y: innerHeight / 2 };
-      const land = () => { el._pos = { x: tx, y: ty }; el.style.opacity = '1'; __jevStartScan(el); };
+      const land = () => { el._pos = { x: tx, y: ty }; el.style.opacity = '1'; };
       if (__jevReducedMotion()) {
         if (el._anim) cancelAnimationFrame(el._anim);
         el.style.transform = 'none';
@@ -872,7 +873,6 @@
         __jevRipple(ov, tx, ty);
       }
       __jevRing(ov, r);
-      __jevStartScan(__jevCursorEl); // resume reading the page after the action (v0.2.63)
       await new Promise(res => setTimeout(res, 150));
     } catch { /* overlay is cosmetic — never block the action */ }
   }

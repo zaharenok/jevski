@@ -1856,19 +1856,28 @@
 
   function regionElementLabel(el) {
     const attr = name => { try { return el.getAttribute ? el.getAttribute(name) : null; } catch { return null; } };
-    let label = attr('aria-label') || attr('title') || attr('placeholder') || attr('alt') ||
+    const svgTitle = el.tagName && String(el.tagName).toLowerCase() === 'svg'
+      ? (el.querySelector && el.querySelector('title')?.textContent) || ''
+      : '';
+    let label = attr('aria-label') || attr('alt') || attr('data-emoji') || attr('title') || svgTitle || attr('placeholder') ||
       (el.type === 'submit' ? el.value : '') ||
       (el.tagName === 'INPUT' || el.tagName === 'SELECT' ? attr('name') || '' : '') ||
       (el.innerText || el.textContent || '');
-    return String(label || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    label = String(label || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!label && ['img', 'svg', 'canvas', 'video'].includes(String(el.tagName || '').toLowerCase())) {
+      return String(el.tagName).toLowerCase();
+    }
+    return label;
   }
 
-  function regionCollectElements(polygon) {
+  function regionCollectElements(polygon, bbox) {
     const SEL = 'a[href],button,input:not([type=hidden]),textarea,select,summary,[contenteditable="true"],' +
       '[role="button"],[role="link"],[role="menuitem"],[role="tab"],[role="checkbox"],[role="radio"],' +
-      '[role="switch"],[role="option"],[role="combobox"],[role="textbox"],[role="searchbox"],[role="slider"],[onclick]';
+      '[role="switch"],[role="option"],[role="combobox"],[role="textbox"],[role="searchbox"],[role="slider"],' +
+      '[onclick],img,svg,canvas,video,[role="img"]';
     let els = [];
     try { els = [...document.querySelectorAll(SEL)]; } catch { return []; }
+    const box = bbox || regionPolygonBBox(polygon);
     const out = [];
     const seen = new Set();
     for (const el of els) {
@@ -1878,7 +1887,11 @@
       try { r = el.getBoundingClientRect(); } catch { continue; }
       if (!r || r.width <= 0 || r.height <= 0) continue;
       const center = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-      if (!regionPointInPoly(center, polygon)) continue;
+      const insidePoly = regionPointInPoly(center, polygon);
+      const intersectsBbox = box && r.x < box.x + box.w && r.x + r.width > box.x &&
+        r.y < box.y + box.h && r.y + r.height > box.y &&
+        r.width <= box.w * 2.5 && r.height <= box.h * 2.5;
+      if (!insidePoly && !intersectsBbox) continue;
       const label = regionElementLabel(el);
       if (!label) continue;
       const tag = String(el.tagName || '').toLowerCase();
@@ -1932,11 +1945,13 @@
 
   function startRegionSelect(options = {}) {
     if (regionSession) return Promise.resolve(fail('Region selection already active'));
+    // Stop any idle agent cursor animation so only the user's cursor is active
+    try { if (typeof window.__jevCancelScan === 'function') window.__jevCancelScan(); } catch {}
     const session = ensureRegionHost();
     if (!session || !session.root) return Promise.resolve(fail('Region overlay unavailable'));
     const label = document.createElement('div');
     label.className = 'jev-region-label';
-    label.textContent = '◎ Обведите область мышью · Esc / ПКМ — отмена';
+    label.textContent = '◎ Circle an area · Esc / Right-click to cancel';
     session.root.appendChild(label);
     const svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('class', 'jev-region-svg');
@@ -2008,7 +2023,7 @@
         bboxRect.setAttribute('width', String(bbox.w));
         bboxRect.setAttribute('height', String(bbox.h));
         svg.appendChild(bboxRect);
-        const elements = regionCollectElements(points);
+        const elements = regionCollectElements(points, bbox);
         const text = regionCollectText(points, bbox);
         session.timer = setTimeout(() => {
           finish({

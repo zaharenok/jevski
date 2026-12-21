@@ -522,7 +522,16 @@
         inputApiBaseUrl.value = providerUrlFor(prov, s.apiBaseUrl || '');
         inputRelayUrl.value = s.relayUrl || '';
         // Escalation model (osmodive): stronger chat model for stuck auto runs
-        if (inputEscalationModel) inputEscalationModel.value = s.escalationModel || '';
+        if (inputEscalationModel) {
+          const esc = s.escalationModel || '';
+          if (esc && !inputEscalationModel.querySelector(`option[value="${CSS.escape(esc)}"]`)) {
+            const opt = document.createElement('option');
+            opt.value = esc;
+            opt.textContent = esc;
+            inputEscalationModel.appendChild(opt);
+          }
+          inputEscalationModel.value = esc;
+        }
         // Voice settings (v0.2.93)
         if (inputVoiceProvider) {
           inputVoiceProvider.value = s.voiceProvider === 'openai' ? 'openai' : 'google';
@@ -1093,6 +1102,20 @@
         if (currentVal && inputModel.querySelector(`option[value="${currentVal}"]`)) {
           inputModel.value = currentVal;
         }
+        // Populate escalation model select from the same live provider list
+        if (inputEscalationModel) {
+          const prevEsc = inputEscalationModel.value;
+          inputEscalationModel.innerHTML = '<option value="">Auto (provider default)</option>';
+          for (const m of response.models) {
+            const opt = document.createElement('option');
+            opt.value = m.id;
+            opt.textContent = m.id;
+            inputEscalationModel.appendChild(opt);
+          }
+          if (prevEsc && inputEscalationModel.querySelector(`option[value="${CSS.escape(prevEsc)}"]`)) {
+            inputEscalationModel.value = prevEsc;
+          }
+        }
         inputModel.style.display = ''; // reveal the list after a valid key
         btnLoadModels.textContent = `✓ ${response.models.length} MODELS`;
         settingsStatus.textContent = `✓ ${providerLabel(prov)} key valid — ${response.models.length} models`;
@@ -1299,7 +1322,13 @@
     }
     const els = Array.isArray(selectedRegion.elements) ? selectedRegion.elements.length : 0;
     const chars = selectedRegion.text ? String(selectedRegion.text).length : 0;
-    if (regionChipText) regionChipText.textContent = `◎ Область (${els} эл., ${chars} симв.)`;
+    const bbox = selectedRegion.bbox;
+    const dims = (bbox && bbox.w && bbox.h) ? `${Math.round(bbox.w)}×${Math.round(bbox.h)}px` : '';
+    const parts = [];
+    if (els > 0) parts.push(`${els} ${els === 1 ? 'element' : 'elements'}`);
+    if (chars > 0) parts.push(`${chars} chars`);
+    if (!parts.length && dims) parts.push(dims);
+    if (regionChipText) regionChipText.textContent = `◎ Region (${parts.join(', ') || 'selected'})`;
     regionChipEl.classList.remove('hidden');
   }
 

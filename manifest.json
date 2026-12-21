@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Jevski — AI Browser Agent",
-  "version": "0.2.130",
+  "version": "0.2.131",
   "description": "AI browser agent in Chrome's side panel. Clicks, fills forms, scrapes data, draws, works with Claude & Cursor via MCP. Open source.",
   "homepage_url": "https://jevski.com",
   "permissions": [

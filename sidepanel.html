@@ -27,7 +27,7 @@
     <div id="status-bar">
       <div class="dot" id="status-dot"></div>
       <span id="status-text">initializing</span>
-      <span id="active-runs-badge" title="Параллельные фоновые задачи"></span>
+      <span id="active-runs-badge" title="Parallel background tasks"></span>
     </div>
 
     <!-- Tabs Panel (collapsible) -->
@@ -64,9 +64,9 @@
         <p>Jevski reads the page and clicks for you. Type a task.</p>
         <p id="welcome-hint">Choose how to power Jevski to begin.</p>
         <div id="welcome-chips">
-          <button class="welcome-chip" type="button" data-cmd="Прочитай суть этой страницы">Прочитай суть страницы</button>
-          <button class="welcome-chip" type="button" data-cmd="Собери ссылки и цены с этой страницы">Собери ссылки и цены</button>
-          <button class="welcome-chip" type="button" data-action="region">Обвести область ◎</button>
+          <button class="welcome-chip" type="button" data-cmd="Summarize this page">Summarize this page</button>
+          <button class="welcome-chip" type="button" data-cmd="Extract links and prices from this page">Extract links &amp; prices</button>
+          <button class="welcome-chip" type="button" data-action="region">Circle an area ◎</button>
         </div>
       </div>
     </div>
@@ -75,25 +75,25 @@
     <div id="input-area">
       <div id="region-chip" class="hidden">
         <span id="region-chip-text"></span>
-        <button id="region-chip-clear" title="Убрать область">✕</button>
+        <button id="region-chip-clear" title="Clear selected area">✕</button>
       </div>
       <div id="predict-chips"></div>
       <div id="input-row">
-        <textarea id="user-input" placeholder="Напиши задачу…" rows="1"></textarea>
+        <textarea id="user-input" placeholder="Describe a task…" rows="1"></textarea>
       </div>
       <div id="composer-toolbar">
         <div class="composer-tools">
-          <button id="btn-select-region" title="Обвести область на странице">◎</button>
-          <button id="btn-vision-toggle" title="Смотреть на картинку (Vision) — вкл/выкл">👁</button>
+          <button id="btn-select-region" title="Circle an area on the page">◎</button>
+          <button id="btn-vision-toggle" title="Toggle Vision (screenshots) on/off">👁</button>
           <button id="btn-voice" title="Voice session (duplex)">🎙</button>
           <button id="btn-predict" title="Prompt prediction (Tab to accept suggestions)">⚡</button>
         </div>
         <div class="composer-actions">
-          <button id="send-btn">ОТПРАВИТЬ</button>
-          <button id="stop-btn" style="display:none;background:#1a0505;color:#ff5555;border:1px solid rgba(255,51,51,.55);padding:6px 14px;cursor:pointer;font-family:monospace;font-size:11px;">■ СТОП</button>
+          <button id="send-btn">SEND</button>
+          <button id="stop-btn" style="display:none;background:#1a0505;color:#ff5555;border:1px solid rgba(255,51,51,.55);padding:6px 14px;cursor:pointer;font-family:monospace;font-size:11px;">■ STOP</button>
         </div>
       </div>
-      <div id="input-hint">Enter — отправить · Shift+Enter — новая строка · Tab — принять подсказку · ◎ — обвести область</div>
+      <div id="input-hint">Enter — send · Shift+Enter — newline · Tab — accept hint · ◎ — circle area</div>
     </div>
   </div>
 
@@ -307,8 +307,10 @@
           </div>
           <div class="field">
             <label>ESCALATION MODEL (optional)</label>
-            <input type="text" id="input-escalation-model" placeholder="auto — provider default">
-            <span class="hint">Stronger chat model used when an auto run gets stuck (oscillation recovery / 2 steps with no page change). Empty = provider default: glm-5.4 (z.ai, OpenCode Go) or z-ai/glm-5.4 (Command Code). Used for resolver and answer steps of the next decision only.</span>
+            <select id="input-escalation-model">
+              <option value="">— Auto (validate key to pick from provider models) —</option>
+            </select>
+            <span class="hint">Stronger model used automatically if an auto run gets stuck. Populated from your provider when you press VALIDATE KEY.</span>
           </div>
           <div class="field">
             <label>JEVSKI RELAY URL (paid)</label>
@@ -363,12 +365,12 @@
       </div>
 
       <div class="field" id="field-voice-wake-word">
-        <label>WAKE WORD ("Jevski" / "Джевски")</label>
+        <label>WAKE WORD ("Jevski")</label>
         <div class="field-row checkbox-row">
           <input type="checkbox" id="input-voice-wake-word">
-          <label for="input-voice-wake-word">ПРИНИМАТЬ КОМАНДЫ ТОЛЬКО С ПРЕФИКСОМ</label>
+          <label for="input-voice-wake-word">REQUIRE WAKE WORD PREFIX</label>
         </div>
-        <span class="hint">Когда включено, голосовые команды начинаются с «Джевски» / "Jevski" («Джевски, открой YouTube») — префикс обрезается, остальная диктовка игнорируется. Alt+Space в панели — старт/стоп микрофона.</span>
+        <span class="hint">When enabled, voice commands must start with "Jevski" (e.g. "Jevski, open YouTube"). The prefix is stripped and other dictation is ignored. Alt+Space in the panel toggles the mic.</span>
       </div>
 
       <details class="settings-details" id="voice-instruction-details">
@@ -397,7 +399,7 @@
         <label>TAILSCALE BRIDGE</label>
         <div class="field-row checkbox-row">
           <input type="checkbox" id="chk-mcp-tailscale">
-          <label for="chk-mcp-tailscale">РЕЖИМ УДАЛЁННОГО МОСТА</label>
+          <label for="chk-mcp-tailscale">TAILSCALE / REMOTE BRIDGE</label>
         </div>
         <div id="mcp-tailscale-fields" style="display:none;margin-top:6px;flex-direction:column;gap:4px;">
           <input type="text" id="input-mcp-ts-url" placeholder="http://vps.tailxxxx.ts.net:8766 or http://100.x.y.z:8766">
@@ -462,14 +464,14 @@
     <div id="voice-transcript"></div>
     <div id="voice-controls">
       <button id="btn-voice-mic" title="Toggle microphone (grants voice input, restarts session). Hotkey: Alt+Space">🎙 MIC OFF</button>
-      <button id="btn-voice-stop" title="Завершить голосовой сеанс">■ СТОП</button>
+      <button id="btn-voice-stop" title="End voice session">■ STOP</button>
       <button id="btn-voice-close" title="Close panel (session keeps running)">✕</button>
     </div>
     <div id="voice-input-row">
       <input type="text" id="voice-text-input" placeholder="Type instead of speaking…">
       <button id="btn-voice-send">SEND</button>
     </div>
-    <span class="hint">Дуплексный голос через WebRTC. Работает и без микрофона — можно писать текст. Alt+Space — старт/стоп микрофона (работает при фокусе в панели). Tab принимает подсказки для текста.</span>
+    <span class="hint">Duplex voice over WebRTC. Works without a mic too — type text below. Alt+Space toggles the mic when the panel is focused. Tab accepts text suggestions.</span>
   </div>
 
   <!-- Logs Overlay (structured execution log, v0.2.103) -->
