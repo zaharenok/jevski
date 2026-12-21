@@ -4759,12 +4759,21 @@ function computeFingerprint(domSnapshot) {
 function computeStateKey(domSnapshot) {
   if (!domSnapshot) return null;
   const pk = domSnapshot.page_key;
+  // Include a lightweight hash of visible page text so games/SPAs (e.g. 2048
+  // where URL/title/action count stay fixed while tiles and score change)
+  // are recognized as making real progress instead of oscillating.
+  const rawText = String(domSnapshot.text || '').slice(0, 2000);
+  let textHash = 0;
+  for (let i = 0; i < rawText.length; i++) {
+    textHash = ((textHash << 5) - textHash + rawText.charCodeAt(i)) | 0;
+  }
   return [
     domSnapshot.url,
     domSnapshot.title,
     pk ? pk[2] : 0,  // scrollX
     pk ? pk[3] : 0,  // scrollY
-    domActions(domSnapshot).length
+    domActions(domSnapshot).length,
+    textHash
   ].join('|');
 }
 
@@ -5775,7 +5784,8 @@ async function runOneCallStep(state, dom, ctx) {
       includeText: includeTextSent,
       questionGoal: isQuestionGoal(state.goal),
       priorGoal: state.priorGoal || null,
-      priorAnswer: state.priorAnswer || null
+      priorAnswer: state.priorAnswer || null,
+      elapsedSec: state.startedAt ? Math.round((Date.now() - state.startedAt) / 1000) : null
     });
     const settings = ocSettings || await Storage.getSettings();
     // Plain-text call (no response_format): the compact DSL is the
@@ -7984,7 +7994,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           // (FIFO ≤3), the 4th distinct busy tab is refused with a clear error.
           const sessionId = 'sess_' + Date.now().toString(36);
           const runState = {
-            running: true, tabId: activeTab.id,
+            running: true, tabId: activeTab.id, startedAt: Date.now(),
             goal: (typeof effectiveGoal !== 'undefined' && effectiveGoal) ? effectiveGoal : goal,
             maxSteps, step: 0, history: [], priorGoal, priorAnswer,
             // VIS-03: circled region rides with the goal into every decision

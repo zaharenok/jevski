@@ -217,7 +217,12 @@
       user.push('PAGE TEXT: (hidden this turn to save tokens — reply "read" alone to receive the full page text)');
     }
     user.push('ELEMENTS:\n' + (elementLines(actions).join('\n') || '(none)'));
-    if (sc) user.push(`STATE: scroll y=${sc.y} page_height=${sc.height} viewport=${vp} more_below=${moreBelow}`);
+    if (sc || Number.isFinite(opts.elapsedSec)) {
+      const stateParts = [];
+      if (sc) stateParts.push(`scroll y=${sc.y} page_height=${sc.height} viewport=${vp} more_below=${moreBelow}`);
+      if (Number.isFinite(opts.elapsedSec)) stateParts.push(`elapsed=${opts.elapsedSec}s`);
+      user.push('STATE: ' + stateParts.join(' '));
+    }
     const sk = skillsLines(skills);
     if (sk.length) user.push('SKILLS:\n' + sk.join('\n'));
     const sh = siteHintsLines(siteHints);

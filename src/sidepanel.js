@@ -2334,21 +2334,33 @@
     settingsStatus.style.color = '#00ff41';
   });
 
-  btnClearHistory.addEventListener('click', async () => {
+  async function startNewSession(fromSettings = false) {
+    try { await sendMessage({ type: 'AUTO_EXECUTE_STOP' }); } catch (_) {}
     await saveSession();
     chatHistory = [];
     recordedActions = [];
     currentSessionId = null;
+    lastCompletedGoal = '';
+    autoProgressEl = null;
+    autoProgressLines = [];
     chatArea.innerHTML = '';
     if (welcomeEl) {
       welcomeEl.style.display = '';
       chatArea.appendChild(welcomeEl);
     }
-    setStatus('connected', 'session saved · history cleared');
-    settingsStatus.textContent = '✓ Session saved & cleared';
-    settingsStatus.style.color = '#00ff41';
-    setTimeout(() => { settingsStatus.textContent = ''; }, 2000);
-  });
+    try { refreshWorkflowChips(); } catch (_) {}
+    setStatus('connected', 'new session');
+    if (fromSettings) {
+      settingsStatus.textContent = '✓ Session saved & cleared';
+      settingsStatus.style.color = '#00ff41';
+      setTimeout(() => { settingsStatus.textContent = ''; }, 2000);
+    } else if (userInput) {
+      userInput.focus();
+    }
+  }
+
+  document.getElementById('btn-new-session')?.addEventListener('click', () => startNewSession(false));
+  btnClearHistory.addEventListener('click', () => startNewSession(true));
 
   // MCP Connect & Tailscale bridge controls
   const mcpConnectBtn = document.getElementById('btn-mcp-connect');
