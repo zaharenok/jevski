@@ -190,12 +190,35 @@
     const walk = root => { for (const el of root.querySelectorAll("*")) { if (el.closest && el.closest('[data-jev-internal]')) continue; allElements.push(el); if (el.shadowRoot) walk(el.shadowRoot); } };
     walk(document);
 
+    const isOccluded = (hit, x, y) => {
+      if (typeof document.elementFromPoint !== 'function') return false;
+      let top;
+      try { top = document.elementFromPoint(x, y); } catch { return false; }
+      if (!top) return false;
+      // Walk open shadow roots to the deepest hit target at (x, y)
+      let depth = 0;
+      while (top && top.shadowRoot && typeof top.shadowRoot.elementFromPoint === 'function' && depth++ < 8) {
+        let inner;
+        try { inner = top.shadowRoot.elementFromPoint(x, y); } catch { break; }
+        if (!inner || inner === top) break;
+        top = inner;
+      }
+      if (top === hit) return false;
+      if (hit.contains && hit.contains(top)) return false;
+      if (top.contains && top.contains(hit)) return false;
+      if (top.closest && top.closest('[data-jev-internal]')) return false;
+      if (hit.labels && [...hit.labels].some(l => l === top || (l.contains && l.contains(top)))) return false;
+      return true;
+    };
+
     for (const e of allElements) {
       // Check if element matches our selector or is a cursor:pointer div/table header
       let matchesSelector = false;
+      let pointerClickable = false;
+      let tableHeader = false;
       try { matchesSelector = e.matches(selector); } catch {}
 
-      // Also detect cursor:pointer divs/spans (JS-bound clickables)
+      // Also detect cursor:pointer divs/spans/p (JS-bound clickables like modal Close)
       if (!matchesSelector) {
         const tag = e.tagName?.toLowerCase();
         if (tag && !['html','body','label','svg','path'].includes(tag) && e.parentElement) {
@@ -203,25 +226,44 @@
           const parentCur = getComputedStyle(e.parentElement).cursor;
           if (cur === 'pointer' && parentCur !== 'pointer' && !e.parentElement.closest('a, button, [role=button]')) {
             matchesSelector = true;
+            pointerClickable = true;
           }
         }
         // Table headers (often sortable)
-        if (tag === 'th' && e.closest('thead')) matchesSelector = true;
+        if (tag === 'th' && e.closest('thead')) {
+          matchesSelector = true;
+          tableHeader = true;
+        }
       }
 
       if (!matchesSelector) continue;
-      if (!safe(e) || !visible(e) || e.matches(':disabled') || e.closest('[aria-disabled="true"]')) continue;
-      const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2, rname=role(e);
-      if (!rname || r.width<=0 || r.height<=0 || x<0 || y<0 || x>=innerWidth || y>=innerHeight) continue;
-      if (rname==='gridcell' && e.querySelector('button,[role="button"]')) continue;
-      // Handle styled checkboxes/radios - check if real input is hidden behind label
+      if (!safe(e) || e.matches(':disabled') || e.closest('[aria-disabled="true"]')) continue;
+
+      // Handle styled checkboxes/radios BEFORE visibility check: hidden real input
+      // backed by a visible <label> (e.g. DemoQA forms, Bootstrap/filter controls).
       let hit = e;
       const type = e.getAttribute('type');
-      if ((type === 'checkbox' || type === 'radio') && !visible(e)) {
-        const lab = [...(e.labels || [])].find(l => visible(l));
+      if (e.tagName === 'INPUT' && (type === 'checkbox' || type === 'radio') && !visible(e)) {
+        const lab = [...(e.labels || [])].find(l => visible(l)) || (e.closest('label') && visible(e.closest('label')) ? e.closest('label') : null);
         if (lab) hit = lab;
         else continue;
+      } else if (!visible(e)) {
+        continue;
       }
+
+      const r = hit.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+      if (r.width <= 0 || r.height <= 0 || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+
+      let rname = role(e);
+      if (!rname && (pointerClickable || tableHeader || e.hasAttribute('onclick') || e.hasAttribute('ondblclick'))) {
+        // Avoid turning huge clickable backdrops or empty wrappers into fake buttons
+        const huge = r.width > innerWidth * 0.9 && r.height > innerHeight * 0.7;
+        if (huge || !name(hit)) continue;
+        rname = 'button';
+      }
+      if (!rname) continue;
+      if (rname === 'gridcell' && e.querySelector('button,[role="button"]')) continue;
+      if (isOccluded(hit, x, y)) continue;
 
       const base={node:identity(hit),role:rname,label:name(hit)||rname,
         rect:{x:r.x,y:r.y,w:r.width,h:r.height}};
