@@ -5581,22 +5581,59 @@ async function runOneCallStep(state, dom, ctx) {
     ocSettings = { ...(ocSettings || {}), model: ctx.escalateModel };
   }
   let oc = null;
+  // osmodive lazy text: normal action turns ship ELEMENTS without the 1500
+  // chars of page text; a `read`/`see` reply re-decides ONCE with full text.
+  let includeTextSent = false;
   try {
-    const messages = JevAgentLoop.buildOneCallMessages({
-      goal: state.goal,
-      dom,
-      history: state.history,
-      skills: ctx.skillPayload !== undefined ? ctx.skillPayload : buildSkillPayload(ctx.skillContext),
-      siteHints: ctx.siteHints !== undefined ? ctx.siteHints : (typeof matchSiteProfile === 'function' ? (matchSiteProfile(dom.url)?.hints || null) : null),
-      selectedRegion: state.selectedRegion || null,
-      oscWarn: state.oscWarn === true
-    });
-    const raw = await callZaiAPI(messages, ocSettings || await Storage.getSettings(), { json: true });
+    const decideOnce = async () => {
+      const messages = JevAgentLoop.buildOneCallMessages({
+        goal: state.goal,
+        dom,
+        history: state.history,
+        notes: state.agentNotes || [], // persistent DSL memory (survives truncation)
+        skills: ctx.skillPayload !== undefined ? ctx.skillPayload : buildSkillPayload(ctx.skillContext),
+        siteHints: ctx.siteHints !== undefined ? ctx.siteHints : (typeof matchSiteProfile === 'function' ? (matchSiteProfile(dom.url)?.hints || null) : null),
+        selectedRegion: state.selectedRegion || null,
+        oscWarn: state.oscWarn === true,
+        includeText: includeTextSent,
+        questionGoal: isQuestionGoal(state.goal)
+      });
+      const settings = ocSettings || await Storage.getSettings();
+      // Plain-text call (no response_format): the compact DSL is the
+      // preferred reply and json_object mode would forbid it — the dual
+      // parser still accepts a STRICT JSON reply from any model.
+      return callZaiAPI(messages, settings, {});
+    };
+    let raw = await decideOnce();
     if (!state.running) return { directive: 'break' }; // stopped while thinking
     oc = JevAgentLoop.parseOneCallResponse(raw && raw.content, dom);
     if (oc) {
-      JevLog('ONECALL', `plan: ${oc.actions.length} action(s)${oc.done ? ' +done' : ''}${oc.blocked ? ' +blocked' : ''}`,
+      JevLog('ONECALL', `plan: ${oc.actions.length} action(s)${oc.done ? ' +done' : ''}${oc.blocked ? ' +blocked' : ''}${oc.needRead ? ' +read' : ''}${oc.needSee ? ' +see' : ''}${oc.escalateHard ? ' +hard' : ''}${oc.notes?.length ? ` +note${oc.notes.length}` : ''}`,
         { thought: oc.thought || undefined, ms: JevLogDuration(ocStart) });
+    }
+    // Lazy read/see (osmodive): the model asked for the hidden page text —
+    // max ONE re-decide per step, so a read loop can never spin.
+    if (oc && (oc.needRead || oc.needSee) && !includeTextSent) {
+      includeTextSent = true;
+      JevLog('ONECALL', oc.needRead ? 'read → re-decide with full page text' : 'see → re-decide with full page text (vision re-plan unavailable)');
+      raw = await decideOnce();
+      if (!state.running) return { directive: 'break' };
+      const oc2 = JevAgentLoop.parseOneCallResponse(raw && raw.content, dom);
+      if (oc2) oc = oc2;
+    }
+    // hard (osmodive): the model handed the turn back — retry ONCE on the
+    // configured escalation model, when one is actually configured.
+    if (oc && oc.escalateHard && !state.ocHardTried) {
+      const s = await Storage.getSettings();
+      if (s && s.escalationModel) {
+        state.ocHardTried = true; // one self-escalation per run
+        ocSettings = { ...(ocSettings || s), model: s.escalationModel };
+        JevLog('ONECALL', `hard → retry on escalation model ${s.escalationModel}`);
+        raw = await decideOnce();
+        if (!state.running) return { directive: 'break' };
+        const oc3 = JevAgentLoop.parseOneCallResponse(raw && raw.content, dom);
+        if (oc3) oc = oc3;
+      }
     }
   } catch (err) {
     if (JevGuards.isFatalProviderError(err)) throw err; // outer per-step catch stops the run
@@ -5604,6 +5641,23 @@ async function runOneCallStep(state, dom, ctx) {
   }
   if (!oc) return { directive: 'fallback' };
   state.oscWarn = false; // the warning applied to exactly this prompt
+
+  // Persistent memory (osmodive): DSL `note "…"` lines survive history
+  // truncation in state.agentNotes and ride every following prompt.
+  if (Array.isArray(oc.notes) && oc.notes.length) {
+    const merged = Array.isArray(state.agentNotes) ? state.agentNotes.slice() : [];
+    for (const n of oc.notes) {
+      const t = String(n || '').trim();
+      if (t && !merged.some(m => String(m).toLowerCase() === t.toLowerCase())) merged.push(t);
+    }
+    state.agentNotes = merged.slice(-20);
+    JevLog('ONECALL', `note → memory (${state.agentNotes.length} stored)`);
+  }
+  // Mid-run `say` (osmodive): a concise user-facing progress message.
+  if (oc.answer && !oc.done) {
+    state.history.push({ step: state.step, operation: 'NOTE', explanation: `💬 ${oc.answer}`, executed: true, pageChanged: false, timestamp: Date.now() });
+    emitAutoProgress(state, { operation: 'ANSWER', explanation: String(oc.answer).slice(0, 300) });
+  }
 
   // Page-change measurement — same semantics as the System One path: a
   // SCROLL step's verdict comes from the deferred content measurement.
@@ -5697,13 +5751,23 @@ async function runOneCallStep(state, dom, ctx) {
     return { directive: 'break' };
   }
 
+  // DSL memory/progress-only turn (note/say, or an exhausted read/see
+  // retry): nothing to execute — record the step so the no-progress guards
+  // see it, then let the loop re-decide on the next iteration.
+  if (!oc.actions.length) {
+    state.history.push({ step: state.step, operation: 'NOTE', explanation: oc.thought || 'no action this turn', executed: false, pageChanged: false, timestamp: Date.now() });
+    state.lastActionExecuted = false;
+    await waitForPageLoad(state.tabId, 2000);
+    return { directive: 'continue' };
+  }
+
   // ── Execute the batch ──
   const snapOrigin = urlOriginOf(dom.url);
-  const snapActions = domActions(dom);
   state.prevFingerprint = lastFingerprint;
   let scrolled = false;
   for (let bi = 0; bi < oc.actions.length; bi++) {
-    const act = oc.actions[bi];
+    let act = oc.actions[bi];
+    let actDom = dom;
     const actStart = Date.now();
     // Stop wins between batch steps — never execute after it.
     if (!state.running) return { directive: 'break' };
@@ -5739,13 +5803,39 @@ async function runOneCallStep(state, dom, ctx) {
       break;
     }
 
+    // Speculative step (osmodive `click 0 "label"` / `type 0 "field" "text"`):
+    // resolve node 0 against a FRESH snapshot — a unique label match executes
+    // without an extra LLM round-trip; not found / ambiguous / navigated
+    // stops the batch and the next loop iteration re-decides on the fresh DOM.
+    if (act.node === 0 && act.speculative) {
+      const fresh = await getDOMSnapshot(state.tabId, { force: true });
+      if (!fresh?.success || !fresh.dom) {
+        console.log('[BG] One-call: speculative target — no fresh DOM, stopping batch');
+        break;
+      }
+      if (String(fresh.dom.url || '') !== String(dom.url || '')) {
+        console.log('[BG] One-call: speculative target — page navigated, stopping batch');
+        state.history.push({ step: state.step, operation: 'NOTE', explanation: 'Спекулятивный шаг: страница изменилась — остаток батча отменён, переснимаю.', executed: false, timestamp: Date.now() });
+        break;
+      }
+      const nodeId = JevAgentLoop.findTargetByLabel(act.expectedLabel, fresh.dom, { typing: act.kind === 'fill' });
+      if (nodeId == null) {
+        console.log('[BG] One-call: speculative target not resolved uniquely:', act.expectedLabel);
+        state.history.push({ step: state.step, operation: 'NOTE', explanation: `Спекулятивный шаг отменён: «${act.expectedLabel}» не найден однозначно — переснимаю и решаю заново.`, executed: false, timestamp: Date.now() });
+        break;
+      }
+      JevLog('ONECALL', `speculative resolved: "${act.expectedLabel}" → node ${nodeId}`);
+      act = { ...act, node: nodeId };
+      actDom = fresh.dom;
+    }
+
     // Map the validated step onto the executor's action shape.
     const action = { node: act.node, kind: act.kind };
     if (act.kind === 'fill') { action.value = act.value; action.submit = act.submit !== false; }
     else if (act.kind === 'select') action.value = act.value;
     else if (act.kind === 'scroll') action.delta = act.delta || undefined;
     else if (act.kind === 'key') action.key = act.key;
-    const elMeta = act.node != null ? snapActions.find(e => e.node === act.node && e.kind === act.kind) : null;
+    const elMeta = act.node != null ? domActions(actDom).find(e => e.node === act.node && e.kind === act.kind) : null;
     const stepLog = {
       step: state.step,
       operation: act.kind === 'fill' ? 'TYPE_TEXT' : act.kind === 'select' ? 'SELECT' : act.kind === 'scroll' ? 'SCROLL' : act.kind === 'key' ? 'KEYPRESS' : 'CLICK',
