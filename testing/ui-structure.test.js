@@ -10,8 +10,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.join(__dirname, '..');
-const html = fs.readFileSync(path.join(root, 'sidepanel.html'), 'utf8');
-const js = fs.readFileSync(path.join(root, 'sidepanel.js'), 'utf8');
+const html = fs.readFileSync(path.join(root, 'src', 'sidepanel.html'), 'utf8');
+const js = fs.readFileSync(path.join(root, 'src', 'sidepanel.js'), 'utf8');
 
 const htmlIds = () => new Set([...html.matchAll(/id="([^"]+)"/g)].map(m => m[1]));
 
@@ -142,7 +142,7 @@ test('welcome screen carries the quick-command chips', () => {
 });
 
 test('brutalist tokens unchanged: neon accent + mono + thin soft borders', () => {
-  const css = fs.readFileSync(path.join(root, 'style.css'), 'utf8');
+  const css = fs.readFileSync(path.join(root, 'src', 'style.css'), 'utf8');
   assert.match(css, /--accent: #00ff41/);
   assert.match(css, /--bg: #0a0a0a/);
   assert.match(css, /JetBrains Mono/);

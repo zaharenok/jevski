@@ -11,7 +11,7 @@ Requires: Chrome with the Jevski extension loaded, the MCP bridge running, and a
 
 ## Preconditions (check once per session)
 
-1. Bridge up: `curl -s localhost:8766/health` → `{"status":"ok"}` (no auth). If down, start it: `npx -y jevski-mcp` (any machine, Node ≥ 18) or `node jev-mcp.js` from a repo checkout. Port busy but /health silent → `lsof -ti :8766 | xargs kill`.
+1. Bridge up: `curl -s localhost:8766/health` → `{"status":"ok"}` (no auth). If down, start it: `npx -y jevski-mcp` (any machine, Node ≥ 18) or `node mcp/jev-mcp.js` from a repo checkout. Port busy but /health silent → `lsof -ti :8766 | xargs kill`.
 2. Extension reachable: `curl -s localhost:8766/api/status -H 'Authorization: Bearer test-key-change-me'` (auth REQUIRED) → bridge info + `extension:{extensionVersion, keys:{zai,typesafe,cmd,provider}, autoRunning, lock}`. No-auth call → 401 `Unauthorized`.
 3. Auth: `Authorization: Bearer test-key-change-me` (default; env `JEVSKI_API_KEY` overrides, comma-separated list allowed). `/health` is the only unauthenticated endpoint.
 

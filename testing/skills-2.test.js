@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const JevSkillStore = require('../jev-skill-store.js');
+const JevSkillStore = require('../src/skills/jev-skill-store.js');
 const { SkillStoreError } = JevSkillStore;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -639,8 +639,8 @@ test('invalid constructor options and forced IndexedDB open failure', async () =
 
 test('learned recovery survives pruning and rolls back to the original disabled record', async t => {
   const { store } = makeStore(t);
-  const learning = require('../jev-skill-learning.js');
-  const core = require('../jev-skills.js');
+  const learning = require('../src/skills/jev-skill-learning.js');
+  const core = require('../src/skills/jev-skills.js');
   const event = {domain:'excalidraw.com', taskId:'drawing', checks:['region-changed'],
     verified:true, outcome:'success', now:1000};
   const draft = learning.propose(event);

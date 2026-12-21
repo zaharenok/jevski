@@ -23,10 +23,10 @@
     "<all_urls>"
   ],
   "side_panel": {
-    "default_path": "sidepanel.html"
+    "default_path": "src/sidepanel.html"
   },
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "src/background.js"
   },
   "content_scripts": [
     {
@@ -34,7 +34,7 @@
         "<all_urls>"
       ],
       "js": [
-        "content.js"
+        "src/content.js"
       ],
       "run_at": "document_idle"
     }
@@ -53,9 +53,9 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "jev-snapshot.js",
-        "jev-gesture.js",
-        "jev-visual.js"
+        "src/core/jev-snapshot.js",
+        "src/core/jev-gesture.js",
+        "src/core/jev-visual.js"
       ],
       "matches": [
         "<all_urls>"

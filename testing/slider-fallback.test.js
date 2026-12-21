@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 
-const src = fs.readFileSync(require.resolve('../jev-gesture.js'), 'utf8');
+const src = fs.readFileSync(require.resolve('../src/core/jev-gesture.js'), 'utf8');
 const sandbox = {
   window: { innerWidth: 800, innerHeight: 600, addEventListener() {}, removeEventListener() {} },
   document: { addEventListener() {}, removeEventListener() {}, documentElement: { clientWidth: 800, clientHeight: 600 } },

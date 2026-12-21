@@ -2,16 +2,16 @@
 
 ## Project Overview
 
-Jevski — Chrome MV3 extension: an AI agent that controls browser pages from a side-panel chat. Decisions come from the TypeSafe System One API (click/type/select on snapshot elements); text values, navigation-intent classification, and free-text answers come from z.ai GLM. A zero-dependency Node server (`jev-mcp.js`) bridges MCP clients (Claude Desktop, Cursor, …) to the same extension APIs over HTTP long-poll.
+Jevski — Chrome MV3 extension: an AI agent that controls browser pages from a side-panel chat. Decisions come from the TypeSafe System One API (click/type/select on snapshot elements); text values, navigation-intent classification, and free-text answers come from z.ai GLM. A zero-dependency Node server (`mcp/jev-mcp.js`) bridges MCP clients (Claude Desktop, Cursor, …) to the same extension APIs over HTTP long-poll.
 
 ## Architecture & Data Flow
 
 Four layers, all plain JS loaded as-is by Chrome (no bundler):
 
-1. **Service worker** — `background.js` (~1.5k lines). Owns all state: keys/settings (`Storage`), tab lock, fingerprint cache, auto-execute loop, MCP poll loop. Routes every `chrome.runtime.onMessage` type in one big switch. Makes all external API calls (`callZaiAPI`, `callTypesafeAPI`).
-2. **MAIN-world script** — `jev-snapshot.js`, injected via `chrome.scripting.executeScript({ world: 'MAIN' })`. Direct DOM access. Exposes `window.__jevFast` (WeakMap element cache with stable integer node IDs), `runSnapshot()` → `{url, title, text, actions[], page_key, guards, …}`, `executeAction()` → click/fill/select (+Enter when `action.submit`).
-3. **Content-script bridge** — `content.js` (isolated world, `<all_urls>`). Relays `chrome.runtime.onMessage` ↔ `window.postMessage` (`jev-content` / `jev-page`, 5s timeout, `pending` Map).
-4. **Side panel** — `sidepanel.html` + `sidepanel.js` (IIFE). Chat UI, action cards (EXECUTE/NEXT), settings overlay, tab manager, auto-mode toggle, live step progress (`AUTO_EXECUTE_STEP` listener).
+1. **Service worker** — `src/background.js` (~1.5k lines). Owns all state: keys/settings (`Storage`), tab lock, fingerprint cache, auto-execute loop, MCP poll loop. Routes every `chrome.runtime.onMessage` type in one big switch. Makes all external API calls (`callZaiAPI`, `callTypesafeAPI`). Its `importScripts()` load `src/core/*` and `src/skills/*` modules relative to `src/`.
+2. **MAIN-world script** — `src/core/jev-snapshot.js`, injected via `chrome.scripting.executeScript({ world: 'MAIN' })` (`files:` paths are extension-root relative). Direct DOM access. Exposes `window.__jevFast` (WeakMap element cache with stable integer node IDs), `runSnapshot()` → `{url, title, text, actions[], page_key, guards, …}`, `executeAction()` → click/fill/select (+Enter when `action.submit`).
+3. **Content-script bridge** — `src/content.js` (isolated world, `<all_urls>`). Relays `chrome.runtime.onMessage` ↔ `window.postMessage` (`jev-content` / `jev-page`, 5s timeout, `pending` Map).
+4. **Side panel** — `src/sidepanel.html` + `src/sidepanel.js` (IIFE). Chat UI, action cards (EXECUTE/NEXT), settings overlay, tab manager, auto-mode toggle, live step progress (`AUTO_EXECUTE_STEP` listener).
 
 **Manual chat flow:** `CHAT_MESSAGE` → (1a) navigation-intent classifier (`NAV_INTENT_RE` gate → `classifyNavigationIntent` via z.ai `{json:true}` → open new tab, re-aim remaining task) → restricted-URL guard (`isRestrictedUrl`) → DOM snapshot → `buildTypesafeRequest` (elements + operation/target questions) → `callTypesafeAPI` → `parseTypesafeResponse`. DONE returns immediately; BLOCKED falls through to the z.ai text answer (`callZaiForText`, embeds page text + elements); CLICK/SELECT return a decision card; TYPE_TEXT runs `callZaiTextHelper` first.
 
@@ -19,22 +19,30 @@ Four layers, all plain JS loaded as-is by Chrome (no bundler):
 
 **Decision space:** only CLICK / TYPE_TEXT / SELECT / SCROLL / DONE / BLOCKED. Wait was deliberately removed (v0.2.7+) and stays out. SCROLL was removed in v0.2.7 and reintroduced deliberately in v0.2.58 with guardrails: it is offered only when the snapshot shows content below the fold (`state.scroll.more_below`), it is nodeless, the page is re-snapshotted after each scroll, `pageChanged` for scroll steps measures content (not scroll position — the fingerprint includes scrollY), consecutive SCROLLs are exempt from the repeated-action stop (bounded by the 3-no-content-change loop guard), and manual chat auto-executes ≤3 scrolls per message before re-deciding. Scroll is also available to MCP agents as a `jev_execute` action (nodeless branch in `executeAction`).
 
-**MCP flow:** MCP client → `jev-mcp.js` queue → extension `mcpPollLoop()` GET `:8766/api/poll` → executes `jev_*` tool via the same internal functions → POST `/api/result`. 26 tools in `TOOLS` (authoritative list in `jev-mcp.js`: tabs, snapshot/execute, chat/job/wait/find/status, scrape, automate, sessions, legacy helpers) — never trust prose counts, read the array. **Async job model (v0.2.45):** `jev_chat {auto, async:true}` returns `{jobId}` immediately (MCP client tool timeouts are ~60s), the client polls `jev_job {jobId}` and/or subscribes `GET /api/sse` (extension streams step events via `/api/result` posts); blocking mode still works and returns `stopReason` (done|blocked|no_progress|oscillation|oscillation_url|loop|max_steps|no_keys|restricted|no_dom|locked|extract|text_helper_failed|completed) + `finalPage`. REST: `GET /api/status` (bridge + extension booleans), `GET /api/session/:id`, `GET /api/sessions`. Most DOM tools respect the tab lock (`checkTabLock`); auto runs release their own lock on finish (v0.2.44).
+**MCP flow:** MCP client → `mcp/jev-mcp.js` queue → extension `mcpPollLoop()` GET `:8766/api/poll` → executes `jev_*` tool via the same internal functions → POST `/api/result`. 26 tools in `TOOLS` (authoritative list in `mcp/jev-mcp.js`: tabs, snapshot/execute, chat/job/wait/find/status, scrape, automate, sessions, legacy helpers) — never trust prose counts, read the array. **Async job model (v0.2.45):** `jev_chat {auto, async:true}` returns `{jobId}` immediately (MCP client tool timeouts are ~60s), the client polls `jev_job {jobId}` and/or subscribes `GET /api/sse` (extension streams step events via `/api/result` posts); blocking mode still works and returns `stopReason` (done|blocked|no_progress|oscillation|oscillation_url|loop|max_steps|no_keys|restricted|no_dom|locked|extract|text_helper_failed|completed) + `finalPage`. REST: `GET /api/status` (bridge + extension booleans), `GET /api/session/:id`, `GET /api/sessions`. Most DOM tools respect the tab lock (`checkTabLock`); auto runs release their own lock on finish (v0.2.44).
 
 ## Key Directories
 
-Flat layout — no source subdirectories:
-
 ```
-background.js      service worker: orchestration, APIs, auto loop, MCP poll
-jev-snapshot.js    MAIN-world: DOM serialize + action executor
-content.js         isolated-world bridge (runtime ↔ postMessage)
-sidepanel.html/js  UI (chat, settings overlay, tabs, history)
-voice.js           panel-side duplex voice: WebRTC sessions (Gemini Live / OpenAI Realtime)
-style.css          "Brutalist Terminal" theme (JetBrains Mono, #00ff41 on #0a0a0a)
-jev-mcp.js         HTTP + stdio MCP bridge (zero deps)
-manifest.json      MV3 manifest — canonical version lives here
-MCP_CONFIG.md      client configs (Claude Desktop, Cursor, …)
+manifest.json        MV3 manifest — canonical version lives here
+package.json         npm package (jevski-mcp) — tracks manifest version
+src/                 extension UI layer (loaded by Chrome)
+  background.js      service worker: orchestration, APIs, auto loop, MCP poll
+  content.js         isolated-world bridge (runtime ↔ postMessage)
+  sidepanel.html/js  UI (chat, settings overlay, tabs, history)
+  voice.js           panel-side duplex voice: WebRTC (Gemini Live / OpenAI Realtime)
+  style.css          "Brutalist Terminal" theme (JetBrains Mono, #00ff41 on #0a0a0a)
+  core/              snapshot engine + decision helpers injected into pages
+    jev-snapshot.js  MAIN-world: DOM serialize + action executor
+    (jev-gesture.js, jev-visual.js, jev-guards.js, site-profiles.js, …)
+  skills/            skills engine (jev-skills.js, jev-skill-runtime.js, jev-skills-ui.js, …)
+mcp/                 Node side, zero deps
+  jev-mcp.js         HTTP + stdio MCP bridge (npm: jevski-mcp)
+  mcp.sh             start/stop/status wrapper + macOS daemon install
+scripts/
+  release.sh         verify → tag → push → npm publish → poll registry
+skills/              bundled skill definitions (index.json + core/tasks/sites)
+icons/, testing/, docs/
 ```
 
 ## Development Commands
@@ -44,22 +52,22 @@ MCP_CONFIG.md      client configs (Claude Desktop, Cursor, …)
 #   chrome://extensions → Developer mode → Load unpacked → select repo root
 # After any file change: ↻ Reload on chrome://extensions (no build step exists)
 
-node --check background.js        # syntax-check any changed .js (no linter configured)
-node jev-mcp.js                   # MCP HTTP server on :8766
-node jev-mcp.js --stdio           # MCP stdio mode (spawned by clients)
-node jev-mcp.js --install-daemon  # macOS launchd daemon — runs forever, survives reboot
-npm run server                    # alias for node jev-mcp.js (HTTP server)
-npm run mcp                       # alias for node jev-mcp.js --stdio
+node --check src/background.js    # syntax-check any changed .js (no linter configured)
+node mcp/jev-mcp.js               # MCP HTTP server on :8766
+node mcp/jev-mcp.js --stdio       # MCP stdio mode (spawned by clients)
+node mcp/jev-mcp.js --install-daemon  # macOS launchd daemon — runs forever, survives reboot
+npm run server                    # alias for node mcp/jev-mcp.js (HTTP server)
+npm run mcp                       # alias for node mcp/jev-mcp.js --stdio
 curl localhost:8766/health        # → {"status":"ok",...} — verify server is up
 curl -H "Authorization: Bearer test-key-change-me" localhost:8766/api/status  # bridge + extension self-diagnostics
-./release.sh                      # verify → tag → push → npm publish → poll registry (npm 2FA via browser)
+./scripts/release.sh              # verify → tag → push → npm publish → poll registry (npm 2FA via browser)
 ```
 
 No build, lint, or test commands exist. Node ≥ 18 required for the MCP bridge only.
 
 ## Code Conventions & Common Patterns
 
-- **Versioning:** every logical change = version bump in `manifest.json` (canonical; `package.json` must track it) + commit `vX.Y.Z: <description>` + matching git tag, pushed with `--tags`. MCP bridge is published to npm as `jevski-mcp` (user's npm account, browser OTP approval per publish); all user-facing commands are `npx -y jevski-mcp` — never reintroduce `github:` variants. `./release.sh [X.Y.Z]` wraps verify→tag→push→publish→registry-poll (npm propagation takes 2–5 min; verify with `npm_config_prefer_online=true npm view`).
+- **Versioning:** every logical change = version bump in `manifest.json` (canonical; `package.json` must track it) + commit `vX.Y.Z: <description>` + matching git tag, pushed with `--tags`. MCP bridge is published to npm as `jevski-mcp` (user's npm account, browser OTP approval per publish); all user-facing commands are `npx -y jevski-mcp` — never reintroduce `github:` variants. `./scripts/release.sh [X.Y.Z]` wraps verify→tag→push→publish→registry-poll (npm propagation takes 2–5 min; verify with `npm_config_prefer_online=true npm view`).
 - **Message protocol:** string-typed `chrome.runtime` messages (`CHAT_MESSAGE`, `GET_DOM`, `EXECUTE_ACTION`, `AUTO_EXECUTE_START/STATUS/STEP`, `GET_KEYS/SAVE_KEYS`, `GET_SETTINGS/SAVE_SETTINGS`, `FETCH_MODELS`, `LIST_TABS`, `OPEN_TAB`, `LOCK_TAB`/`UNLOCK_TAB`, `PING`). Add new types to the router switch in `background.js`.
 - **Console prefixes:** `[BG]` in background, `[SidePanel]` in sidepanel. User-facing chat strings mix Russian and English; classifier prompt is Russian, TypeSafe prompts English.
 - **Goal-conditioned payload slicing:** `goalTokens()`/`sliceDomForGoal()` (background.js) shrink TypeSafe/z.ai payloads to goal-relevant text lines + element labels (deterministic, stem-lite ru/de/en; fill/searchbox editors always kept; fallback to page head on zero overlap). Applied in `buildTypesafeRequest` (every TypeSafe decision) and `callZaiForText` (answer helper). Compression stats surface as `payloadSlice` in `jev_status` and `[BG] payload slice:` console lines.
@@ -79,15 +87,15 @@ No build, lint, or test commands exist. Node ≥ 18 required for the MCP bridge 
 
 ## Important Files
 
-- `background.js` — entry point for all logic: `handleChatMessage` (~line 470), `autoExecuteLoop` (~line 803), `buildTypesafeRequest`/`parseTypesafeResponse` (~lines 185/272), navigation classifier (~line 745), MCP poll loop (~line 1230).
-- `jev-snapshot.js` — `runSnapshot()` (action collection, `name()` label resolution: aria-label → label → text → title → placeholder) and `executeAction()` (scroll branch is nodeless, hoisted above the node lookup, returns `{y, max}`).
-- `sidepanel.js` — `sendChatMessage()` (auto vs manual branch), `addMessage()` renderer, `AUTO_EXECUTE_STEP` progress listener, `toggleAutoMode()`.
+- `src/background.js` — entry point for all logic: `handleChatMessage` (~line 470), `autoExecuteLoop` (~line 803), `buildTypesafeRequest`/`parseTypesafeResponse` (~lines 185/272), navigation classifier (~line 745), MCP poll loop (~line 1230).
+- `src/core/jev-snapshot.js` — `runSnapshot()` (action collection, `name()` label resolution: aria-label → label → text → title → placeholder) and `executeAction()` (scroll branch is nodeless, hoisted above the node lookup, returns `{y, max}`).
+- `src/sidepanel.js` — `sendChatMessage()` (auto vs manual branch), `addMessage()` renderer, `AUTO_EXECUTE_STEP` progress listener, `toggleAutoMode()`.
 - `manifest.json` — permissions (`sidePanel`, `activeTab`, `storage`, `scripting`, `tabs`, `alarms`), `host_permissions` includes `<all_urls>` (required for MAIN-world injection).
 
 ## Runtime/Tooling Preferences
 
 - Extension code: plain browser JS (ES2020+, MV3 service worker). No TypeScript, no bundler, no devDependencies — do not add a build step.
-- MCP bridge: single-file Node (`jev-mcp.js`), zero runtime deps; env var `JEV_PORT` (default 8766), optional `JEVSKI_API_KEY` (default `test-key-change-me`), `JEV_HOST` (default `127.0.0.1` — loopback only; the bridge sends no CORS headers and every route except `/health` requires the key). The extension hardcodes the same default `MCP_KEY` in `background.js` — both sides match out of the box, so the key is NOT surfaced anywhere in the UI (removed from the agent prompt/hints v0.2.39); custom deployments must change both sides together. `--install-daemon` (v0.2.42, macOS launchd): writes `~/Library/LaunchAgents/com.jevski.mcp.plist` (RunAtLoad + KeepAlive) and bootstraps it — server runs forever across reboots/kills; refuses if :8766 is busy; `--uninstall-daemon` bootouts and deletes the plist; `mcp.sh install|uninstall` wrap both. Startup log line includes the package version.
+- MCP bridge: single-file Node (`mcp/jev-mcp.js`), zero runtime deps; env var `JEV_PORT` (default 8766), optional `JEVSKI_API_KEY` (default `test-key-change-me`), `JEV_HOST` (default `127.0.0.1` — loopback only; the bridge sends no CORS headers and every route except `/health` requires the key). The extension hardcodes the same default `MCP_KEY` in `src/background.js` — both sides match out of the box, so the key is NOT surfaced anywhere in the UI (removed from the agent prompt/hints v0.2.39); custom deployments must change both sides together. `--install-daemon` (v0.2.42, macOS launchd): writes `~/Library/LaunchAgents/com.jevski.mcp.plist` (RunAtLoad + KeepAlive) and bootstraps it — server runs forever across reboots/kills; refuses if :8766 is busy; `--uninstall-daemon` bootouts and deletes the plist; `mcp/mcp.sh install|uninstall` wrap both. Startup log line includes the package version.
 - API keys live in `chrome.storage.local` (`jev_keys`), settings in `jev_settings`; fields: `zaiKey`, `typesafeKey`, `jevskiKey` (paid-user key, restored v0.2.35; legacy `jevKey` falls back into it), `cmdKey` (Command Code, v0.2.57). Paid-user mode (v0.2.36, loader hardened v0.2.37): when `jevskiKey` is set, `Storage.getEffectiveKeys()` fills `zaiKey`/`typesafeKey` from shared keys loaded lazily by `loadSharedKeys()` — a cached-promise `fetch(chrome.runtime.getURL('shared-keys.json'))` (gitignored; template `shared-keys.json.example`, pure JSON). NOT importScripts: an optional file fetched at SW registration time breaks service-worker registration in Chrome ("An unknown error occurred when fetching the script"); lazy fetch of a missing file is a benign 404 → empty defaults. All API consumers (callZaiAPI, callTypesafeAPI, text helper, extraction, FETCH_MODELS, loop key checks) use effective keys; user-entered keys win. `GET_KEYS` stays raw for the settings UI. Auto mode defaults ON (`autoMode = true`, button rendered `■ AUTO` at startup). Scroll/wait and the old Jevski-key AUTO-gate were removed in v0.2.7.
 - **Command Code provider (v0.2.57):** `cmdKey` (commandcode.ai/studio) drives BOTH LLM roles — chat via OpenAI-compatible `api.commandcode.ai/provider/v1/chat/completions` (default model `z-ai/glm-5.3-flash`; `settings.model` used verbatim only when it contains `/`, since CC model ids are provider-scoped) and decisions via `/provider/v1/systemone` (`model:'typesafe/jev'`, same System One request/response shape as typesafe.ai — verified live). Routing (v0.2.59): `settings.llmProvider` = `zai`|`commandcode` — explicit only, `auto` was removed; the settings select is the single source of truth and legacy stored `auto`/absent migrates through `resolveLLMProvider()` (CC only when cmdKey is the sole LLM key, else z.ai; `GET_SETTINGS` returns the normalized value so the UI always shows an explicit choice). `getEffectiveKeys()` synthesizes `zaiKey`/`typesafeKey` from `cmdKey` + `effectiveProvider:'commandcode'` flag when CC is active, so every existing `keys.zaiKey`/`keys.typesafeKey` gate keeps working; the two fetch sites branch on the flag. Jevski relay (if set) always takes priority. Settings UI: selecting a provider rewrites `apiBaseUrl` to that provider's default (`PROVIDER_URLS` in sidepanel.js; custom non-default URLs are respected) and clears the model list; `FETCH_MODELS` (button `VALIDATE + MODELS`) receives `provider`/`baseUrl`/`apiKey` from the form (input mask never sent; fallback = stored RAW keys via `Storage.getKeys()`, never the synthesized ones), validates the key against `<base>/models` and answers `{provider, validated:true, models[]}` or a provider-labelled error — z.ai lists keep glm-prefixed models only; CC lists chat-capable models via the public `GET /provider/v1/models` — `supported_endpoints` entries carry a leading slash (`/chat/completions`), normalized before compare (v0.2.60: the old exact-match filter once emptied the CC list); `/messages` Anthropic-format Claude models are dropped since our calls are OpenAI-shaped POSTs to `/chat/completions`. `jev_status.keys` reports `cmd` + resolved `provider`.
 
@@ -117,7 +125,7 @@ Default canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `read
 
 ### Domain docs
 
-Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
+Single-context: `docs/GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
 
 ### Jev decide (browser decision maker)
 
@@ -126,4 +134,5 @@ Portable agent skill: drive any browser-work iteration through the Jevski MCP br
 ## Public Copy & Release Hygiene
 
 - **Humanizer pass (mandatory):** Every user-facing text (`README*.md`, `docs/store-listing.md`, `site/**`, GitHub Release notes, launch posts) MUST be reviewed against the `humanizer` skill (`blader/humanizer`, installed at `/home/oleg/.agents/skills/humanizer/SKILL.md`) before committing or publishing — remove AI tells (em-dash spam, "not X, but Y" contrasts, forced triads, stock hype words, staged openers, bold-label filler).
-- **Clean git & release sync:** Always merge feature/worktree branches into `main` via `git merge --squash` with clean human commit messages (never leak `t3/...`, worktree names, or agent/harness mentions into public `main`). Every release must keep `manifest.json`, `package.json`, git tag, and **GitHub Release (`Latest`, with clean `jevski-X.Y.Z.zip`)** in sync, and flag when `jev-mcp.js` changed so `jevski-mcp` on npm stays up to date.
+- **No AI attribution in commits:** Never include `Co-Authored-By:` trailers, "Generated with", or any AI/agent/harness credits in git commit messages or PR descriptions. Commits read as if a human wrote them.
+- **Clean git & release sync:** Always merge feature/worktree branches into `main` via `git merge --squash` with clean human commit messages (never leak `t3/...`, worktree names, or agent/harness mentions into public `main`). Every release must keep `manifest.json`, `package.json`, git tag, and **GitHub Release (`Latest`, with clean `jevski-X.Y.Z.zip`)** in sync, and flag when `mcp/jev-mcp.js` changed so `jevski-mcp` on npm stays up to date.

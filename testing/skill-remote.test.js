@@ -7,8 +7,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const RT = require('../jev-skill-runtime.js');
-const JevSkills = require('../jev-skills.js');
+const RT = require('../src/skills/jev-skill-runtime.js');
+const JevSkills = require('../src/skills/jev-skills.js');
 
 const ROOT = path.join(__dirname, '..');
 const BUNDLED_INDEX = JSON.parse(fs.readFileSync(path.join(ROOT, 'skills/index.json'), 'utf8'));

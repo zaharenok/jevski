@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 
 test('Excalidraw input layer is the drawing surface, not a blocking panel', () => {
-  const script = fs.readFileSync(require.resolve('../jev-snapshot.js'), 'utf8');
+  const script = fs.readFileSync(require.resolve('../src/core/jev-snapshot.js'), 'utf8');
   const start = script.indexOf('function __jevIntersectRects');
   const end = script.indexOf('  // Fractions of the unobscured', start);
   assert.ok(start > 0 && end > start);

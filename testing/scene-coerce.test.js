@@ -4,9 +4,9 @@
 // common model JSON deviations before geometry validation.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-globalThis.JevDrawingPlan = require('../drawing-plan.js');
-globalThis.JevTask = require('../jev-task.js');
-const JevScene = require('../jev-scene.js');
+globalThis.JevDrawingPlan = require('../src/core/drawing-plan.js');
+globalThis.JevTask = require('../src/core/jev-task.js');
+const JevScene = require('../src/core/jev-scene.js');
 
 test('parse strips the navigation clause from composite drawing goals', () => {
   const parsed = JevScene.parse('открой excalidraw и нарисуй деревцо');

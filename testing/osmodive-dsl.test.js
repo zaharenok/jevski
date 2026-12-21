@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
-const AL = require('../jev-agent-loop.js');
+const AL = require('../src/core/jev-agent-loop.js');
 
 // Shared DOM fixture — snapshot shape as jev-snapshot.js produces it
 function makeDom() {
@@ -289,7 +289,7 @@ test('qsafe/tsafe: hostile labels cannot smuggle DSL lines or break quoting', ()
 
 // ── background wiring (vm harness) ──
 
-const code = fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8');
+const code = fs.readFileSync(path.join(__dirname, '..', 'src', 'background.js'), 'utf8');
 
 const store = {};
 const sentMessages = [];
@@ -302,9 +302,9 @@ const ctx = {
   importScripts() {},
   JevAgentLoop: AL,
   JevP12: { createSubmitGuard: () => ({ check: async () => ({ ok: true }) }) },
-  JevGuards: require('../jev-guards.js'),
-  JevRunPool: require('../jev-run-pool.js').JevRunPool,
-  JevTask: require('../jev-task.js').JevTask || undefined,
+  JevGuards: require('../src/core/jev-guards.js'),
+  JevRunPool: require('../src/core/jev-run-pool.js').JevRunPool,
+  JevTask: require('../src/core/jev-task.js').JevTask || undefined,
   chrome: {
     runtime: {
       onMessage: L, onInstalled: L, onStartup: L, getURL: p => p, id: 'test',

@@ -208,7 +208,7 @@ test('SKILL.md files are original markdown with required frontmatter and instruc
 });
 
 test('domain/path matching is exact and dependency-ordered with JevSkills', () => {
-  const core = require('../jev-skills.js');
+  const core = require('../src/skills/jev-skills.js');
   const records = loadSkills().map(({ skill }) => {
     assert.deepEqual(core.validate(skill), {ok: true, errors: []}, skill.id);
     return core.createRecord(skill, 'builtin');

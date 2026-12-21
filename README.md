@@ -10,12 +10,12 @@ Runs inside Chrome on macOS, Windows, and Linux (works in the EU, UK, and worldw
 
 [Install](#-install) · [What it does](#-what-it-does) · [Demo](#-see-it-work) · [MCP](#-mcp-bridge) · [Safety](#-safety-and-privacy)
 
-**English** · [Русский](README.ru.md) · [Deutsch](README.de.md) · [中文](README.zh.md)
+**English** · [Русский](docs/README.ru.md) · [Deutsch](docs/README.de.md) · [中文](docs/README.zh.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-00330d?labelColor=0a0a0a&style=flat-square)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-27_tools-00330d?labelColor=0a0a0a&style=flat-square)](#-mcp-bridge)
 [![Chrome](https://img.shields.io/badge/Chrome-extension-00330d?labelColor=0a0a0a&style=flat-square)](#-install)
-[![Node](https://img.shields.io/badge/node-18%2B-00330d?labelColor=0a0a0a&style=flat-square)](MCP_CONFIG.md)
+[![Node](https://img.shields.io/badge/node-18%2B-00330d?labelColor=0a0a0a&style=flat-square)](docs/MCP_CONFIG.md)
 
 </div>
 
@@ -98,7 +98,7 @@ npx -y jevski-mcp
 }
 ```
 
-Works with Claude Desktop, Cursor, Windsurf, VS Code and any MCP client — see [MCP client setup](MCP_CONFIG.md).
+Works with Claude Desktop, Cursor, Windsurf, VS Code and any MCP client — see [MCP client setup](docs/MCP_CONFIG.md).
 Two modes, one file: `npx -y jevski-mcp` starts the HTTP server on `:8766`; `--stdio` speaks MCP over stdin/stdout and binds the port for you.
 
 ### MCP tools (26)
@@ -138,10 +138,10 @@ Two modes, one file: `npx -y jevski-mcp` starts the HTTP server on `:8766`; `--s
 MCP Client (Claude / Cursor / etc.)
         │ stdio (JSON-RPC 2.0)
         ▼
-   jev-mcp.js          ← Node.js, zero dependencies
+   jev-mcp.js          ← Node.js, zero dependencies (mcp/jev-mcp.js)
         │ HTTP localhost:8766
         ▼
-Chrome Extension        ← background.js, side panel, content scripts
+Chrome Extension        ← src/background.js, side panel, content scripts
         │ chrome.tabs / chrome.scripting
         ▼
   Active Tab DOM
@@ -151,10 +151,10 @@ Chrome Extension        ← background.js, side panel, content scripts
 
 | Mode | Command | Who talks to it |
 |------|---------|-----------------|
-| HTTP server | `npx -y jevski-mcp` (or `node jev-mcp.js`) | Chrome extension + HTTP/SSE clients on `:8766` |
-| MCP stdio | `npx -y jevski-mcp --stdio` (or `node jev-mcp.js --stdio`) | Claude Desktop, Cursor, etc. (stdin/stdout) |
+| HTTP server | `npx -y jevski-mcp` (or `node mcp/jev-mcp.js`) | Chrome extension + HTTP/SSE clients on `:8766` |
+| MCP stdio | `npx -y jevski-mcp --stdio` (or `node mcp/jev-mcp.js --stdio`) | Claude Desktop, Cursor, etc. (stdin/stdout) |
 
-In `--stdio` mode, `jev-mcp.js` binds `:8766` automatically so a bare client-spawned process is self-contained. If another `jev-mcp.js` (e.g. the background daemon) already owns `:8766`, stdio forwards tool calls to it via `POST /api/command`.
+In `--stdio` mode, `jev-mcp.js` binds `:8766` automatically so a bare client-spawned process is self-contained. If another `jev-mcp.js` (e.g. the background daemon) already owns `:8766`, stdio forwards tool calls to it via `POST /api/command` (paths here refer to `mcp/jev-mcp.js` in a source checkout).
 
 ### HTTP API
 
@@ -197,7 +197,7 @@ curl -N -H "Authorization: Bearer $API_KEY" http://localhost:8766/api/sse
 
 ### Troubleshooting
 
-**"✗ Failed to fetch" / `CONNECT ✗` next to `http://localhost:8766` in the side panel** — nothing is listening on port 8766. Start the bridge with `npx -y jevski-mcp` (or `./mcp.sh` from a source checkout; on macOS `npx -y jevski-mcp@latest --install-daemon` installs it permanently), then press CONNECT in the side panel again. Check with `curl http://localhost:8766/health`.
+**"✗ Failed to fetch" / `CONNECT ✗` next to `http://localhost:8766` in the side panel** — nothing is listening on port 8766. Start the bridge with `npx -y jevski-mcp` (or `mcp/mcp.sh` from a source checkout; on macOS `npx -y jevski-mcp@latest --install-daemon` installs it permanently), then press CONNECT in the side panel again. Check with `curl http://localhost:8766/health`.
 
 **The bridge runs but "Failed to fetch" stays** — the port must match: the extension calls `http://localhost:8766` (hard-coded `MCP_URL` in `background.js`), the bridge takes its port from `JEV_PORT`. The key must match too: `MCP_KEY` in `background.js` equals `JEVSKI_API_KEY` (both default to `test-key-change-me`).
 

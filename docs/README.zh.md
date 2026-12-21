@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/banner.svg" alt="jevski — 开源的 Chrome 浏览器智能体" width="880">
+<img src="banner.svg" alt="jevski — 开源的 Chrome 浏览器智能体" width="880">
 
 # jevski
 
@@ -10,7 +10,7 @@
 
 [安装](#-安装) · [功能](#-功能) · [演示](#-看它工作) · [MCP](#-mcp-桥接) · [安全](#-安全与隐私)
 
-[English](README.md) · [Русский](README.ru.md) · [Deutsch](README.de.md) · **中文**
+[English](../README.md) · [Русский](README.ru.md) · [Deutsch](README.de.md) · **中文**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-00330d?labelColor=0a0a0a&style=flat-square)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-26_tools-00330d?labelColor=0a0a0a&style=flat-square)](#-mcp-桥接)
@@ -68,9 +68,9 @@ cd jevski
 
 ## ⏱ 看它工作
 
-<img src="docs/demo.gif" alt="Jevski 从新闻归档中收集全部文章标题：侧边栏显示任务，绿色光标扫过页面" width="720">
+<img src="demo.gif" alt="Jevski 从新闻归档中收集全部文章标题：侧边栏显示任务，绿色光标扫过页面" width="720">
 
-<img src="docs/how-it-works.svg" alt="Jevski 的循环：读取页面，决定下一步操作，用绿色光标行动，检查变化" width="880">
+<img src="how-it-works.svg" alt="Jevski 的循环：读取页面，决定下一步操作，用绿色光标行动，检查变化" width="880">
 
 | 步骤 | 发生了什么 |
 |---|---|
@@ -151,8 +151,8 @@ Chrome Extension        ← background.js, side panel, content scripts
 
 | 模式 | 命令 | 谁与它通信 |
 |------|---------|-----------------|
-| HTTP 服务器 | `npx -y jevski-mcp`（或 `node jev-mcp.js`） | Chrome 扩展 + `:8766` 上的 HTTP/SSE 客户端 |
-| MCP stdio | `npx -y jevski-mcp --stdio`（或 `node jev-mcp.js --stdio`） | Claude Desktop、Cursor 等（stdin/stdout） |
+| HTTP 服务器 | `npx -y jevski-mcp`（或 `node mcp/jev-mcp.js`） | Chrome 扩展 + `:8766` 上的 HTTP/SSE 客户端 |
+| MCP stdio | `npx -y jevski-mcp --stdio`（或 `node mcp/jev-mcp.js --stdio`） | Claude Desktop、Cursor 等（stdin/stdout） |
 
 在 `--stdio` 模式下，`jev-mcp.js` 会自动绑定 `:8766`，因此由客户端直接拉起的进程可以独立运行。如果另一个 `jev-mcp.js`（例如后台守护进程）已经占用了 `:8766`，stdio 会通过 `POST /api/command` 把工具调用转发给它。
 
@@ -197,7 +197,7 @@ curl -N -H "Authorization: Bearer $API_KEY" http://localhost:8766/api/sse
 
 ### 故障排查
 
-**侧边栏中 `http://localhost:8766` 旁显示 "✗ Failed to fetch" / `CONNECT ✗`** — 端口 8766 上没有任何进程在监听。用 `npx -y jevski-mcp` 启动桥接（在源码目录中可用 `./mcp.sh`；在 macOS 上 `npx -y jevski-mcp@latest --install-daemon` 会把它永久安装），然后在侧边栏中再次按下 CONNECT。可用 `curl http://localhost:8766/health` 检查。
+**侧边栏中 `http://localhost:8766` 旁显示 "✗ Failed to fetch" / `CONNECT ✗`** — 端口 8766 上没有任何进程在监听。用 `npx -y jevski-mcp` 启动桥接（在源码目录中可用 `mcp/mcp.sh`；在 macOS 上 `npx -y jevski-mcp@latest --install-daemon` 会把它永久安装），然后在侧边栏中再次按下 CONNECT。可用 `curl http://localhost:8766/health` 检查。
 
 **桥接已在运行，但 "Failed to fetch" 仍在** — 端口必须一致：扩展调用 `http://localhost:8766`（`background.js` 中硬编码的 `MCP_URL`），桥接的端口取自 `JEV_PORT`。密钥也必须一致：`background.js` 中的 `MCP_KEY` 必须等于 `JEVSKI_API_KEY`（两者默认都是 `test-key-change-me`）。
 

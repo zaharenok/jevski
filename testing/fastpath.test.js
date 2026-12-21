@@ -7,7 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const FP = require('../jev-fastpath.js');
+const FP = require('../src/core/jev-fastpath.js');
 
 // ── switch_tab ──
 
@@ -173,7 +173,7 @@ test('calc parser: injection attempts are rejected, never evaluated', () => {
 });
 
 test('module source contains no eval / Function constructor', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'jev-fastpath.js'), 'utf8');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'jev-fastpath.js'), 'utf8');
   assert.equal(/\beval\s*\(/.test(src), false);
   assert.equal(/new\s+Function/.test(src), false);
   assert.equal(/\bFunction\s*\(/.test(src), false);
@@ -219,8 +219,8 @@ test('matchFastCommand meets the <50ms budget', () => {
 // ── background.js wiring (source-level contract) ──
 
 test('background.js wires the fast path into both entry points', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8');
-  assert.ok(/importScripts\([^)]*'jev-fastpath\.js'/.test(src), 'module loaded via importScripts');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'background.js'), 'utf8');
+  assert.ok(/importScripts\([^)]*'core\/jev-fastpath\.js'/.test(src), 'module loaded via importScripts');
   assert.ok(/await tryFastCommand\(userMessage, activeTab\?\.id\)/.test(src), 'manual chat gate in handleChatMessage');
   assert.ok(/await tryFastCommand\(state\.goal, state\.tabId\)/.test(src), 'auto-loop gate in autoExecuteLoop');
   assert.ok(/const fastGate = JevFastPath\.matchFastCommand\(goal\)/.test(src), 'AUTO_EXECUTE_START skips the LLM classifier for fast commands');

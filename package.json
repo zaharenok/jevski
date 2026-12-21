@@ -11,19 +11,23 @@
   "engines": {
     "node": ">=18"
   },
-  "main": "jev-mcp.js",
+  "main": "mcp/jev-mcp.js",
   "bin": {
-    "jevski-mcp": "jev-mcp.js"
+    "jevski-mcp": "mcp/jev-mcp.js"
   },
   "files": [
-    "jev-mcp.js",
+    "mcp/jev-mcp.js",
     "README.md",
-    "MCP_CONFIG.md"
+    "docs/README.ru.md",
+    "docs/README.de.md",
+    "docs/README.zh.md",
+    "docs/MCP_CONFIG.md",
+    "LICENSE"
   ],
   "scripts": {
-    "mcp": "node jev-mcp.js --stdio",
-    "server": "node jev-mcp.js",
-    "dev": "node jev-mcp.js"
+    "mcp": "node mcp/jev-mcp.js --stdio",
+    "server": "node mcp/jev-mcp.js",
+    "dev": "node mcp/jev-mcp.js"
   },
   "keywords": [
     "jevski",

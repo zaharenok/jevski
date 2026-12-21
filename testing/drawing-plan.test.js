@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { planDrawing, validatePlan } = require('../drawing-plan.js');
+const { planDrawing, validatePlan } = require('../src/core/drawing-plan.js');
 
 const board = { bounds: { x: 85, y: 120, width: 800, height: 600 }, boardKey: 'board-1' };
 

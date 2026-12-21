@@ -7,7 +7,7 @@ const vm = require('node:vm');
 // voice.js is a browser IIFE that publishes window.JevVoice. At load time it
 // touches no browser APIs (everything else sits inside functions), so it can
 // be evaluated in a bare vm sandbox with a stub window.
-const src = fs.readFileSync(path.join(__dirname, '..', 'voice.js'), 'utf8');
+const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'voice.js'), 'utf8');
 const sandbox = { window: {} };
 vm.runInNewContext(src, sandbox, { filename: 'voice.js' });
 const { stripWakeWord } = sandbox.window.JevVoice;

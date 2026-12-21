@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/banner.svg" alt="jevski — браузерный AI-агент с открытым исходным кодом для Chrome" width="880">
+<img src="banner.svg" alt="jevski — браузерный AI-агент с открытым исходным кодом для Chrome" width="880">
 
 # jevski
 
@@ -10,7 +10,7 @@
 
 [Установка](#-установка) · [Что умеет](#-что-умеет) · [Демо](#-смотрите-в-действии) · [MCP](#-mcp-мост) · [Безопасность](#-безопасность-и-приватность)
 
-[English](README.md) · **Русский** · [Deutsch](README.de.md) · [中文](README.zh.md)
+[English](../README.md) · **Русский** · [Deutsch](README.de.md) · [中文](README.zh.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-00330d?labelColor=0a0a0a&style=flat-square)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-26_tools-00330d?labelColor=0a0a0a&style=flat-square)](#-mcp-мост)
@@ -68,9 +68,9 @@ cd jevski
 
 ## ⏱ Смотрите в действии
 
-<img src="docs/demo.gif" alt="Jevski собирает все заголовки статей из новостного архива: боковая панель показывает задачу, а зелёный курсор просматривает страницу" width="720">
+<img src="demo.gif" alt="Jevski собирает все заголовки статей из новостного архива: боковая панель показывает задачу, а зелёный курсор просматривает страницу" width="720">
 
-<img src="docs/how-it-works.svg" alt="Цикл Jevski: прочитать страницу, решить следующее действие, выполнить его зелёным курсором, проверить, что изменилось" width="880">
+<img src="how-it-works.svg" alt="Цикл Jevski: прочитать страницу, решить следующее действие, выполнить его зелёным курсором, проверить, что изменилось" width="880">
 
 | Шаг | Что происходит |
 |---|---|
@@ -151,8 +151,8 @@ Chrome Extension        ← background.js, side panel, content scripts
 
 | Режим | Команда | Кто с ним работает |
 |------|---------|-----------------|
-| HTTP-сервер | `npx -y jevski-mcp` (или `node jev-mcp.js`) | Расширение Chrome + HTTP/SSE-клиенты на `:8766` |
-| MCP stdio | `npx -y jevski-mcp --stdio` (или `node jev-mcp.js --stdio`) | Claude Desktop, Cursor и т. д. (stdin/stdout) |
+| HTTP-сервер | `npx -y jevski-mcp` (или `node mcp/jev-mcp.js`) | Расширение Chrome + HTTP/SSE-клиенты на `:8766` |
+| MCP stdio | `npx -y jevski-mcp --stdio` (или `node mcp/jev-mcp.js --stdio`) | Claude Desktop, Cursor и т. д. (stdin/stdout) |
 
 В режиме `--stdio` файл `jev-mcp.js` сам занимает `:8766`, чтобы процесс, запущенный клиентом, был самодостаточным. Если `:8766` уже занят другим `jev-mcp.js` (например, фоновым демоном), stdio-мост передаёт вызовы инструментов ему через `POST /api/command`.
 
@@ -197,7 +197,7 @@ curl -N -H "Authorization: Bearer $API_KEY" http://localhost:8766/api/sse
 
 ### Устранение неполадок
 
-**«✗ Failed to fetch» / `CONNECT ✗` рядом с `http://localhost:8766` в боковой панели** — на порту 8766 никто не слушает. Запустите мост командой `npx -y jevski-mcp` (или `./mcp.sh` из рабочей копии исходников; на macOS `npx -y jevski-mcp@latest --install-daemon` ставит его на постоянной основе), затем снова нажмите CONNECT в боковой панели. Проверить: `curl http://localhost:8766/health`.
+**«✗ Failed to fetch» / `CONNECT ✗` рядом с `http://localhost:8766` в боковой панели** — на порту 8766 никто не слушает. Запустите мост командой `npx -y jevski-mcp` (или `mcp/mcp.sh` из рабочей копии исходников; на macOS `npx -y jevski-mcp@latest --install-daemon` ставит его на постоянной основе), затем снова нажмите CONNECT в боковой панели. Проверить: `curl http://localhost:8766/health`.
 
 **Мост работает, но «Failed to fetch» не исчезает** — порты должны совпадать: расширение обращается к `http://localhost:8766` (`MCP_URL` жёстко задан в `background.js`), а порт моста берётся из `JEV_PORT`. Должны совпадать и ключи: `MCP_KEY` в `background.js` равен `JEVSKI_API_KEY` (оба по умолчанию — `test-key-change-me`).
 

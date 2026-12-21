@@ -4,7 +4,7 @@ How the engineering skills should consume this repo's domain documentation when 
 
 ## Before exploring, read these
 
-- **`GLOSSARY.md`** at the repo root, or
+- **`docs/GLOSSARY.md`** in `docs/`, or
 - **`GLOSSARY-MAP.md`** at the repo root if it exists: it points at one `GLOSSARY.md` per context. Read each one relevant to the topic.
 - **`docs/adr/`**: read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions.
 
@@ -16,7 +16,7 @@ Single-context repo (most repos):
 
 ```
 /
-├── GLOSSARY.md
+├── docs/GLOSSARY.md
 ├── docs/adr/
 │   ├── 0001-event-sourced-orders.md
 │   └── 0002-postgres-for-write-model.md
@@ -31,10 +31,10 @@ Multi-context repo (presence of `GLOSSARY-MAP.md` at the root):
 ├── docs/adr/                          ← system-wide decisions
 └── src/
     ├── ordering/
-    │   ├── GLOSSARY.md
+    │   ├── docs/GLOSSARY.md
     │   └── docs/adr/                  ← context-specific decisions
     └── billing/
-        ├── GLOSSARY.md
+        ├── docs/GLOSSARY.md
         └── docs/adr/
 ```
 

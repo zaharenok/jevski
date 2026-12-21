@@ -7,7 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const WF = require('../jev-workflows.js');
+const WF = require('../src/core/jev-workflows.js');
 
 const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 
@@ -170,15 +170,15 @@ test('matchWorkflowByGoal: non-match and junk → null (live goals fall through)
 test('module contract: MAX_WORKFLOWS=20, STORAGE_KEY=jev_workflows, UMD export', () => {
   assert.equal(WF.MAX_WORKFLOWS, 20);
   assert.equal(WF.STORAGE_KEY, 'jev_workflows');
-  const src = read('jev-workflows.js');
+  const src = read('src/core/jev-workflows.js');
   assert.match(src, /importScripts/ && /module\.exports = root\.JevWorkflows/);
 });
 
 // ── background.js wiring (source-level contract) ──
 
 test('background.js wires storage, message routes and both entry points', () => {
-  const src = read('background.js');
-  assert.ok(/importScripts\([^)]*'jev-workflows\.js'/.test(src), 'module loaded via importScripts');
+  const src = read('src/background.js');
+  assert.ok(/importScripts\([^)]*'core\/jev-workflows\.js'/.test(src), 'module loaded via importScripts');
   assert.ok(/async function loadWorkflows\(\)/.test(src), 'storage loader present');
   assert.ok(/async function saveWorkflows\(/.test(src), 'storage saver present');
   assert.ok(/case 'GET_WORKFLOWS':/.test(src), 'GET_WORKFLOWS route');
@@ -194,14 +194,14 @@ test('background.js wires storage, message routes and both entry points', () => 
   const autoStart = src.match(/case 'AUTO_EXECUTE_START':[\s\S]{0,3500}/)?.[0] || '';
   assert.match(autoStart, /JevWorkflows\.matchWorkflowByGoal\(await loadWorkflows\(\), goal\)/, 'auto start expands saved workflows');
   assert.match(autoStart, /goal = wf\.goal/, 'auto start replaces the goal');
-  assert.match(autoStart, /openAutoRunTab\(normalizeUrl\(wf\.startUrl\)\)/, 'auto start opens startUrl in a background run tab');
+  assert.match(autoStart, /navigatedUrl = normalizeUrl\(wf\.startUrl\)/, 'auto start opens startUrl (visible tab unless background requested or runs busy)');
   assert.equal((src.match(/const fastGate = JevFastPath\.matchFastCommand\(goal\)/g) || []).length, 1, 'single fastGate after the workflow block');
 });
 
 // ── sidepanel.js + markup wiring (source-level contract) ──
 
 test('sidepanel.js wires the ★ SAVE button, chips and all three routes', () => {
-  const src = read('sidepanel.js');
+  const src = read('src/sidepanel.js');
   assert.ok(/let lastCompletedGoal = ''/.test(src), 'completed-goal anchor state');
   assert.match(src, /lastCompletedGoal = pendingWorkflowGoal \|\| text/, 'anchored per send (chips pre-set the stored goal)');
   assert.match(src, /className = 'btn-save-workflow'/, '★ SAVE button on result blocks');
@@ -217,12 +217,12 @@ test('sidepanel.js wires the ★ SAVE button, chips and all three routes', () =>
 });
 
 test('welcome markup carries the workflow chip container; style.css keeps the neon theme', () => {
-  const html = read('sidepanel.html');
+  const html = read('src/sidepanel.html');
   const welcomePos = html.indexOf('<div id="welcome">');
   const inputPos = html.indexOf('<!-- Input Area');
   const segment = html.slice(welcomePos, inputPos);
   assert.match(segment, /id="workflow-chips"/, 'workflow-chips lives inside #welcome');
-  const css = read('style.css');
+  const css = read('src/style.css');
   assert.match(css, /\.btn-save-workflow/);
   assert.match(css, /\.workflow-chip-run/);
   assert.match(css, /\.workflow-chip-del/);

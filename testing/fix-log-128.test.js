@@ -23,8 +23,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..');
-const SNAPSHOT_SRC = fs.readFileSync(path.join(ROOT, 'jev-snapshot.js'), 'utf8');
-const BACKGROUND_SRC = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+const SNAPSHOT_SRC = fs.readFileSync(path.join(ROOT, 'src', 'core', 'jev-snapshot.js'), 'utf8');
+const BACKGROUND_SRC = fs.readFileSync(path.join(ROOT, 'src', 'background.js'), 'utf8');
 
 // ── Mini-DOM for jev-snapshot.js (enough selector support for the snapshot) ──
 
@@ -658,7 +658,7 @@ function loadBackground({ fetchImpl, domFixture, tabsOverride, sessionSeed, tabU
   const ctx = vm.createContext(sandbox);
   sandbox.importScripts = (...files) => {
     for (const f of files) {
-      const full = path.join(ROOT, f);
+      const full = path.join(ROOT, 'src', f);
       if (!fs.existsSync(full)) throw new Error('missing script: ' + f);
       vm.runInContext(fs.readFileSync(full, 'utf8'), ctx, { filename: f });
     }
@@ -895,7 +895,7 @@ test('FIX-10: readonly-info answer no longer upgrades unverified to done', async
 // ── FIX-11: submit-guard persistence ──
 
 test('FIX-11: guard serialize/restore roundtrip keeps duplicate protection', () => {
-  const J = require(path.join(ROOT, 'jev-p12-checks.js'));
+  const J = require(path.join(ROOT, 'src', 'core', 'jev-p12-checks.js'));
   let now = 1_000_000;
   const guard = J.createSubmitGuard({ now: () => now, duplicateTtlMs: 60_000, confirmTtlMs: 60_000, recentFormMs: 30_000 });
   const action = { kind: 'click', node: 5, isSubmit: true, formId: 'f1', value: '' };
@@ -929,7 +929,7 @@ test('FIX-11: guard serialize/restore roundtrip keeps duplicate protection', () 
 });
 
 test('FIX-11: pending confirmation tokens survive a restart and stay approvable', () => {
-  const J = require(path.join(ROOT, 'jev-p12-checks.js'));
+  const J = require(path.join(ROOT, 'src', 'core', 'jev-p12-checks.js'));
   let now = 2_000_000;
   const meta = { submitKind: 'external', label: 'Отправить' }; // confirmation-required shape
   const guard = J.createSubmitGuard({ now: () => now, duplicateTtlMs: 60_000, confirmTtlMs: 60_000, recentFormMs: 30_000 });
@@ -970,7 +970,7 @@ test('FIX-11: background persists the guard snapshot after an executed submit', 
 
   // restore wiring: seed session storage BEFORE the SW starts — the startup
   // IIFE must restore the guard, so the duplicate stays blocked
-  const J = require(path.join(ROOT, 'jev-p12-checks.js'));
+  const J = require(path.join(ROOT, 'src', 'core', 'jev-p12-checks.js'));
   const seedGuard = J.createSubmitGuard({ duplicateTtlMs: 600_000, confirmTtlMs: 300_000, recentFormMs: 30_000 });
   const decision = seedGuard.beforeExecute(7, { kind: 'click', node: 2, isSubmit: true, formId: 'search' });
   assert.equal(decision.allowed, true);

@@ -8,7 +8,7 @@
   // Fallback: if background didn't inject, try script tag
   if (!window.__jevSnapshotReady) {
     const script = document.createElement('script');
-    script.src = chrome.runtime.getURL('jev-snapshot.js');
+    script.src = chrome.runtime.getURL('src/core/jev-snapshot.js');
     script.onload = () => { script.remove(); console.log('[Jev Content] snapshot.js injected (fallback)'); };
     script.onerror = () => { console.warn('[Jev Content] snapshot.js injection blocked by CSP'); };
     (document.head || document.documentElement).appendChild(script);
@@ -18,13 +18,13 @@
   if (!window.__jevVisualLoaded) {
     window.__jevVisualLoaded = true;
     const visual = document.createElement('script');
-    visual.src = chrome.runtime.getURL('jev-visual.js');
+    visual.src = chrome.runtime.getURL('src/core/jev-visual.js');
     visual.onload = visual.onerror = () => visual.remove();
     (document.head || document.documentElement).appendChild(visual);
   }
 
   const inputScript = document.createElement('script');
-  inputScript.src = chrome.runtime.getURL('jev-gesture.js');
+  inputScript.src = chrome.runtime.getURL('src/core/jev-gesture.js');
   inputScript.onload = inputScript.onerror = () => inputScript.remove();
   (document.head || document.documentElement).appendChild(inputScript);
 

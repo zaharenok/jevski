@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/banner.svg" alt="jevski — der Open-Source-Browser-Agent für Chrome" width="880">
+<img src="banner.svg" alt="jevski — der Open-Source-Browser-Agent für Chrome" width="880">
 
 # jevski
 
@@ -10,7 +10,7 @@ Ein Seitenpanel. Jede Website. Ihre Schlüssel oder unsere.
 
 [Installation](#-installation) · [Was es kann](#-was-es-kann) · [Demo](#-in-aktion) · [MCP](#-mcp-bridge) · [Sicherheit](#-sicherheit-und-datenschutz)
 
-[English](README.md) · [Русский](README.ru.md) · **Deutsch** · [中文](README.zh.md)
+[English](../README.md) · [Русский](README.ru.md) · **Deutsch** · [中文](README.zh.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-00330d?labelColor=0a0a0a&style=flat-square)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-26_tools-00330d?labelColor=0a0a0a&style=flat-square)](#-mcp-bridge)
@@ -68,9 +68,9 @@ Die optionale MCP-Bridge braucht Node.js 18 oder neuer: `npx -y jevski-mcp`.
 
 ## ⏱ In Aktion
 
-<img src="docs/demo.gif" alt="Jevski sammelt alle Artikeltitel aus einem News-Archiv ein: Das Seitenpanel zeigt die Aufgabe, während der grüne Cursor die Seite absucht" width="720">
+<img src="demo.gif" alt="Jevski sammelt alle Artikeltitel aus einem News-Archiv ein: Das Seitenpanel zeigt die Aufgabe, während der grüne Cursor die Seite absucht" width="720">
 
-<img src="docs/how-it-works.svg" alt="Die Jevski-Schleife: Seite lesen, nächste Aktion entscheiden, mit dem grünen Cursor handeln, prüfen, was sich geändert hat" width="880">
+<img src="how-it-works.svg" alt="Die Jevski-Schleife: Seite lesen, nächste Aktion entscheiden, mit dem grünen Cursor handeln, prüfen, was sich geändert hat" width="880">
 
 | Schritt | Was passiert |
 |---|---|
@@ -151,8 +151,8 @@ Chrome Extension        ← background.js, side panel, content scripts
 
 | Modus | Befehl | Wer damit spricht |
 |------|---------|-----------------|
-| HTTP-Server | `npx -y jevski-mcp` (oder `node jev-mcp.js`) | Chrome-Erweiterung + HTTP/SSE-Clients auf `:8766` |
-| MCP stdio | `npx -y jevski-mcp --stdio` (oder `node jev-mcp.js --stdio`) | Claude Desktop, Cursor usw. (stdin/stdout) |
+| HTTP-Server | `npx -y jevski-mcp` (oder `node mcp/jev-mcp.js`) | Chrome-Erweiterung + HTTP/SSE-Clients auf `:8766` |
+| MCP stdio | `npx -y jevski-mcp --stdio` (oder `node mcp/jev-mcp.js --stdio`) | Claude Desktop, Cursor usw. (stdin/stdout) |
 
 Im `--stdio`-Modus bindet `jev-mcp.js` `:8766` automatisch, sodass ein vom Client gestarteter Prozess ohne weiteres Zutun in sich geschlossen ist. Besitzt bereits eine andere `jev-mcp.js`-Instanz (z. B. der Hintergrund-Daemon) `:8766`, leitet stdio Tool-Aufrufe per `POST /api/command` an sie weiter.
 
@@ -197,7 +197,7 @@ curl -N -H "Authorization: Bearer $API_KEY" http://localhost:8766/api/sse
 
 ### Fehlerbehebung
 
-**„✗ Failed to fetch“ / `CONNECT ✗` neben `http://localhost:8766` im Seitenpanel** — auf Port 8766 lauscht nichts. Starten Sie die Bridge mit `npx -y jevski-mcp` (oder `./mcp.sh` aus einem Quellcode-Checkout; unter macOS installiert `npx -y jevski-mcp@latest --install-daemon` sie dauerhaft), und drücken Sie dann im Seitenpanel erneut CONNECT. Prüfen Sie mit `curl http://localhost:8766/health`.
+**„✗ Failed to fetch“ / `CONNECT ✗` neben `http://localhost:8766` im Seitenpanel** — auf Port 8766 lauscht nichts. Starten Sie die Bridge mit `npx -y jevski-mcp` (oder `mcp/mcp.sh` aus einem Quellcode-Checkout; unter macOS installiert `npx -y jevski-mcp@latest --install-daemon` sie dauerhaft), und drücken Sie dann im Seitenpanel erneut CONNECT. Prüfen Sie mit `curl http://localhost:8766/health`.
 
 **Die Bridge läuft, aber „Failed to fetch“ bleibt bestehen** — der Port muss übereinstimmen: Die Erweiterung ruft `http://localhost:8766` auf (fest kodiertes `MCP_URL` in `background.js`), die Bridge nimmt ihren Port aus `JEV_PORT`. Auch der Schlüssel muss übereinstimmen: `MCP_KEY` in `background.js` muss gleich `JEVSKI_API_KEY` sein (beide stehen standardmäßig auf `test-key-change-me`).
 

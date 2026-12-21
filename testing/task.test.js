@@ -3,11 +3,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-require('../jev-benchmark');
-require('../drawing-plan');
-require('../jev-goal');
-const task = require('../jev-task');
-const scene = require('../jev-scene');
+require('../src/core/jev-benchmark');
+require('../src/core/drawing-plan');
+require('../src/core/jev-goal');
+const task = require('../src/core/jev-task');
+const scene = require('../src/core/jev-scene');
 
 test('all 50 benchmark prompts retain their own acceptance test and require evidence',()=>{
   const md = fs.readFileSync(path.join(__dirname,'../docs/benchmark/browser-benchmark.md'),'utf8');

@@ -9,7 +9,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const KEY = 'unit-test-key';
-const SERVER = path.join(__dirname, '..', 'jev-mcp.js');
+const SERVER = path.join(__dirname, '..', 'mcp', 'jev-mcp.js');
 
 function freePort() {
   return new Promise((resolve, reject) => {

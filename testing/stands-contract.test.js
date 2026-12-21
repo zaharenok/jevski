@@ -14,8 +14,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..');
-const JevSkills = require(path.join(ROOT, 'jev-skills.js'));
-const J = require(path.join(ROOT, 'jev-p12-checks.js'));
+const JevSkills = require(path.join(ROOT, 'src', 'skills', 'jev-skills.js'));
+const J = require(path.join(ROOT, 'src', 'core', 'jev-p12-checks.js'));
 
 function read(p) { return fs.readFileSync(path.join(ROOT, p), 'utf8'); }
 

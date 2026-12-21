@@ -17,11 +17,11 @@ const vm = require('node:vm');
 const path = require('node:path');
 
 const root = path.join(__dirname, '..');
-const contentSrc = fs.readFileSync(path.join(root, 'content.js'), 'utf8');
-const sidepanelSrc = fs.readFileSync(path.join(root, 'sidepanel.js'), 'utf8');
-const html = fs.readFileSync(path.join(root, 'sidepanel.html'), 'utf8');
-const css = fs.readFileSync(path.join(root, 'style.css'), 'utf8');
-const code = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
+const contentSrc = fs.readFileSync(path.join(root, 'src', 'content.js'), 'utf8');
+const sidepanelSrc = fs.readFileSync(path.join(root, 'src', 'sidepanel.js'), 'utf8');
+const html = fs.readFileSync(path.join(root, 'src', 'sidepanel.html'), 'utf8');
+const css = fs.readFileSync(path.join(root, 'src', 'style.css'), 'utf8');
+const code = fs.readFileSync(path.join(root, 'src', 'background.js'), 'utf8');
 
 // ── Static wiring ──────────────────────────────────────────────────────────
 
@@ -90,7 +90,7 @@ const ctx = {
   crypto: { randomUUID: () => 'x' },
   importScripts(...files) {
     for (const f of files) {
-      vm.runInContext(fs.readFileSync(path.join(root, f), 'utf8'), ctx, { filename: f });
+      vm.runInContext(fs.readFileSync(path.join(root, 'src', f), 'utf8'), ctx, { filename: f });
     }
   },
   chrome: {

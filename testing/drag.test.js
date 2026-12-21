@@ -10,7 +10,7 @@ const path = require('node:path');
 function loadGestureModule() {
   const win = { innerWidth: 1000, innerHeight: 800 };
   const ctx = vm.createContext({ window: win, console });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'jev-gesture.js'), 'utf8'), ctx, {
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'jev-gesture.js'), 'utf8'), ctx, {
     filename: 'jev-gesture.js'
   });
   return win;

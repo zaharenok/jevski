@@ -14,7 +14,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'jev-snapshot.js'), 'utf8');
+const SRC = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'jev-snapshot.js'), 'utf8');
 
 function makeNode(opts = {}) {
   const el = {

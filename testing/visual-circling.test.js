@@ -11,7 +11,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 
-const V = require('../jev-visual.js');
+const V = require('../src/core/jev-visual.js');
 
 // ── 1. Region geometry (VIS-03) ─────────────────────────────────────────
 
@@ -138,7 +138,7 @@ test('smoothPathD: quadratic chain and overshoot', () => {
 
 // ── 3. Overlay invariants (VIS-02/VIS-03) ───────────────────────────────
 
-const gestureSrc = fs.readFileSync(require.resolve('../jev-gesture.js'), 'utf8');
+const gestureSrc = fs.readFileSync(require.resolve('../src/core/jev-gesture.js'), 'utf8');
 
 test('hint host keeps the snapshot-safe invariants', () => {
   assert.match(gestureSrc, /host\.setAttribute\('data-jev-internal', 'hint'\)/, 'hint host excluded from snapshots');
@@ -270,17 +270,17 @@ test('pickHighlightCandidate: no match → null, ties broken deterministically',
 });
 
 test('highlight routing is wired into handleChatMessage before the click pipeline', () => {
-  const bg = fs.readFileSync(require.resolve('../background.js'), 'utf8');
+  const bg = fs.readFileSync(require.resolve('../src/background.js'), 'utf8');
   assert.match(bg, /const assisted = await runTaskControl\(activeTab\.id,userMessage\);\s*\n\s*if \(assisted\) return assisted;\s*\n\s*\/\/ VIS-01[\s\S]*?const highlighted = await runHighlightCommand\(activeTab\.id, userMessage, history\);\s*\n\s*if \(highlighted\) return highlighted;/,
     'highlight command handled right after the guide task, before TypeSafe');
   assert.match(bg, /if \(!JevVisual\.highlightIntent\(goal\)\) return null;/, 'non-highlight goals pass through untouched');
-  assert.match(bg, /files: \['jev-visual\.js', 'jev-snapshot\.js', 'jev-gesture\.js'\]/, 'MAIN world gets jev-visual.js');
+  assert.match(bg, /files: \['src\/core\/jev-visual\.js', 'src\/core\/jev-snapshot\.js', 'src\/core\/jev-gesture\.js'\]/, 'MAIN world gets jev-visual.js');
   assert.match(bg, /case 'START_REGION_SELECT':/, 'region-select route registered');
   assert.match(bg, /selectedRegion: \(msgRegion && typeof msgRegion === 'object'\) \? msgRegion : null/, 'auto loop carries the region');
 });
 
 test('region messages are relayed through content.js', () => {
-  const content = fs.readFileSync(require.resolve('../content.js'), 'utf8');
+  const content = fs.readFileSync(require.resolve('../src/content.js'), 'utf8');
   assert.match(content, /message\.type === 'REGION_SELECT'/);
   assert.match(content, /JEV_REGION_SELECT.*150000/s, 'long relay timeout for user interaction');
   assert.match(content, /message\.type === 'REGION_CANCEL'/);
@@ -293,7 +293,7 @@ const path = require('node:path');
 const ROOT = path.join(__dirname, '..');
 
 function loadBackground(extra = {}) {
-  const code = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+  const code = fs.readFileSync(path.join(ROOT, 'src', 'background.js'), 'utf8');
   const L = { addListener() {} };
   const sent = []; // every chrome.tabs.sendMessage payload
   const ctx = {
@@ -302,7 +302,7 @@ function loadBackground(extra = {}) {
     AbortSignal, crypto: { randomUUID: () => 'x' },
     importScripts(...files) {
       for (const f of files) {
-        vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: f });
+        vm.runInContext(fs.readFileSync(path.join(ROOT, 'src', f), 'utf8'), ctx, { filename: f });
       }
     },
     chrome: {

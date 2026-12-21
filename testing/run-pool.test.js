@@ -4,7 +4,7 @@
 // single-run compat accessors (activeRun / stopRun).
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { JevRunPool, MAX_CONCURRENT_RUNS, MAX_QUEUE_PER_TAB } = require('../jev-run-pool.js');
+const { JevRunPool, MAX_CONCURRENT_RUNS, MAX_QUEUE_PER_TAB } = require('../src/core/jev-run-pool.js');
 
 const tick = () => new Promise(r => setTimeout(r, 5));
 

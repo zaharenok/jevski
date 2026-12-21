@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const JevSkills = require('../jev-skills.js');
+const JevSkills = require('../src/skills/jev-skills.js');
 
 function skill(overrides = {}) {
   return {

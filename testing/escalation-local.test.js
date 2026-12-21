@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
-const code = fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8');
+const code = fs.readFileSync(path.join(__dirname, '..', 'src', 'background.js'), 'utf8');
 
 // Mutable chrome.storage.local backing store — tests seed jev_settings/jev_keys
 const store = {};
@@ -25,7 +25,7 @@ const ctx = {
   crypto: { randomUUID: () => 'x' },
   importScripts() {},
   JevP12: { createSubmitGuard: () => ({ check: async () => ({ ok: true }) }) },
-  JevRunPool: require('../jev-run-pool.js').JevRunPool,
+  JevRunPool: require('../src/core/jev-run-pool.js').JevRunPool,
   chrome: {
     runtime: {
       onMessage: L, onInstalled: L, onStartup: L, getURL: p => p, id: 'test',

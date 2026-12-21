@@ -1,7 +1,7 @@
 // Zero-LLM Fast-Path — side-effect-free matcher for trivial chat commands
 // (<50ms): switch/close tab, history navigation, reload, edge scroll and
 // arithmetic. Pure module: no chrome.* calls, no DOM, no network, no eval.
-// Loaded via importScripts('jev-fastpath.js') in the service worker;
+// Loaded via importScripts('core/jev-fastpath.js') in the service worker;
 // module.exports for Node tests.
 (function(root) {
   'use strict';

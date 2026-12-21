@@ -4,7 +4,7 @@
 // stop, key-name normalization.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const G = require('../jev-guards.js');
+const G = require('../src/core/jev-guards.js');
 
 test('shouldOfferKeypress: game-move and key-word goals pass', () => {
   assert.equal(G.shouldOfferKeypress('сделать 5 ходов в игре 2048', ''), true);

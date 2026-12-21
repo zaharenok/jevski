@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const code = fs.readFileSync(require('node:path').join(__dirname, '..', 'background.js'), 'utf8');
+const code = fs.readFileSync(require('node:path').join(__dirname, '..', 'src', 'background.js'), 'utf8');
 
 const L = { addListener(){} };
 const ctx = {
@@ -35,7 +35,7 @@ const ctx = {
 vm.createContext(ctx);
 // The pool module is normally importScripts'd — load it the same way (as a
 // vm-context global) before background.js, mirroring the service worker.
-vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '..', 'jev-run-pool.js'), 'utf8'), ctx);
+vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '..', 'src', 'core', 'jev-run-pool.js'), 'utf8'), ctx);
 vm.runInContext(code + '\n;globalThis.__x = { isQuestionGoal, isReadonlyInfoGoal };', ctx);
 const { isQuestionGoal, isReadonlyInfoGoal } = ctx.__x;
 

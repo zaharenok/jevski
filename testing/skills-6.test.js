@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
-const Runtime = require(path.join(__dirname, '..', 'jev-skill-runtime.js'));
+const Runtime = require(path.join(__dirname, '..', 'src', 'skills', 'jev-skill-runtime.js'));
 
 const ROOT = path.join(__dirname, '..');
 
@@ -631,13 +631,13 @@ function loadBackground({ extraStore = [], fetchImpl } = {}) {
   const ctx = vm.createContext(sandbox);
   sandbox.importScripts = (...files) => {
     for (const f of files) {
-      if (["jev-skills.js", "jev-skill-store.js"].includes(f)) continue; // injected fixtures above
-      const full = path.join(ROOT, f);
+      if (['skills/jev-skills.js', 'skills/jev-skill-store.js'].includes(f)) continue; // injected fixtures above
+      const full = path.join(ROOT, 'src', f);
       if (!fs.existsSync(full)) throw new Error('missing script: ' + f);
       vm.runInContext(fs.readFileSync(full, 'utf8'), ctx, { filename: f });
     }
   };
-  vm.runInContext(fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8'), ctx, { filename: 'background.js' });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'src', 'background.js'), 'utf8'), ctx, { filename: 'background.js' });
 
   const send = (message, sender = { id: chrome.runtime.id }) => new Promise((resolve) => {
     const listener = messageListeners[0];

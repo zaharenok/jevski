@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const path = require('node:path');
-const J = require(path.join(__dirname, '..', 'jev-p12-checks.js'));
+const J = require(path.join(__dirname, '..', 'src', 'core', 'jev-p12-checks.js'));
 
 test('price/duration/journey parsing (ÖBB text shapes)', () => {
   assert.equal(J.parsePrice('€ 29,90'), 29.9);

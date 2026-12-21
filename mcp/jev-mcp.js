@@ -21,7 +21,7 @@ const readline = require('readline');
 
 // Package version — read from package.json so npm-published builds report correctly
 let PKG_VERSION = '0.0.0';
-try { PKG_VERSION = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'package.json'), 'utf8')).version; } catch {}
+try { PKG_VERSION = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '..', 'package.json'), 'utf8')).version; } catch {}
 
 const PORT = parseInt(process.env.JEV_PORT || '8766', 10);
 // Bind loopback only: the bridge is driven by the extension and by local MCP
@@ -431,7 +431,7 @@ async function installDaemon() {
     scriptPath = pth.join(stableDir, 'jev-mcp.js');
     fs.copyFileSync(__filename, scriptPath);
     fs.chmodSync(scriptPath, 0o755);
-    const pkgSrc = pth.join(__dirname, 'package.json');
+    const pkgSrc = pth.join(__dirname, '..', 'package.json');
     if (fs.existsSync(pkgSrc)) fs.copyFileSync(pkgSrc, pth.join(stableDir, 'package.json'));
   }
   fs.mkdirSync(pth.dirname(plist), { recursive: true });

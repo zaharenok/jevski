@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const drawing = require('../drawing-plan.js');
-const goal = require('../jev-goal.js');
+const drawing = require('../src/core/drawing-plan.js');
+const goal = require('../src/core/jev-goal.js');
 
 test('strict face keeps requested shape, color, size, anchor and expression', () => {
   const input = drawing.parseCommand('Нарисуй большое красное овальное лицо слева, грустное');

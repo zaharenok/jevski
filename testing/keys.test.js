@@ -9,7 +9,7 @@ const path = require('node:path');
 // touches `window` and `console` at load time; __JEV_TEST__ unlocks the pure
 // parsing helpers as window.__jevKeysTestApi.
 function loadGestureModule() {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'jev-gesture.js'), 'utf8');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'jev-gesture.js'), 'utf8');
   const window = { __JEV_TEST__: true };
   const sandbox = { window, console: { log() {}, warn() {}, error() {} } };
   window.window = window;
@@ -107,7 +107,7 @@ test('normalizeKeyAction: every input shape maps to chords', () => {
 });
 
 test('hint host safety: grep-proof — pointer-events none, inert, data-jev-internal', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'jev-gesture.js'), 'utf8');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'jev-gesture.js'), 'utf8');
   assert.ok(/data-jev-internal/.test(src), 'host must carry data-jev-internal');
   assert.ok(/pointer-events:\s*none\s*!important/.test(src), 'host css must be pointer-events:none');
   assert.ok(/host\.inert\s*=\s*true/.test(src), 'host must be inert');
@@ -119,7 +119,7 @@ test('hint host safety: grep-proof — pointer-events none, inert, data-jev-inte
 });
 
 test('snapshot serializer skips [data-jev-internal]: grep-proof', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'jev-snapshot.js'), 'utf8');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'jev-snapshot.js'), 'utf8');
   assert.ok(/closest\('\[aria-hidden="true"\],\[inert\],\[data-jev-internal\]'\)/.test(src),
     'visible() must exclude [data-jev-internal] (actions + text walker)');
   assert.ok(/el\.closest\('\[data-jev-internal\]'\)\)\s*continue/.test(src),

@@ -12,7 +12,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const Q = require('../jev-quadtree.js');
+const Q = require('../src/core/jev-quadtree.js');
 
 // ── 1. subdivideBox ──────────────────────────────────────────────────────
 
@@ -346,7 +346,7 @@ test('cropAndOverlayGrid: throws a clear error in Node (no OffscreenCanvas)', as
 // jev-mcp.js starts a server when required — extract the TOOLS array literal
 // from the source and evaluate it standalone instead.
 function loadMcpTools() {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'jev-mcp.js'), 'utf8');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'mcp', 'jev-mcp.js'), 'utf8');
   const m = src.match(/const TOOLS = \[([\s\S]*?)\n\];/);
   assert.ok(m, 'TOOLS array found in jev-mcp.js');
   return new Function(`return [${m[1]}];`)();
@@ -377,8 +377,8 @@ test('jev-mcp.js TOOLS includes jev_visual_locate with a valid schema', () => {
 });
 
 test('background.js wiring: importScripts, message + MCP cases, function present', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8');
-  assert.ok(/importScripts\([^)]*'jev-quadtree\.js'/.test(src), 'jev-quadtree.js loaded via importScripts');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'background.js'), 'utf8');
+  assert.ok(/importScripts\([^)]*'core\/jev-quadtree\.js'/.test(src), 'jev-quadtree.js loaded via importScripts');
   assert.ok(src.includes('async function visualLocateOnTab'), 'visualLocateOnTab defined');
   assert.ok(src.includes('async function coordinateClickOnTab'), 'coordinateClickOnTab defined');
   assert.ok(src.includes("case 'VISUAL_LOCATE'"), 'runtime message case present');
@@ -388,7 +388,7 @@ test('background.js wiring: importScripts, message + MCP cases, function present
 });
 
 test('jev-mcp.js: command timeout for jev_visual_locate raised', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'jev-mcp.js'), 'utf8');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'mcp', 'jev-mcp.js'), 'utf8');
   assert.ok(/jev_visual_locate[^}]*return 90000/.test(src), '90s timeout for ≤3 vision round-trips');
 });
 

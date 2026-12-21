@@ -84,7 +84,7 @@ function makeEl(opts) {
 }
 
 function runSnapshotInSandbox(elements, elementAtPoint) {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'jev-snapshot.js'), 'utf8');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'jev-snapshot.js'), 'utf8');
   const body = makeEl({ tag: 'BODY', rect: { x: 0, y: 0, w: 1200, h: 800 } });
   const sandbox = {
     window: null,
@@ -164,7 +164,7 @@ test('giant unlabeled cursor:pointer backdrop is not captured as a button', asyn
 });
 
 test('executeAction click does not stall when tab is hidden and rAF is paused', async () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'jev-snapshot.js'), 'utf8');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'jev-snapshot.js'), 'utf8');
   const dispatched = [];
   const btn = makeEl({ tag: 'BUTTON', text: 'Close', rect: { x: 500, y: 400, w: 80, h: 30 } });
   btn.dispatchEvent = ev => { dispatched.push(ev.type); return true; };

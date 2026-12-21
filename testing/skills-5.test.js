@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const learning = require('../jev-skill-learning.js');
+const learning = require('../src/skills/jev-skill-learning.js');
 
 const baseEvent = (overrides = {}) => ({
   domain: 'excalidraw.com',
@@ -13,7 +13,7 @@ const baseEvent = (overrides = {}) => ({
   ...overrides
 });
 
-const { validate } = require('../jev-skills.js');
+const { validate } = require('../src/skills/jev-skills.js');
 
 
 test('propose builds a disabled learned draft from a verified success', () => {

@@ -16,7 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
-const JevSkillsUI = require('../jev-skills-ui.js');
+const JevSkillsUI = require('../src/skills/jev-skills-ui.js');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -324,10 +324,10 @@ test('Skills panel UI works on a local page with mocked request channel', async 
       res.end(TEST_PAGE);
     } else if (url.pathname === '/jev-skills-ui.js') {
       res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
-      res.end(fs.readFileSync(path.join(ROOT, 'jev-skills-ui.js')));
+      res.end(fs.readFileSync(path.join(ROOT, 'src', 'skills', 'jev-skills-ui.js')));
     } else if (url.pathname === '/jev-skills-ui.css') {
       res.writeHead(200, { 'content-type': 'text/css; charset=utf-8' });
-      res.end(fs.readFileSync(path.join(ROOT, 'jev-skills-ui.css')));
+      res.end(fs.readFileSync(path.join(ROOT, 'src', 'skills', 'jev-skills-ui.css')));
     } else {
       res.writeHead(404);
       res.end('not found');

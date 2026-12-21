@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const path = require('node:path');
 
-const IMP = require(path.join(__dirname, '..', 'jev-skill-import.js'));
+const IMP = require(path.join(__dirname, '..', 'src', 'skills', 'jev-skill-import.js'));
 
 const SOURCE_URL = 'https://skills.example.com/catalog/excalidraw/skill.json';
 const LICENSE = 'MIT';
@@ -482,7 +482,7 @@ test('local import never calls the network or executes imported content', async 
 
 
 test('community draft cannot activate or replace the bundled Excalidraw skill', async () => {
-  const core = require('../jev-skills.js');
+  const core = require('../src/skills/jev-skills.js');
   const builtin = ['core/mouse-control', 'core/keyboard', 'tasks/drawing', 'sites/excalidraw']
     .map(dir => core.createRecord(require('../skills/' + dir + '/skill.json'), 'builtin'));
   const {ok, record} = await importSkill(baseSkill({version:'99.0.0'}));

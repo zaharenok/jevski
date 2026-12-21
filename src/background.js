@@ -3,10 +3,10 @@
  * Routes messages, orchestrates TypeSafe + z.ai APIs, manages side panel.
  */
 
-importScripts('site-profiles.js', 'jev-visual.js', 'jev-quadtree.js', 'jev-p12-checks.js', 'drawing-plan.js', 'jev-goal.js', 'jev-benchmark.js', 'jev-task.js', 'jev-scene.js', 'jev-guards.js', 'jev-fastpath.js', 'jev-run-pool.js', 'jev-agent-loop.js', 'jev-workflows.js'); // SITE_PROFILES + matchSiteProfile; JevVisual (VIS-01..03); JevQuadtree (L2 visual grounding); P1.2 checks + submit guard; FAST matchFastCommand; parallel auto-run pool (≤3 tabs + per-tab queue); JevAgentLoop one-call engine; JevWorkflows 1-click saved workflows
+importScripts('core/site-profiles.js', 'core/jev-visual.js', 'core/jev-quadtree.js', 'core/jev-p12-checks.js', 'core/drawing-plan.js', 'core/jev-goal.js', 'core/jev-benchmark.js', 'core/jev-task.js', 'core/jev-scene.js', 'core/jev-guards.js', 'core/jev-fastpath.js', 'core/jev-run-pool.js', 'core/jev-agent-loop.js', 'core/jev-workflows.js'); // SITE_PROFILES + matchSiteProfile; JevVisual (VIS-01..03); JevQuadtree (L2 visual grounding); P1.2 checks + submit guard; FAST matchFastCommand; parallel auto-run pool (≤3 tabs + per-tab queue); JevAgentLoop one-call engine; JevWorkflows 1-click saved workflows
 // Skills modules are authored as separate files; load each independently so a
 // missing module cannot prevent service-worker startup.
-for (const skillModule of ['jev-skills.js', 'jev-skill-store.js', 'jev-skill-import.js', 'jev-skill-learning.js', 'jev-skill-runtime.js']) {
+for (const skillModule of ['skills/jev-skills.js', 'skills/jev-skill-store.js', 'skills/jev-skill-import.js', 'skills/jev-skill-learning.js', 'skills/jev-skill-runtime.js']) {
   try { importScripts(skillModule); }
   catch (err) { console.warn('[BG] skill module not loaded:', skillModule, err?.message || err); }
 }
@@ -1293,7 +1293,7 @@ async function injectMainWorldScript(tabId) {
   try {
     await chrome.scripting.executeScript({
       target: { tabId },
-      files: ['jev-visual.js', 'jev-snapshot.js', 'jev-gesture.js'],
+      files: ['src/core/jev-visual.js', 'src/core/jev-snapshot.js', 'src/core/jev-gesture.js'],
       world: 'MAIN'
     });
     console.log('[BG] MAIN world script injected via chrome.scripting for tab', tabId);
@@ -1324,7 +1324,7 @@ async function ensureContentScript(tabId) {
   try {
     await chrome.scripting.executeScript({
       target: { tabId },
-      files: ['content.js']
+      files: ['src/content.js']
     });
   } catch (e) {
     console.warn('[BG] ensureContentScript failed:', e.message);
