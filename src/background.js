@@ -2294,6 +2294,7 @@ async function executeActionOnTab(tabId, action, prepareStroke) {
   }
   try {
     markControlledTab(tabId).catch(() => {}); // green "working here" marker (v0.2.61)
+    await injectMainWorldScript(tabId);
     return await executeP12Guarded(tabId, action, () => chrome.tabs.sendMessage(tabId, { type: 'EXECUTE_ACTION', action }));
   } catch (err) {
     return { success: false, error: err.message };
@@ -4739,10 +4740,22 @@ function JevLog(tag, msg, data, level = 'info') {
 }
 function JevLogDuration(startedAt) { return Math.round(Date.now() - startedAt); }
 
+// Lightweight hash of visible page text (first 2000 chars) so games/SPAs
+// where URL/title/scroll/action count stay fixed while tiles or text change
+// invalidate both the snapshot cache and the oscillation detector.
+function snapshotTextHash(domSnapshot) {
+  const rawText = String((domSnapshot && domSnapshot.text) || '').slice(0, 2000);
+  let textHash = 0;
+  for (let i = 0; i < rawText.length; i++) {
+    textHash = ((textHash << 5) - textHash + rawText.charCodeAt(i)) | 0;
+  }
+  return textHash;
+}
+
 // Compute a lightweight fingerprint from DOM snapshot
 function computeFingerprint(domSnapshot) {
   if (!domSnapshot) return null;
-  // Use URL + scroll position + element count + page key hash
+  // Use URL + scroll position + element count + page key + text hash
   const pk = domSnapshot.page_key;
   const key = [
     domSnapshot.url,
@@ -4753,7 +4766,8 @@ function computeFingerprint(domSnapshot) {
     pk ? pk[3] : 0,  // scrollY
     pk ? pk[4] : 0,  // innerWidth
     pk ? pk[5] : 0,  // innerHeight
-    domActions(domSnapshot).length
+    domActions(domSnapshot).length,
+    snapshotTextHash(domSnapshot)
   ].join('|');
   // Simple hash
   let hash = 0;
@@ -4769,21 +4783,13 @@ function computeFingerprint(domSnapshot) {
 function computeStateKey(domSnapshot) {
   if (!domSnapshot) return null;
   const pk = domSnapshot.page_key;
-  // Include a lightweight hash of visible page text so games/SPAs (e.g. 2048
-  // where URL/title/action count stay fixed while tiles and score change)
-  // are recognized as making real progress instead of oscillating.
-  const rawText = String(domSnapshot.text || '').slice(0, 2000);
-  let textHash = 0;
-  for (let i = 0; i < rawText.length; i++) {
-    textHash = ((textHash << 5) - textHash + rawText.charCodeAt(i)) | 0;
-  }
   return [
     domSnapshot.url,
     domSnapshot.title,
     pk ? pk[2] : 0,  // scrollX
     pk ? pk[3] : 0,  // scrollY
     domActions(domSnapshot).length,
-    textHash
+    snapshotTextHash(domSnapshot)
   ].join('|');
 }
 
