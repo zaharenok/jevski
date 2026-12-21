@@ -957,6 +957,549 @@
     } catch { /* overlay is cosmetic — never block the action */ }
   }
 
+  async function flashPoint(x, y, kind) {
+    try {
+      __jevCancelScan();
+      const tx = Math.max(4, Math.min(x, innerWidth - 4));
+      const ty = Math.max(4, Math.min(y, innerHeight - 4));
+      const ov = __jevOverlay();
+      __jevEnsureCursor(ov);
+      __jevCursorEl.style.transition = 'transform .12s ease-out';
+      const start = __jevCursorEl._pos || { x: innerWidth / 2, y: innerHeight / 2 };
+      if (__jevReducedMotion()) {
+        if (__jevCursorEl._anim) cancelAnimationFrame(__jevCursorEl._anim);
+        __jevCursorEl.style.transform = 'none';
+        __jevCursorEl.style.left = tx - __jevCursorSize / 2 + 'px';
+        __jevCursorEl.style.top = ty - __jevCursorSize / 2 + 'px';
+      } else {
+        const dx = tx - start.x, dy = ty - start.y;
+        const dist = Math.hypot(dx, dy);
+        const k = dist < 24 ? 0 : Math.min(0.3, 90 / dist);
+        const ctrl = { x: (start.x + tx) / 2 - dy * k, y: (start.y + ty) / 2 + dx * k };
+        await new Promise(res => __jevAnimateArc(__jevCursorEl, start, ctrl, { x: tx, y: ty }, res));
+      }
+      __jevCursorEl._pos = { x: tx, y: ty };
+      if (kind === 'click' || kind === 'click_at') {
+        if (!__jevReducedMotion()) {
+          __jevCursorEl.style.transform = 'scale(.72)';
+          setTimeout(() => { if (__jevCursorEl) __jevCursorEl.style.transform = 'scale(1)'; }, 130);
+          __jevRipple(ov, tx, ty);
+        }
+      }
+      __jevStartScan(__jevCursorEl);
+      await new Promise(res => setTimeout(res, 120));
+    } catch { /* cosmetic */ }
+  }
+
+  // ── v0.3.0: Indented Accessibility Tree + Ref Cache + Iframes ──
+  window.__jevLastAx = null;
+
+  function __jevEnsureCache() {
+    const cache = window.__jevFast ||= { ids: new WeakMap(), nodes: new Map(), next: 1 };
+    for (const [id, el] of cache.nodes) {
+      if (!el || !el.isConnected) cache.nodes.delete(id);
+    }
+    return cache;
+  }
+
+  function __jevAssignRef(el, cache) {
+    if (!cache.ids.has(el)) cache.ids.set(el, cache.next++);
+    const id = cache.ids.get(el);
+    cache.nodes.set(id, el);
+    return id;
+  }
+
+  function __jevClean(s, n = 120) {
+    return String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
+  }
+
+  function __jevIsVisibleEl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.closest?.('#__jev-overlay, #__jev-hint-host, #__jev-annotate-layer, [aria-hidden="true"], [inert], [data-jev-internal]')) return false;
+    try {
+      if (typeof el.checkVisibility === 'function') {
+        return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+      }
+    } catch {}
+    const st = getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 || r.height > 0;
+  }
+
+  const __JEV_LANDMARK_TAGS = new Set(['HEADER','NAV','MAIN','ASIDE','FOOTER','SECTION','ARTICLE','FORM','DIALOG','TABLE','UL','OL','FIELDSET']);
+  const __JEV_HEADING_TAGS = new Set(['H1','H2','H3','H4','H5','H6']);
+  const __JEV_INTERACTIVE_TAGS = new Set(['A','BUTTON','INPUT','TEXTAREA','SELECT','SUMMARY','OPTION']);
+  const __JEV_INTERACTIVE_ROLES = new Set([
+    'button','link','textbox','searchbox','combobox','checkbox','radio','switch',
+    'tab','menuitem','menuitemcheckbox','menuitemradio','option','slider','spinbutton','listbox'
+  ]);
+  const __JEV_STRUCTURAL_ROLES = new Set([
+    'banner','navigation','main','complementary','contentinfo','region','article',
+    'form','dialog','alertdialog','search','tablist','tabpanel','menu','menubar',
+    'list','listitem','table','rowgroup','row','grid','tree','toolbar','alert','status','heading'
+  ]);
+
+  function __jevInferRole(el) {
+    const explicit = (el.getAttribute?.('role') || '').trim().toLowerCase().split(/\s+/)[0];
+    if (explicit) return explicit;
+    const tag = el.tagName;
+    if (tag === 'A' && el.hasAttribute('href')) return 'link';
+    if (tag === 'BUTTON') return 'button';
+    if (tag === 'SUMMARY') return 'button';
+    if (tag === 'TEXTAREA') return 'textbox';
+    if (tag === 'SELECT') return 'combobox';
+    if (tag === 'INPUT') {
+      const t = (el.type || 'text').toLowerCase();
+      if (t === 'hidden') return null;
+      if (t === 'checkbox') return 'checkbox';
+      if (t === 'radio') return 'radio';
+      if (t === 'range') return 'slider';
+      if (t === 'number') return 'spinbutton';
+      if (t === 'search') return 'searchbox';
+      if (t === 'submit' || t === 'button' || t === 'reset' || t === 'image') return 'button';
+      if (t === 'file') return 'file';
+      return 'textbox';
+    }
+    if (el.isContentEditable && el.getAttribute?.('contenteditable') !== 'false') return 'textbox';
+    if (__JEV_HEADING_TAGS.has(tag)) return 'heading';
+    if (tag === 'HEADER') return 'banner';
+    if (tag === 'NAV') return 'navigation';
+    if (tag === 'MAIN') return 'main';
+    if (tag === 'ASIDE') return 'complementary';
+    if (tag === 'FOOTER') return 'contentinfo';
+    if (tag === 'FORM') return 'form';
+    if (tag === 'DIALOG') return 'dialog';
+    if (tag === 'SECTION') return (el.getAttribute('aria-label') || el.getAttribute('aria-labelledby')) ? 'region' : null;
+    if (tag === 'ARTICLE') return 'article';
+    if (tag === 'UL' || tag === 'OL') return 'list';
+    if (tag === 'LI') return 'listitem';
+    if (tag === 'TABLE') return 'table';
+    if (tag === 'TR') return 'row';
+    if (tag === 'TH') return 'columnheader';
+    if (tag === 'TD') return 'cell';
+    if (tag === 'IMG' && (el.getAttribute('alt') || '').trim()) return 'img';
+    return null;
+  }
+
+  function __jevIsInteractive(el, role) {
+    if (__JEV_INTERACTIVE_TAGS.has(el.tagName)) {
+      if (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'hidden') return false;
+      if (el.tagName === 'A' && !el.hasAttribute('href') && !el.onclick && !el.getAttribute('role')) return false;
+      return true;
+    }
+    if (role && __JEV_INTERACTIVE_ROLES.has(role)) return true;
+    if (el.isContentEditable && el.getAttribute?.('contenteditable') !== 'false') return true;
+    const ti = el.getAttribute?.('tabindex');
+    if (ti !== null && ti !== undefined && ti !== '' && parseInt(ti, 10) >= 0) return true;
+    if (el.hasAttribute?.('onclick')) return true;
+    return false;
+  }
+
+  function __jevAccName(el, doc = document) {
+    const aria = el.getAttribute?.('aria-label');
+    if (aria) return __jevClean(aria, 100);
+    const labelledBy = el.getAttribute?.('aria-labelledby');
+    if (labelledBy) {
+      const txt = labelledBy.split(/\s+/).map(id => doc.getElementById?.(id)?.textContent || '').join(' ');
+      if (__jevClean(txt)) return __jevClean(txt, 100);
+    }
+    if (el.id && doc.querySelector) {
+      try {
+        const lbl = doc.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+        if (lbl) {
+          const lt = __jevClean(lbl.textContent, 100);
+          if (lt) return lt;
+        }
+      } catch {}
+    }
+    const parentLabel = el.closest?.('label');
+    if (parentLabel && parentLabel !== el) {
+      const lt = __jevClean(parentLabel.textContent, 100);
+      if (lt) return lt;
+    }
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      const t = (el.type || '').toLowerCase();
+      if (['button','submit','reset'].includes(t) && el.value) return __jevClean(el.value, 80);
+      if (el.placeholder) return __jevClean(el.placeholder, 80);
+      if (el.title) return __jevClean(el.title, 80);
+      if (el.name) return __jevClean(el.name, 60);
+      return '';
+    }
+    if (el.tagName === 'IMG') return __jevClean(el.alt || el.title || '', 80);
+    const title = el.getAttribute?.('title');
+    const inner = __jevClean(el.innerText || el.textContent || '', 120);
+    return inner || __jevClean(title, 80);
+  }
+
+  function __jevNodeAttrs(el, role) {
+    const parts = [];
+    if (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password') {
+      if (el.value) parts.push('value="***"');
+    } else if (['INPUT','TEXTAREA','SELECT'].includes(el.tagName) && !['checkbox','radio','button','submit','reset','file'].includes((el.type || '').toLowerCase())) {
+      const v = __jevClean(el.value, 60);
+      if (v) parts.push(`value="${v.replace(/"/g, "'")}"`);
+      if (el.placeholder && !v) parts.push(`placeholder="${__jevClean(el.placeholder, 40).replace(/"/g, "'")}"`);
+    }
+    if (el.checked === true || el.getAttribute?.('aria-checked') === 'true') parts.push('checked');
+    if (el.selected === true || el.getAttribute?.('aria-selected') === 'true') parts.push('selected');
+    if (el.disabled || el.getAttribute?.('aria-disabled') === 'true') parts.push('disabled');
+    if (el.required || el.getAttribute?.('aria-required') === 'true') parts.push('required');
+    if (el.readOnly || el.getAttribute?.('aria-readonly') === 'true') parts.push('readonly');
+    const exp = el.getAttribute?.('aria-expanded');
+    if (exp === 'true') parts.push('expanded');
+    if (exp === 'false') parts.push('collapsed');
+    if (role === 'heading') {
+      const m = el.tagName.match(/^H([1-6])$/);
+      const lvl = m ? m[1] : el.getAttribute?.('aria-level');
+      if (lvl) parts.push(`level=${lvl}`);
+    }
+    if (el.tagName === 'A' && el.hasAttribute('href')) {
+      const raw = el.getAttribute('href') || '';
+      if (raw && raw !== '#' && !/^javascript:/i.test(raw)) {
+        const hrefShort = raw.length > 90 ? raw.slice(0, 87) + '...' : raw;
+        parts.push(`href="${hrefShort}"`);
+      }
+    }
+    return parts.length ? ' ' + parts.join(' ') : '';
+  }
+
+  function __jevBuildAxTree(options = {}) {
+    if (options.visual !== false) __jevShowCursorAt((innerWidth || 800) / 2, (innerHeight || 600) / 2);
+    const cache = __jevEnsureCache();
+    const maxNodes = options.maxNodes || 1200;
+    const maxLines = options.maxLines || 600;
+    const lines = [];
+    const refs = [];
+    let iframeCount = 0;
+    let visited = 0;
+
+    function walk(node, depth, doc, framePrefix) {
+      if (!node || lines.length >= maxLines || visited >= maxNodes) return;
+      if (node.nodeType === 3) {
+        const txt = __jevClean(node.textContent, 140);
+        if (txt && txt.length >= 2) {
+          const pad = '  '.repeat(Math.min(depth, 10));
+          // Avoid emitting raw text right inside an already-named interactive node at depth+1
+          lines.push(`${pad}text "${txt.replace(/"/g, "'")}"`);
+        }
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (['SCRIPT','STYLE','NOSCRIPT','META','LINK','SVG','PATH','DEFS','TITLE','TEMPLATE'].includes(node.tagName)) return;
+      if (node.id === '__jev-overlay' || node.id === '__jev-hint-host' || node.id === '__jev-annotate-layer') return;
+      if (!__jevIsVisibleEl(node)) return;
+      visited++;
+
+      // Inline same-origin iframe stitching
+      if (node.tagName === 'IFRAME') {
+        const pad = '  '.repeat(Math.min(depth, 10));
+        const title = __jevClean(node.title || node.name || node.src || 'iframe', 80);
+        try {
+          const fdoc = node.contentDocument;
+          if (fdoc && fdoc.body) {
+            iframeCount++;
+            lines.push(`${pad}- iframe "${title}" [same-origin]`);
+            walk(fdoc.body, depth + 1, fdoc, `f${iframeCount}`);
+            return;
+          }
+        } catch {}
+        const refId = __jevAssignRef(node, cache);
+        lines.push(`${pad}- iframe "${title}" [cross-origin] [ref=e${refId}]`);
+        refs.push({ ref: `e${refId}`, id: refId, role: 'iframe', name: title });
+        return;
+      }
+
+      const role = __jevInferRole(node);
+      const interactive = __jevIsInteractive(node, role);
+      const isStructural = role && __JEV_STRUCTURAL_ROLES.has(role);
+      const pad = '  '.repeat(Math.min(depth, 10));
+
+      if (interactive) {
+        const refId = __jevAssignRef(node, cache);
+        const name = __jevAccName(node, doc);
+        const r = node.getBoundingClientRect();
+        const roleLabel = role || node.tagName.toLowerCase();
+        const attrs = __jevNodeAttrs(node, roleLabel);
+        const namePart = name ? ` "${name.replace(/"/g, "'")}"` : '';
+        lines.push(`${pad}- ${roleLabel}${namePart}${attrs} [ref=e${refId}]`);
+        refs.push({
+          ref: `e${refId}`,
+          id: refId,
+          role: roleLabel,
+          name,
+          tag: node.tagName.toLowerCase(),
+          href: node.tagName === 'A' ? (node.href || null) : null,
+          value: ['INPUT','TEXTAREA','SELECT'].includes(node.tagName) ? String(node.value ?? '').slice(0, 80) : undefined,
+          rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
+          ...(framePrefix ? { frame: framePrefix } : {})
+        });
+        // Still descend into container-like interactive widgets (e.g. menu, list)
+        if (['menu','menubar','listbox','tablist','toolbar'].includes(roleLabel)) {
+          for (const ch of node.children || []) walk(ch, depth + 1, doc, framePrefix);
+        }
+        return;
+      }
+
+      if (isStructural) {
+        const name = (role === 'heading' || role === 'img' || role === 'alert' || role === 'status')
+          ? __jevAccName(node, doc)
+          : __jevClean(node.getAttribute?.('aria-label') || '', 80);
+        const attrs = __jevNodeAttrs(node, role);
+        const namePart = name ? ` "${name.replace(/"/g, "'")}"` : '';
+        lines.push(`${pad}- ${role}${namePart}${attrs}`);
+        if (role === 'heading' || role === 'img') return; // already captured text
+        for (const ch of node.childNodes || []) {
+          if (ch.nodeType === 3 && role === 'listitem' && node.children.length > 0) continue;
+          walk(ch, depth + 1, doc, framePrefix);
+        }
+        return;
+      }
+
+      // Transparent wrapper — pass children through at the same depth
+      for (const ch of node.childNodes || []) {
+        walk(ch, depth, doc, framePrefix);
+      }
+    }
+
+    if (document.body) {
+      walk(document.body, 0, document, null);
+    }
+
+    const header = `Page: ${location.href}\nTitle: ${document.title}\nViewport: ${innerWidth}x${innerHeight} | Scroll: ${Math.round(window.scrollY)}/${document.documentElement.scrollHeight}`;
+    const tree = header + '\n' + lines.join('\n');
+    const snap = {
+      url: location.href,
+      title: document.title,
+      tree,
+      lines,
+      refs,
+      refsCount: refs.length,
+      iframeCount,
+      scroll: { y: Math.round(window.scrollY), max: document.documentElement.scrollHeight, h: innerHeight },
+      ts: Date.now()
+    };
+    return snap;
+  }
+
+  function __jevDiffAx(prev, curr, detail = 'full') {
+    if (detail === 'none') return null;
+    if (!prev) {
+      if (detail === 'summary') return { initial: true, lines: (curr.lines || []).length, refs: curr.refsCount };
+      return curr.tree;
+    }
+    const urlChanged = prev.url !== curr.url;
+    const titleChanged = prev.title !== curr.title;
+    const oldSet = new Map();
+    const newSet = new Map();
+    for (const l of (prev.lines || [])) oldSet.set(l, (oldSet.get(l) || 0) + 1);
+    for (const l of (curr.lines || [])) newSet.set(l, (newSet.get(l) || 0) + 1);
+    const added = [];
+    const removed = [];
+    for (const [l, c] of newSet) {
+      const oc = oldSet.get(l) || 0;
+      for (let i = 0; i < c - oc; i++) added.push(l);
+    }
+    for (const [l, c] of oldSet) {
+      const nc = newSet.get(l) || 0;
+      for (let i = 0; i < c - nc; i++) removed.push(l);
+    }
+    if (detail === 'summary') {
+      return {
+        urlChanged,
+        titleChanged,
+        added: added.length,
+        removed: removed.length,
+        url: curr.url,
+        refsCount: curr.refsCount
+      };
+    }
+    const parts = [];
+    if (urlChanged) parts.push(`URL: ${prev.url} -> ${curr.url}`);
+    if (titleChanged) parts.push(`Title: ${prev.title} -> ${curr.title}`);
+    if (!urlChanged && !titleChanged && added.length === 0 && removed.length === 0) {
+      return '(no changes)';
+    }
+    for (const r of removed) parts.push(`- ${r}`);
+    for (const a of added) parts.push(`+ ${a}`);
+    let out = parts.join('\n');
+    if (typeof detail === 'number' && detail > 0 && out.length > detail) {
+      out = out.slice(0, detail) + `\n... (truncated, ${out.length} total chars)`;
+    }
+    return out;
+  }
+
+  function __jevReadPage(options = {}) {
+    const format = options.format || 'markdown';
+    const root = options.selector ? document.querySelector(options.selector) : document.body;
+    if (!root) return { ok: false, error: options.selector ? `Selector not found: ${options.selector}` : 'No body' };
+    const viewportOnly = !!options.viewportOnly;
+    const includeLinks = options.includeLinks !== false;
+    const includeImages = !!options.includeImages;
+    const inViewport = (el) => {
+      if (!viewportOnly) return true;
+      const r = el.getBoundingClientRect();
+      return r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+    };
+
+    if (format === 'links') {
+      const links = [];
+      const seen = new Set();
+      for (const a of root.querySelectorAll('a[href]')) {
+        if (!__jevIsVisibleEl(a) || !inViewport(a)) continue;
+        const href = a.href;
+        if (!href || seen.has(href)) continue;
+        seen.add(href);
+        links.push({ text: __jevClean(a.innerText || a.getAttribute('aria-label') || '', 120), href });
+      }
+      return { ok: true, format, url: location.href, title: document.title, count: links.length, links };
+    }
+
+    if (format === 'text') {
+      const text = viewportOnly
+        ? Array.from(root.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,td,th,a,button,span'))
+            .filter(el => __jevIsVisibleEl(el) && inViewport(el) && el.children.length === 0)
+            .map(el => __jevClean(el.textContent, 500)).filter(Boolean).join('\n')
+        : (root.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
+      return { ok: true, format, url: location.href, title: document.title, content: text };
+    }
+
+    // markdown
+    const chunks = [];
+    const walkMd = (node) => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        const t = node.textContent.replace(/\s+/g, ' ');
+        if (t.trim()) chunks.push(t);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const tag = node.tagName;
+      if (['SCRIPT','STYLE','NOSCRIPT','SVG','TEMPLATE','IFRAME'].includes(tag)) return;
+      if (!__jevIsVisibleEl(node)) return;
+      if (viewportOnly && ['P','H1','H2','H3','H4','H5','H6','LI','SECTION','ARTICLE','DIV'].includes(tag) && !inViewport(node)) {
+        const r = node.getBoundingClientRect();
+        if (r.bottom <= 0 || r.top >= innerHeight) return;
+      }
+      if (/^H[1-6]$/.test(tag)) {
+        const lvl = parseInt(tag[1], 10);
+        chunks.push('\n' + '#'.repeat(lvl) + ' ' + __jevClean(node.innerText, 300) + '\n');
+        return;
+      }
+      if (tag === 'A' && node.hasAttribute('href') && includeLinks) {
+        const txt = __jevClean(node.innerText || node.getAttribute('aria-label') || '', 200);
+        const href = node.href;
+        if (txt && href && !/^javascript:/i.test(href)) { chunks.push(`[${txt}](${href})`); return; }
+      }
+      if (tag === 'IMG' && includeImages) {
+        const alt = __jevClean(node.alt || '', 120);
+        const src = node.currentSrc || node.src || '';
+        if (src) chunks.push(`![${alt}](${src})`);
+        return;
+      }
+      if (tag === 'LI') { chunks.push('\n- '); for (const c of node.childNodes) walkMd(c); return; }
+      if (tag === 'BR') { chunks.push('\n'); return; }
+      if (['P','DIV','SECTION','ARTICLE','BLOCKQUOTE','PRE','TR'].includes(tag)) {
+        chunks.push('\n');
+        for (const c of node.childNodes) walkMd(c);
+        chunks.push('\n');
+        return;
+      }
+      for (const c of node.childNodes) walkMd(c);
+    };
+    walkMd(root);
+    const md = chunks.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    return { ok: true, format: 'markdown', url: location.href, title: document.title, content: md };
+  }
+
+  function __jevGrepPage(options = {}) {
+    const pattern = String(options.pattern || '');
+    const over = options.over === 'content' ? 'content' : 'ax';
+    const limit = Math.min(Math.max(Number(options.limit) || 50, 1), 500);
+    let re;
+    try { re = new RegExp(pattern, 'i'); }
+    catch (e) { return { ok: false, error: 'Invalid regex: ' + e.message }; }
+
+    let sourceLines;
+    if (over === 'ax') {
+      const snap = __jevBuildAxTree({ visual: false });
+      window.__jevLastAx = snap;
+      sourceLines = snap.lines || [];
+    } else {
+      sourceLines = (document.body?.innerText || '').split('\n').map(l => l.trim()).filter(Boolean);
+    }
+    const matches = [];
+    for (let i = 0; i < sourceLines.length; i++) {
+      if (re.test(sourceLines[i])) {
+        matches.push(sourceLines[i]);
+        if (matches.length >= limit) break;
+      }
+    }
+    return { ok: true, over, pattern, count: matches.length, matches, url: location.href };
+  }
+
+  function __jevSetAnnotateOverlay(enabled) {
+    const existing = document.getElementById('__jev-annotate-layer');
+    if (existing) existing.remove();
+    if (!enabled) return 0;
+    const snap = __jevBuildAxTree({ visual: false });
+    window.__jevLastAx = snap;
+    const layer = document.createElement('div');
+    layer.id = '__jev-annotate-layer';
+    layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483645;font-family:monospace;';
+    let count = 0;
+    for (const ref of snap.refs) {
+      const r = ref.rect;
+      if (!r || r.w <= 0 || r.h <= 0) continue;
+      if (r.y + r.h < 0 || r.y > innerHeight || r.x + r.w < 0 || r.x > innerWidth) continue;
+      const badge = document.createElement('div');
+      badge.textContent = ref.ref;
+      badge.style.cssText = `position:fixed;left:${Math.max(0, Math.min(r.x, innerWidth - 40))}px;top:${Math.max(0, Math.min(r.y, innerHeight - 18))}px;` +
+        'background:#00ff41;color:#0a0a0a;font-size:10px;font-weight:700;padding:1px 4px;border-radius:3px;' +
+        'border:1px solid #0a0a0a;line-height:1.2;box-shadow:0 1px 3px rgba(0,0,0,.6);';
+      layer.appendChild(badge);
+      const box = document.createElement('div');
+      box.style.cssText = `position:fixed;left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px;` +
+        'border:1px solid rgba(0,255,65,.55);border-radius:2px;';
+      layer.appendChild(box);
+      count++;
+      if (count >= 120) break;
+    }
+    document.documentElement.appendChild(layer);
+    return count;
+  }
+
+  function __jevParseRef(refOrNode) {
+    if (typeof refOrNode === 'number') return refOrNode;
+    if (typeof refOrNode === 'string') {
+      const m = refOrNode.trim().match(/^e?(\d+)$/i);
+      if (m) return parseInt(m[1], 10);
+    }
+    return null;
+  }
+
+  function __jevDispatchKeyCombo(target, combo) {
+    const parts = String(combo || '').split('+').map(s => s.trim()).filter(Boolean);
+    if (!parts.length) return;
+    const key = parts.pop();
+    const mods = {
+      ctrlKey: parts.some(p => /^(ctrl|control)$/i.test(p)),
+      shiftKey: parts.some(p => /^shift$/i.test(p)),
+      altKey: parts.some(p => /^(alt|option)$/i.test(p)),
+      metaKey: parts.some(p => /^(meta|cmd|command)$/i.test(p))
+    };
+    const keyCodeMap = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, ' ': 32, Space: 32 };
+    const code = key === ' ' ? 'Space' : (key.length === 1 ? 'Key' + key.toUpperCase() : key);
+    const kc = keyCodeMap[key] || (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
+    const evInit = { key: key === 'Space' ? ' ' : key, code, keyCode: kc, which: kc, bubbles: true, cancelable: true, ...mods };
+    target.dispatchEvent(new KeyboardEvent('keydown', evInit));
+    if (key.length === 1 || key === 'Enter' || key === ' ') target.dispatchEvent(new KeyboardEvent('keypress', evInit));
+    target.dispatchEvent(new KeyboardEvent('keyup', evInit));
+    if (key === 'Enter' && target.form && !mods.ctrlKey && !mods.shiftKey && !mods.metaKey) {
+      try { if (typeof target.form.requestSubmit === 'function') target.form.requestSubmit(); } catch {}
+    }
+  }
+
   // ── Canvas bounds (P0.1) ──
   // Visible canvas rect + panels overlapping it + the largest unobscured
   // working rect inside the canvas (all CSS px, viewport-relative).
@@ -1658,16 +2201,120 @@
     if (action.kind === 'gesture') return runGesture(action);
     // Batch gesture: whole scene (multi-stroke) in one call, also nodeless
     if (action.kind === 'gestures') return runGestureBatch(action);
-    const cache = window.__jevFast;
-    if (!cache) return { success: false, error: 'Snapshot cache not initialized' };
+    // Normalize ref -> node ID ("e12" or 12)
+    if (action.node == null && action.ref != null) {
+      const parsed = __jevParseRef(action.ref);
+      if (parsed != null) action = { ...action, node: parsed };
+    }
+    if (action.toNode == null && action.targetRef != null) {
+      const parsed = __jevParseRef(action.targetRef);
+      if (parsed != null) action = { ...action, toNode: parsed };
+    }
+    // Batch fill: action.kind === 'fill' && Array.isArray(action.fields)
+    if (action.kind === 'fill' && Array.isArray(action.fields)) {
+      const filled = [];
+      for (const f of action.fields) {
+        const fr = await executeAction({ kind: 'fill', ref: f.ref, node: f.node, value: f.value, clear: f.clear !== false, submit: !!f.submit });
+        if (!fr.success) return { success: false, error: `Field ${f.ref || f.node}: ${fr.error}`, filled };
+        filled.push(f.ref || `e${f.node}`);
+      }
+      return { success: true, result: 'filled_batch', filled };
+    }
+    // Coordinate fallback actions (*_at) — all animate the flying green cursor!
+    if (action.kind === 'click_at' || action.kind === 'hover_at' || action.kind === 'type_at') {
+      const x = Number(action.x), y = Number(action.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return { success: false, error: 'x and y coordinates required' };
+      const target = document.elementFromPoint(x, y) || document.body;
+      await flashPoint(x, y, action.kind);
+      if (action.kind === 'hover_at') {
+        target.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, clientX: x, clientY: y }));
+        target.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: x, clientY: y }));
+        target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: x, clientY: y }));
+        target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y }));
+        return { success: true, result: 'hovered_at', x, y };
+      }
+      const count = Number(action.clickCount) || 1;
+      const button = action.button === 'right' ? 2 : action.button === 'middle' ? 1 : 0;
+      for (let i = 0; i < count; i++) {
+        target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: x, clientY: y, button }));
+        target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: x, clientY: y, button }));
+        target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: x, clientY: y, button }));
+        target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: x, clientY: y, button }));
+        target.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: x, clientY: y, button, detail: i + 1 }));
+      }
+      if (action.kind === 'type_at') {
+        try { target.focus?.(); } catch {}
+        document.execCommand('insertText', false, String(action.text || action.value || ''));
+        return { success: true, result: 'typed_at', x, y };
+      }
+      return { success: true, result: 'clicked_at', x, y };
+    }
+    if (action.kind === 'drag_at') {
+      const sx = Number(action.startX), sy = Number(action.startY), ex = Number(action.endX), ey = Number(action.endY);
+      if (![sx, sy, ex, ey].every(Number.isFinite)) return { success: false, error: 'startX/startY/endX/endY required' };
+      const ext = window.__jevActionExt;
+      if (ext && ext.executeDrag) return ext.executeDrag({ from: { x: sx, y: sy }, to: { x: ex, y: ey }, mode: action.mode || 'mouse' });
+      await flashPoint(sx, sy, 'hover');
+      const src = document.elementFromPoint(sx, sy) || document.body;
+      src.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: sx, clientY: sy }));
+      await flashPoint(ex, ey, 'click');
+      const dst = document.elementFromPoint(ex, ey) || document.body;
+      dst.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: ex, clientY: ey }));
+      dst.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: ex, clientY: ey }));
+      return { success: true, result: 'dragged_at' };
+    }
+    // press (key/combo) — nodeless or on ref
+    if (action.kind === 'press') {
+      const key = action.key || action.combo;
+      if (!key) return { success: false, error: 'key required for kind:press' };
+      let target = document.activeElement || document.body;
+      if (action.node != null) {
+        const c = window.__jevFast;
+        const n = c?.nodes.get(action.node);
+        if (n && n.isConnected) { target = n; n.focus?.(); }
+      }
+      __jevDispatchKeyCombo(target, key);
+      return { success: true, result: 'pressed', key };
+    }
+    // type (into focused element, or ref if given)
+    if (action.kind === 'type' && action.node == null) {
+      const el = document.activeElement || document.body;
+      const txt = String(action.text ?? action.value ?? '');
+      if (el.isContentEditable) {
+        document.execCommand('insertText', false, txt);
+      } else if ('value' in el) {
+        el.value = (el.value || '') + txt;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      } else {
+        document.execCommand('insertText', false, txt);
+      }
+      return { success: true, result: 'typed' };
+    }
     // Scroll is nodeless — must not require an element lookup
     if (action.kind === 'scroll') {
       // Park the green cursor mid-viewport — it starts reading the new content (v0.2.63)
       __jevShowCursorAt((innerWidth || 800) * 0.62, (innerHeight || 600) * 0.42);
-      const d = action.delta || Number(action.value) || 560;
-      window.scrollBy(0, d);
-      return { success: true, result: 'scrolled', y: window.scrollY, max: document.documentElement.scrollHeight };
+      let dx = 0, dy = 0;
+      if (action.direction) {
+        const notches = Number(action.amount) || 3;
+        const step = Math.round(notches * 180);
+        if (action.direction === 'down') dy = step;
+        else if (action.direction === 'up') dy = -step;
+        else if (action.direction === 'right') dx = step;
+        else if (action.direction === 'left') dx = -step;
+      } else {
+        dy = action.delta || Number(action.value) || 560;
+      }
+      if (action.node != null && window.__jevFast?.nodes.get(action.node)?.isConnected) {
+        window.__jevFast.nodes.get(action.node).scrollBy(dx, dy);
+      } else {
+        window.scrollBy(dx, dy);
+      }
+      return { success: true, result: 'scrolled', x: window.scrollX, y: window.scrollY, max: document.documentElement.scrollHeight };
     }
+    const cache = window.__jevFast;
+    if (!cache) return { success: false, error: 'Snapshot cache not initialized' };
     const node = cache.nodes.get(action.node);
     if (!node || !node.isConnected) return { success: false, error: 'Element not found or disconnected' };
     try {
@@ -1675,6 +2322,45 @@
       // clicks/fills are unmistakably visible before navigation; background
       // tabs return in 0ms (document.hidden short-circuit inside flashTarget).
       await flashTarget(node, action.kind);
+      if (action.kind === 'hover') {
+        const r = node.getBoundingClientRect();
+        const x = r.x + r.width / 2, y = r.y + r.height / 2;
+        node.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, clientX: x, clientY: y }));
+        node.dispatchEvent(new PointerEvent('pointerenter', { bubbles: false, clientX: x, clientY: y }));
+        node.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, clientX: x, clientY: y }));
+        node.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false, clientX: x, clientY: y }));
+        node.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y }));
+        return { success: true, result: 'hovered' };
+      }
+      if (action.kind === 'focus') {
+        node.focus?.();
+        return { success: true, result: 'focused' };
+      }
+      if (action.kind === 'check' || action.kind === 'uncheck') {
+        const want = action.kind === 'check';
+        const isChecked = node.checked === true || node.getAttribute?.('aria-checked') === 'true';
+        if (isChecked !== want) {
+          node.click();
+          if (node.type === 'checkbox' && node.checked !== want) {
+            node.checked = want;
+            node.dispatchEvent(new Event('input', { bubbles: true }));
+            node.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }
+        return { success: true, result: want ? 'checked' : 'unchecked' };
+      }
+      if (action.kind === 'type') {
+        node.focus?.();
+        const txt = String(action.text ?? action.value ?? '');
+        if (node.isContentEditable) {
+          document.execCommand('insertText', false, txt);
+        } else {
+          node.value = (node.value || '') + txt;
+          node.dispatchEvent(new Event('input', { bubbles: true }));
+          node.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        return { success: true, result: 'typed' };
+      }
       if (action.kind === 'click') {
         const r = node.getBoundingClientRect();
         const x = r.x + r.width / 2, y = r.y + r.height / 2;
@@ -1799,6 +2485,12 @@
   window.__jevCanvasBounds = __jevCanvasBounds;
   window.__jevCanvasPoint = __jevCanvasPoint;
   window.__jevSampleScanPath = __jevSampleScanPath; // exposed for tests (FIX-13)
+  // v0.3.0 BrowserOS-class precision helpers
+  window.__jevBuildAxTree = __jevBuildAxTree;
+  window.__jevDiffAx = __jevDiffAx;
+  window.__jevReadPage = __jevReadPage;
+  window.__jevGrepPage = __jevGrepPage;
+  window.__jevSetAnnotateOverlay = __jevSetAnnotateOverlay;
 
   // ── Listen for postMessage requests from isolated content script ──
   window.addEventListener('message', (event) => {

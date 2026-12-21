@@ -15,7 +15,7 @@ Jevski: Open-Source AI Browser Agent
 ## Short description (EN, 130/132)
 
 ```
-Unleashed open-source Skydive alternative for Chrome. Voice, DOM and vision, Ollama, background tabs, and 27 MCP tools for Claude.
+Open-source Skydive alternative for Chrome. Voice, DOM and vision, Ollama, background tabs, and 34 MCP tools for Claude & Cursor.
 ```
 
 ## Full description (EN)
@@ -49,7 +49,7 @@ OPTIONAL MCP SERVER FOR CLAUDE, CURSOR, AND CODEX
 If you want your coding agent to drive your logged-in Chrome browser, run:
 npx -y jevski-mcp
 
-That gives Claude Desktop, Claude Code, Cursor, Windsurf, VS Code, or Codex 27 browser tools (tabs, DOM snapshot, click, fill, select, scroll, batch gestures, 2x2 visual locate, scraping, and full autonomous runs). It works on localhost or across your own machines over Tailscale. You do not need MCP to use Jevski from Chrome's side panel.
+That gives Claude Desktop, Claude Code, Cursor, Windsurf, VS Code, or Codex 34 browser tools: indented accessibility snapshots with inline iframes, unified act with automatic diff, grep over the tree or page text, markdown/text/link reading, navigate, annotated screenshots, tabs, batch gestures, 2x2 visual locate, scraping, and full autonomous runs. It works on localhost or across your own machines over Tailscale. You do not need MCP to use Jevski from Chrome's side panel.
 
 OPEN SOURCE
 Plain JavaScript (Chrome MV3), MIT license, no bundler, and no hidden telemetry. Read the full source at github.com/zaharenok/jevski.
@@ -68,7 +68,7 @@ Jevski: Open-Source AI-агент браузера
 ## Короткое описание (RU, 128/132)
 
 ```
-Открытый аналог Skydive для Chrome: голос, быстрый DOM и vision, локальный Ollama, фоновые вкладки и 27 MCP-инструментов Claude.
+Открытый аналог Skydive для Chrome: голос, быстрый DOM и vision, локальный Ollama, фоновые вкладки и 34 MCP-инструмента Claude.
 ```
 
 ## Полное описание (RU)
@@ -102,7 +102,7 @@ MCP-СЕРВЕР ДЛЯ CLAUDE, CURSOR И CODEX (ПО ЖЕЛАНИЮ)
 Чтобы твой AI-агент мог управлять настоящим Chrome с открытыми сессиями, запусти:
 npx -y jevski-mcp
 
-Claude Desktop, Claude Code, Cursor, Windsurf, VS Code и Codex получают 27 инструментов браузера: вкладки, снимок DOM, клик, ввод, выбор, скролл, пакетные жесты, визуальный поиск по сетке 2x2, сбор данных и автономные задачи. Работает на localhost и через Tailscale. Для обычной работы в сайдпанели MCP не нужен.
+Claude Desktop, Claude Code, Cursor, Windsurf, VS Code и Codex получают 34 инструмента браузера: дерево доступности с inline iframe, единое действие с автоматическим diff, поиск grep по дереву или тексту, чтение в markdown/text/links, навигацию, скриншоты с разметкой [eN], вкладки, пакетные жесты, визуальный поиск по сетке 2x2, сбор данных и автономные задачи. Работает на localhost и через Tailscale. Для обычной работы в сайдпанели MCP не нужен.
 
 ОТКРЫТЫЙ КОД
 Чистый JavaScript (Chrome MV3), лицензия MIT, без сборщиков и скрытой телеметрии. Весь код открыт на github.com/zaharenok/jevski.
@@ -113,7 +113,7 @@ Claude Desktop, Claude Code, Cursor, Windsurf, VS Code и Codex получают
 ## GitHub / Reddit / Product Hunt Tagline
 
 - **One-liner:** `Jevski: the unleashed open-source Skydive alternative to control your browser`
-- **Short pitch:** `Sandboxed Chrome MV3 extension for Mac, Windows, and Linux (works in the EU, UK, and worldwide): DOM-first speed, 2x2 visual grounding, background tabs without stealing your mouse, voice, Ollama or BYOK, Dry-Run mode, Esc x2 stop, and 27 MCP tools.`
+- **Short pitch:** `Sandboxed Chrome MV3 extension for Mac, Windows, and Linux (works in the EU, UK, and worldwide): DOM-first speed, 2x2 visual grounding, background tabs without stealing your mouse, voice, Ollama or BYOK, Dry-Run mode, Esc x2 stop, and 34 MCP tools.`
 
 ---
 

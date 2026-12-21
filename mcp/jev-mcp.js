@@ -336,6 +336,14 @@ const server = http.createServer(handleHttp);
 
 // ── MCP Protocol (stdio) ──
 const TOOLS = [
+  // v0.3.0 primary precision pipeline: snapshot (indented AX tree + inline iframes) → act (flying green cursor + auto diff)
+  { name: 'jev_snapshot', description: 'Capture the page as an indented accessibility tree with inline same-origin iframes. Each actionable element carries [ref=eN] for jev_act. Parks the green cursor on the page. Start the loop here: jev_snapshot -> jev_act -> (reads back a diff).', inputSchema: { type: 'object', properties: { tabId: { type: 'number', description: 'Tab ID (defaults to active tab)' }, settle: { type: 'boolean', default: true }, maxNodes: { type: 'number' }, maxLines: { type: 'number' } } } },
+  { name: 'jev_act', description: 'Act on the page using refs from jev_snapshot (with animated flying green cursor) and automatically read back a diff. kinds: click, type (into focused element or ref), fill (single ref+value or batch fields[]), press (key/combo e.g. "Enter", "Control+a"), hover, focus, check, uncheck, select (dropdown value), scroll (direction+amount), drag (ref+targetRef), and coordinate fallbacks (click_at, type_at, hover_at, drag_at).', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, kind: { type: 'string', enum: ['click','click_at','type','type_at','fill','press','hover','hover_at','focus','check','uncheck','select','scroll','drag','drag_at'] }, ref: { type: 'string', description: 'Target element ref from jev_snapshot, e.g. "e12"' }, targetRef: { type: 'string', description: 'Target ref for kind="drag"' }, value: { type: 'string', description: 'Value for fill/select' }, text: { type: 'string', description: 'Text for type/type_at' }, key: { type: 'string', description: 'Key/combo for press, e.g. "Enter", "Escape", "Control+a"' }, fields: { type: 'array', description: 'Batch fill: [{ref, value, submit?}]', items: { type: 'object', properties: { ref: { type: 'string' }, value: { type: 'string' }, submit: { type: 'boolean' } }, required: ['ref','value'] } }, clear: { type: 'boolean' }, submit: { type: 'boolean', description: 'Press Enter after fill' }, direction: { type: 'string', enum: ['up','down','left','right'] }, amount: { type: 'number', description: 'Scroll notches (default 3)' }, button: { type: 'string', enum: ['left','middle','right'] }, clickCount: { type: 'number' }, x: { type: 'number' }, y: { type: 'number' }, startX: { type: 'number' }, startY: { type: 'number' }, endX: { type: 'number' }, endY: { type: 'number' }, diff: { description: 'Post-action diff detail: "full" (default), "summary", "none", or max char count number' } }, required: ['kind'] } },
+  { name: 'jev_diff', description: 'Show what changed on the page since the last jev_snapshot / jev_act / jev_diff without re-dumping the whole tree.', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, detail: { description: '"full" (default), "summary", or max char count number' } } } },
+  { name: 'jev_grep', description: 'Search the page without dumping it. over="ax" greps the accessibility tree lines (matches keep [ref=eN]!); over="content" greps visible text lines.', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, pattern: { type: 'string', description: 'Case-insensitive regex pattern' }, over: { type: 'string', enum: ['ax','content'], default: 'ax' }, limit: { type: 'number', default: 50 } }, required: ['pattern'] } },
+  { name: 'jev_read', description: 'Extract page content as markdown (default), plain text, or a deduplicated list of links. Supports CSS selector subtree and viewportOnly.', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, format: { type: 'string', enum: ['markdown','text','links'], default: 'markdown' }, selector: { type: 'string', description: 'Restrict to a CSS subtree' }, viewportOnly: { type: 'boolean' }, includeImages: { type: 'boolean' }, includeLinks: { type: 'boolean', default: true } } } },
+  { name: 'jev_navigate', description: 'Navigate a tab (url, back, forward, reload), wait for load + settle, and automatically return a fresh jev_snapshot (old refs are invalidated).', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, action: { type: 'string', enum: ['url','back','forward','reload'], default: 'url' }, url: { type: 'string', description: 'Required when action is "url"' } } } },
+  { name: 'jev_screenshot', description: 'Capture a screenshot of the visible tab (returned inline as an image). Set annotate=true to overlay numbered [eN] refs from a fresh snapshot.', inputSchema: { type: 'object', properties: { tabId: { type: 'number' }, annotate: { type: 'boolean', default: false, description: 'Overlay numbered [eN] refs on interactive elements' }, format: { type: 'string', enum: ['jpeg','png'], default: 'jpeg' }, quality: { type: 'number', default: 80 } } } },
   { name: 'jev_list_tabs', description: 'List all open Chrome tabs → [{id, title, url, active}]', inputSchema: { type: 'object', properties: {} } },
   { name: 'jev_open_tab', description: 'Open a URL in a new tab → {id, url, title}', inputSchema: { type: 'object', properties: { url: { type: 'string' }, active: { type: 'boolean', default: true } }, required: ['url'] } },
   { name: 'jev_switch_tab', description: 'Switch to a tab by ID', inputSchema: { type: 'object', properties: { tabId: { type: 'number' } }, required: ['tabId'] } },
@@ -385,7 +393,17 @@ async function handleMcp(msg) {
     case 'tools/call': {
       try {
         const result = await execCommand(params.name, params.arguments || {});
-        sendResponse(id, { content: [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result, null, 2) }] });
+        if (result && result._mcpImage && result.data) {
+          const meta = { tabId: result.tabId, url: result.url, title: result.title, annotated: !!result.annotated, annotatedCount: result.annotatedCount || 0 };
+          sendResponse(id, {
+            content: [
+              { type: 'image', data: result.data, mimeType: result.mimeType || 'image/jpeg' },
+              { type: 'text', text: JSON.stringify(meta) }
+            ]
+          });
+        } else {
+          sendResponse(id, { content: [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result, null, 2) }] });
+        }
       } catch (err) {
         sendResponse(id, { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true });
       }

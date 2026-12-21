@@ -8537,6 +8537,215 @@ async function mcpPoll() {
           };
           break;
         }
+        case 'jev_snapshot': {
+          const tabId = cmd.args.tabId || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+          if (!tabId) { error = 'No tab'; break; }
+          const lockCheck = checkTabLock(tabId);
+          if (lockCheck.locked) { error = lockCheck.error; break; }
+          const tabInfo = await chrome.tabs.get(tabId).catch(() => null);
+          if (!tabInfo || isRestrictedUrl(tabInfo.url)) { error = RESTRICTED_URL_ERROR; break; }
+          markControlledTab(tabId).catch(() => {});
+          await ensureContentScript(tabId).catch(() => {});
+          await injectMainWorldScript(tabId).catch(() => {});
+          const [snapRes] = await chrome.scripting.executeScript({
+            target: { tabId },
+            world: 'MAIN',
+            func: async (opts) => {
+              if (!window.__jevBuildAxTree) return { error: 'Snapshot module not loaded' };
+              if (opts.settle !== false && window.__jevSettle) await window.__jevSettle({ quiet: 300, max: 2500 });
+              const snap = window.__jevBuildAxTree({ visual: opts.visual !== false, maxNodes: opts.maxNodes || 1200, maxLines: opts.maxLines || 600 });
+              window.__jevLastAx = snap;
+              return { url: snap.url, title: snap.title, tree: snap.tree, refsCount: snap.refsCount, iframeCount: snap.iframeCount, scroll: snap.scroll };
+            },
+            args: [cmd.args || {}]
+          });
+          if (snapRes?.result?.error) { error = snapRes.result.error; break; }
+          result = { tabId, ...(snapRes?.result || {}) };
+          break;
+        }
+        case 'jev_diff': {
+          const tabId = cmd.args.tabId || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+          if (!tabId) { error = 'No tab'; break; }
+          const lockCheck = checkTabLock(tabId);
+          if (lockCheck.locked) { error = lockCheck.error; break; }
+          await injectMainWorldScript(tabId).catch(() => {});
+          const [diffRes] = await chrome.scripting.executeScript({
+            target: { tabId },
+            world: 'MAIN',
+            func: (detail) => {
+              if (!window.__jevBuildAxTree || !window.__jevDiffAx) return { error: 'Snapshot module not loaded' };
+              const prev = window.__jevLastAx;
+              const curr = window.__jevBuildAxTree({ visual: false });
+              const diff = window.__jevDiffAx(prev, curr, detail);
+              window.__jevLastAx = curr;
+              return { url: curr.url, title: curr.title, refsCount: curr.refsCount, diff };
+            },
+            args: [cmd.args.detail ?? 'full']
+          });
+          if (diffRes?.result?.error) { error = diffRes.result.error; break; }
+          result = { tabId, ...(diffRes?.result || {}) };
+          break;
+        }
+        case 'jev_act': {
+          const tabId = cmd.args.tabId || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+          if (!tabId) { error = 'No tab'; break; }
+          const lockCheck = checkTabLock(tabId);
+          if (lockCheck.locked) { error = lockCheck.error; break; }
+          const tabInfo = await chrome.tabs.get(tabId).catch(() => null);
+          if (!tabInfo || isRestrictedUrl(tabInfo.url)) { error = RESTRICTED_URL_ERROR; break; }
+          markControlledTab(tabId).catch(() => {});
+          await ensureContentScript(tabId).catch(() => {});
+          await injectMainWorldScript(tabId).catch(() => {});
+          const actionPayload = { ...cmd.args };
+          delete actionPayload.tabId;
+          delete actionPayload.diff;
+          const diffDetail = cmd.args.diff ?? 'full';
+          // Capture pre-action AX snapshot if we don't have one yet
+          const [execRes] = await chrome.scripting.executeScript({
+            target: { tabId },
+            world: 'MAIN',
+            func: async (act, detail) => {
+              if (!window.__jevExecuteAction || !window.__jevBuildAxTree) return { success: false, error: 'Snapshot module not loaded' };
+              if (!window.__jevLastAx) window.__jevLastAx = window.__jevBuildAxTree({ visual: false });
+              const prev = window.__jevLastAx;
+              const r = await window.__jevExecuteAction(act);
+              if (!r || !r.success) return { ok: false, action: act.kind, error: r?.error || 'Action failed', url: location.href };
+              if (window.__jevSettle) await window.__jevSettle({ quiet: 250, max: 1800 });
+              const curr = window.__jevBuildAxTree({ visual: false });
+              const diff = detail === 'none' ? undefined : window.__jevDiffAx(prev, curr, detail);
+              window.__jevLastAx = curr;
+              return { ok: true, action: act.kind, result: r.result, ...(r.filled ? { filled: r.filled } : {}), url: curr.url, title: curr.title, refsCount: curr.refsCount, ...(diff !== undefined ? { diff } : {}) };
+            },
+            args: [actionPayload, diffDetail]
+          });
+          result = { tabId, ...(execRes?.result || { ok: false, error: 'No result' }) };
+          if (result.ok === false && result.error) error = result.error;
+          break;
+        }
+        case 'jev_grep': {
+          const tabId = cmd.args.tabId || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+          if (!tabId) { error = 'No tab'; break; }
+          const lockCheck = checkTabLock(tabId);
+          if (lockCheck.locked) { error = lockCheck.error; break; }
+          await injectMainWorldScript(tabId).catch(() => {});
+          const [grepRes] = await chrome.scripting.executeScript({
+            target: { tabId },
+            world: 'MAIN',
+            func: (opts) => window.__jevGrepPage ? window.__jevGrepPage(opts) : { ok: false, error: 'Snapshot module not loaded' },
+            args: [{ pattern: cmd.args.pattern, over: cmd.args.over || 'ax', limit: cmd.args.limit || 50 }]
+          });
+          if (grepRes?.result?.ok === false) { error = grepRes.result.error; break; }
+          result = { tabId, ...(grepRes?.result || {}) };
+          break;
+        }
+        case 'jev_read': {
+          const tabId = cmd.args.tabId || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+          if (!tabId) { error = 'No tab'; break; }
+          const lockCheck = checkTabLock(tabId);
+          if (lockCheck.locked) { error = lockCheck.error; break; }
+          await injectMainWorldScript(tabId).catch(() => {});
+          const [readRes] = await chrome.scripting.executeScript({
+            target: { tabId },
+            world: 'MAIN',
+            func: (opts) => window.__jevReadPage ? window.__jevReadPage(opts) : { ok: false, error: 'Snapshot module not loaded' },
+            args: [{ format: cmd.args.format || 'markdown', selector: cmd.args.selector, viewportOnly: !!cmd.args.viewportOnly, includeImages: !!cmd.args.includeImages, includeLinks: cmd.args.includeLinks !== false }]
+          });
+          if (readRes?.result?.ok === false) { error = readRes.result.error; break; }
+          result = { tabId, ...(readRes?.result || {}) };
+          break;
+        }
+        case 'jev_navigate': {
+          const tabId = cmd.args.tabId || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+          if (!tabId) { error = 'No tab'; break; }
+          const lockCheck = checkTabLock(tabId);
+          if (lockCheck.locked) { error = lockCheck.error; break; }
+          const navAction = cmd.args.action || 'url';
+          if (navAction === 'url') {
+            if (!cmd.args.url) { error = 'url required when action is "url"'; break; }
+            await chrome.tabs.update(tabId, { url: normalizeUrl(cmd.args.url) });
+          } else if (navAction === 'back') {
+            await chrome.tabs.goBack(tabId);
+          } else if (navAction === 'forward') {
+            await chrome.tabs.goForward(tabId);
+          } else if (navAction === 'reload') {
+            await chrome.tabs.reload(tabId);
+          } else {
+            error = `Unknown navigate action: ${navAction}`;
+            break;
+          }
+          await waitForPageLoad(tabId, 12000).catch(() => {});
+          await new Promise(r => setTimeout(r, 250));
+          const navTab = await chrome.tabs.get(tabId).catch(() => null);
+          if (!navTab || isRestrictedUrl(navTab.url)) {
+            result = { tabId, url: navTab?.url, title: navTab?.title, tree: '(restricted page)', refsCount: 0 };
+            break;
+          }
+          markControlledTab(tabId).catch(() => {});
+          await ensureContentScript(tabId).catch(() => {});
+          await injectMainWorldScript(tabId).catch(() => {});
+          const [navSnap] = await chrome.scripting.executeScript({
+            target: { tabId },
+            world: 'MAIN',
+            func: async () => {
+              if (!window.__jevBuildAxTree) return { error: 'Snapshot module not loaded' };
+              if (window.__jevSettle) await window.__jevSettle({ quiet: 350, max: 3000 });
+              const snap = window.__jevBuildAxTree({ visual: true });
+              window.__jevLastAx = snap;
+              return { url: snap.url, title: snap.title, tree: snap.tree, refsCount: snap.refsCount, iframeCount: snap.iframeCount, scroll: snap.scroll };
+            }
+          });
+          result = { tabId, navigated: navAction, ...(navSnap?.result || {}) };
+          break;
+        }
+        case 'jev_screenshot': {
+          const tabId = cmd.args.tabId || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+          if (!tabId) { error = 'No tab'; break; }
+          const tab = await chrome.tabs.get(tabId).catch(() => null);
+          if (!tab) { error = 'Tab not found'; break; }
+          if (!tab.active) {
+            await chrome.tabs.update(tabId, { active: true });
+            await new Promise(r => setTimeout(r, 150));
+          }
+          const annotate = !!cmd.args.annotate;
+          let annotatedCount = 0;
+          if (annotate && !isRestrictedUrl(tab.url)) {
+            await injectMainWorldScript(tabId).catch(() => {});
+            const [aRes] = await chrome.scripting.executeScript({
+              target: { tabId },
+              world: 'MAIN',
+              func: () => window.__jevSetAnnotateOverlay ? window.__jevSetAnnotateOverlay(true) : 0
+            });
+            annotatedCount = aRes?.result || 0;
+            await new Promise(r => setTimeout(r, 80));
+          }
+          const fmt = cmd.args.format === 'png' ? 'png' : 'jpeg';
+          const quality = fmt === 'jpeg' ? Math.max(10, Math.min(100, Number(cmd.args.quality) || 80)) : undefined;
+          let dataUrl;
+          try {
+            dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, quality != null ? { format: fmt, quality } : { format: fmt });
+          } finally {
+            if (annotate && !isRestrictedUrl(tab.url)) {
+              await chrome.scripting.executeScript({
+                target: { tabId },
+                world: 'MAIN',
+                func: () => window.__jevSetAnnotateOverlay && window.__jevSetAnnotateOverlay(false)
+              }).catch(() => {});
+            }
+          }
+          const comma = dataUrl.indexOf(',');
+          const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+          result = {
+            _mcpImage: true,
+            mimeType: fmt === 'png' ? 'image/png' : 'image/jpeg',
+            data: b64,
+            tabId,
+            url: tab.url,
+            title: tab.title,
+            annotated: annotate,
+            annotatedCount
+          };
+          break;
+        }
         case 'jev_get_snapshot': {
           const tabId = cmd.args.tabId || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
           const lockCheck = checkTabLock(tabId);
