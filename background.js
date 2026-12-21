@@ -5364,6 +5364,14 @@ function explicitGoogleSearch(goal) {
 }
 function wantsGoogleFirst(goal, taskAnalysis, playbook, context = {}) {
   if (!playbook && !isExtractionGoal(goal) && explicitGoogleSearch(goal)) return true;
+  // Never hijack a site we just navigated to or an already-open real website
+  // to Google unless the user explicitly asked to search on Google.
+  if (context && context.navigatedSite) return false;
+  if (context && context.url && /^https?:\/\//i.test(context.url)) {
+    const m = String(context.url).match(/^https?:\/\/([^/?#:]+)/i);
+    const host = registrableHost(context.url) || (m ? m[1].toLowerCase().replace(/^www\./, '') : '');
+    if (host && !/(?:^|\.)google\.[a-z.]+$/i.test(host)) return false;
+  }
   return !playbook
     && !isExtractionGoal(goal)
     && !INFO_Q_RE.test(goal)
@@ -6380,7 +6388,7 @@ async function autoExecuteLoop(state) {
   // One-time task-intent reasoning pass (fail-open) — informs decisions & answer.
   // Context: current page + the previous user request keep follow-up goals
   // ("надо раздел VPS") grounded on the site the user is already working on.
-  const runContext = { url: state.url, title: state.title, priorGoal: state.priorGoal || null };
+  const runContext = { url: state.url, title: state.title, priorGoal: state.priorGoal || null, navigatedSite: state.navigatedSite || null };
   const __tAnalysis = Date.now();
   state.taskAnalysis = await analyzeTaskIntent(state.goal, await Storage.getSettings(), runContext);
   JevLog('AUTO', 'task analysis', {
@@ -7831,6 +7839,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           // and classifier gates — zero LLM. Saved startUrl opens in a background
           // run tab when the current tab sits elsewhere. Fail-open on any error.
           let navigated = false;
+          let navigatedUrl = '';
+          let navigatedSite = null;
+          const wantsBg = /(?:в\s+фоне|\bin\s+background\b)/i.test(String(goal || ''));
+          const openInteractiveOrBg = async (url) => {
+            const busy = typeof runPool !== 'undefined' && runPool && runPool.activeCount() > 0;
+            if (!wantsBg && !busy) {
+              return chrome.tabs.create({ url, active: true });
+            }
+            return openAutoRunTab(url);
+          };
           try {
             const wf = JevWorkflows.matchWorkflowByGoal(await loadWorkflows(), goal);
             if (wf) {
@@ -7838,7 +7856,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               goal = wf.goal;
               if (wf.startUrl && activeTab?.id && !isRestrictedUrl(wf.startUrl) &&
                   registrableHost(activeTab.url || '') !== registrableHost(wf.startUrl)) {
-                activeTab = await openAutoRunTab(normalizeUrl(wf.startUrl));
+                navigatedUrl = normalizeUrl(wf.startUrl);
+                navigatedSite = registrableHost(navigatedUrl);
+                activeTab = await openInteractiveOrBg(navigatedUrl);
                 navigated = true;
               }
             }
@@ -7858,7 +7878,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               ? { ...direct, remainingTask: goal }
               : await classifyNavigationIntent(goal, settings);
             if (nav?.url && (!activeTab?.id || !activeTab.url?.startsWith(nav.url.split('?')[0]))) {
-              const newTab = await openAutoRunTab(normalizeUrl(nav.url)); // FIX-08: background tab
+              navigatedUrl = normalizeUrl(nav.url);
+              navigatedSite = registrableHost(navigatedUrl);
+              const newTab = await openInteractiveOrBg(navigatedUrl);
               activeTab = newTab;
               navigated = true;
               if (nav.remainingTask) {
@@ -7904,7 +7926,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             // (TypeSafe state.selected_region) and the final text answer.
             selectedRegion: (msgRegion && typeof msgRegion === 'object') ? msgRegion : null,
             lastActionExecuted: false, prevFingerprint: undefined, sessionId,
-            url: activeTab.url || '', title: activeTab.title || ''
+            url: navigatedUrl || activeTab.url || '', title: activeTab.title || '',
+            navigatedSite: navigatedSite || null
           };
           // Run loop in background (don't await — fire and forget).
           // Release the lock on the tab the loop ENDED on — named-site nav may

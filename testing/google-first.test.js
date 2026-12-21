@@ -74,3 +74,16 @@ test('explicit Google still respects playbooks and extraction goals', () => {
   assert.equal(wantsGoogleFirst('открой гугл и найди статьи', {}, { goto: '/x/' }, cont), false);
   assert.equal(wantsGoogleFirst('открой гугл и вытащи цены с aviasales', {}, null, cont), false);
 });
+
+test('never hijacks a freshly navigated site or already-open real website to Google', () => {
+  assert.equal(
+    wantsGoogleFirst('найди цены на нефть', { goal_type: 'search', site: null }, null, { navigatedSite: 'yahoo.com' }),
+    false,
+    'freshly navigated Yahoo tab must not be overwritten by Google-first'
+  );
+  assert.equal(
+    wantsGoogleFirst('найди цены на нефть', { goal_type: 'search', site: null }, null, { url: 'https://finance.yahoo.com/' }),
+    false,
+    'already-open non-Google website must stay on that site'
+  );
+});
