@@ -1368,6 +1368,10 @@ function isRestrictedUrl(url) {
 // ── Get DOM snapshot from content script ──
 async function getDOMSnapshot(tabId, { force = false, settle = true, visual = true } = {}) {
   markControlledTab(tabId).catch(() => {}); // green "working here" marker (v0.2.61)
+  // Ensure MAIN-world scripts (jev-visual, jev-snapshot, jev-gesture) are
+  // injected via CSP-proof chrome.scripting before messaging content.js.
+  // Idempotent (<1ms when already present).
+  await injectMainWorldScript(tabId);
   const sendSnapshot = () => chrome.tabs.sendMessage(tabId, {
     type: 'SERIALIZE_DOM',
     options: { settle, quiet: 100, maxSettle: 800, visual }
