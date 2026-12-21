@@ -149,6 +149,7 @@ test('bridge: --stdio answers MCP tools/list with the 26 tools', async (t) => {
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n');
   const msg = await reply;
   assert.equal(msg.id, 1);
-  assert.equal(msg.result.tools.length, 26);
+  assert.equal(msg.result.tools.length, 27);
   assert.ok(msg.result.tools.every((tool) => tool.name.startsWith('jev_') && tool.description.length > 0));
+  assert.ok(msg.result.tools.some((tool) => tool.name === 'jev_visual_locate'), 'visual grounding tool listed');
 });

@@ -3,7 +3,7 @@
  * Routes messages, orchestrates TypeSafe + z.ai APIs, manages side panel.
  */
 
-importScripts('site-profiles.js', 'jev-visual.js', 'jev-p12-checks.js', 'drawing-plan.js', 'jev-goal.js', 'jev-benchmark.js', 'jev-task.js', 'jev-scene.js', 'jev-guards.js', 'jev-fastpath.js', 'jev-run-pool.js', 'jev-agent-loop.js'); // SITE_PROFILES + matchSiteProfile; JevVisual (VIS-01..03); P1.2 checks + submit guard; FAST matchFastCommand; parallel auto-run pool (≤3 tabs + per-tab queue); JevAgentLoop one-call engine
+importScripts('site-profiles.js', 'jev-visual.js', 'jev-quadtree.js', 'jev-p12-checks.js', 'drawing-plan.js', 'jev-goal.js', 'jev-benchmark.js', 'jev-task.js', 'jev-scene.js', 'jev-guards.js', 'jev-fastpath.js', 'jev-run-pool.js', 'jev-agent-loop.js'); // SITE_PROFILES + matchSiteProfile; JevVisual (VIS-01..03); JevQuadtree (L2 visual grounding); P1.2 checks + submit guard; FAST matchFastCommand; parallel auto-run pool (≤3 tabs + per-tab queue); JevAgentLoop one-call engine
 // Skills modules are authored as separate files; load each independently so a
 // missing module cannot prevent service-worker startup.
 for (const skillModule of ['jev-skills.js', 'jev-skill-store.js', 'jev-skill-import.js', 'jev-skill-learning.js', 'jev-skill-runtime.js']) {
@@ -1687,6 +1687,126 @@ async function assessDrawingWithVision(beforeSnap, afterSnap, region, action, se
     return { ...base, status: parsed.stroke_present ? 'verified' : 'absent', reason: parsed.stroke_present ? 'vision_confirmed_stroke' : 'vision_no_stroke' };
   } catch (err) {
     return { status: 'ambiguous', reason: 'vision_error', error: err.message, supported: true, provider: support.provider, model: support.model };
+  }
+}
+
+// ── L2 Quadtree visual grounding (jev-quadtree.js) ──────────────────────
+// Locate a VISUAL target (canvas shapes, charts, maps, unnamed icons) by
+// recursive 2×2 sector narrowing over ONE captureVisibleTab screenshot.
+// Zero overhead on normal DOM steps — runs only when VISUAL_LOCATE /
+// jev_visual_locate is called explicitly.
+async function visualLocateOnTab(tabId, { target, depth = 2, finalGrid = 2, click = false } = {}) {
+  if (!tabId) return { success: false, error: 'No tabId' };
+  const t = String(target || '').trim();
+  if (!t) return { success: false, error: 'target required — describe what to find visually' };
+  try {
+    const lock = checkTabLock(tabId);
+    if (lock.locked) return { success: false, error: lock.error };
+    const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!active || active.id !== tabId) {
+      return { success: false, error: 'Target tab is not active — the capture photographs the visible tab', code: 'tab_not_active' };
+    }
+    const tab = await chrome.tabs.get(tabId);
+    if (isRestrictedUrl(tab.url)) return { success: false, error: RESTRICTED_URL_ERROR };
+    const metricsRes = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: () => ({ width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 })
+    });
+    const vp = metricsRes?.[0]?.result;
+    if (!vp || !(vp.width > 0) || !(vp.height > 0)) {
+      return { success: false, error: 'Cannot measure viewport', code: 'viewport_failed' };
+    }
+    const t0 = Date.now();
+    // ONE capture for the whole run — every level crops from the same bitmap.
+    const dataUrl = await chrome.tabs.captureVisibleTab(active.windowId, { format: 'jpeg', quality: 75 });
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image')) {
+      return { success: false, error: 'captureVisibleTab returned no image', code: 'capture_failed' };
+    }
+    const blob = await (await fetch(dataUrl)).blob();
+    const bitmap = await createImageBitmap(blob);
+    try {
+      // Real capture scale (includes zoom) — same convention as the gesture
+      // diff pipeline: never trust the reported devicePixelRatio alone.
+      const dpr = (bitmap.width / vp.width) || vp.dpr || 1;
+      const settings = await Storage.getSettings();
+      const askSector = async (cropDataUrl, prompt /* , level */) => {
+        const res = await callZaiAPI(
+          [
+            { role: 'system', content: 'You are a visual grounding assistant. Answer with a single digit only.' },
+            { role: 'user', content: [
+              { type: 'text', text: prompt },
+              { type: 'image_url', image_url: { url: cropDataUrl } }
+            ] }
+          ],
+          { ...settings, maxTokens: 8 } // single-digit reply → tiny token budget
+        );
+        return res?.content || '';
+      };
+      const renderCrop = (box, grid) => JevQuadtree.cropAndOverlayGrid(bitmap, box, grid);
+      const located = await JevQuadtree.locateTargetInImage({
+        imageWidth: bitmap.width,
+        imageHeight: bitmap.height,
+        target: t,
+        depth,
+        finalGrid,
+        askSector,
+        renderCrop,
+        dpr
+      });
+      if (!located.found) {
+        return { success: true, found: false, trace: located.trace, levelsRun: located.levelsRun, ms: located.ms, clicked: false };
+      }
+      let clicked = false;
+      let clickError = null;
+      if (click) {
+        const cx = Math.min(vp.width - 1, Math.max(0, located.x));
+        const cy = Math.min(vp.height - 1, Math.max(0, located.y));
+        const clickRes = await coordinateClickOnTab(tabId, cx, cy);
+        clicked = !!(clickRes && clickRes.success);
+        if (!clicked) clickError = (clickRes && clickRes.error) || 'coordinate click failed';
+      }
+      return {
+        success: true,
+        found: true,
+        x: located.x,
+        y: located.y,
+        box: located.box,
+        trace: located.trace,
+        levelsRun: located.levelsRun,
+        ms: located.ms,
+        totalMs: Date.now() - t0,
+        clicked,
+        ...(clickError ? { clickError } : {})
+      };
+    } finally {
+      try { bitmap.close(); } catch {}
+    }
+  } catch (err) {
+    return { success: false, error: err.message || String(err) };
+  }
+}
+
+// Pointer click at CSS-px viewport coordinates: a zero-duration two-point
+// gesture (down → up at the same point) dispatched straight to the page's
+// runGesture — deliberately NOT executeGestureWithVerification, whose
+// screenshot-diff layer is for ink drawing, not coordinate clicks.
+async function coordinateClickOnTab(tabId, x, y) {
+  try {
+    await injectMainWorldScript(tabId);
+    await ensureContentScript(tabId);
+  } catch (err) {
+    return { success: false, error: 'Script injection failed: ' + err.message };
+  }
+  try { markControlledTab(tabId).catch(() => {}); } catch {}
+  try {
+    const r = await chrome.tabs.sendMessage(tabId, {
+      type: 'EXECUTE_ACTION',
+      action: { kind: 'gesture', points: [{ x, y }, { x, y }], durationMs: 0 }
+    });
+    return r || { success: false, error: 'Empty page response' };
+  } catch (err) {
+    return { success: false, error: err.message };
   }
 }
 
@@ -6965,6 +7085,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
 
+        case 'VISUAL_LOCATE': {
+          const [vTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          if (!vTab?.id) {
+            sendResponse({ success: false, error: 'No active tab' });
+            break;
+          }
+          if (isRestrictedUrl(vTab.url)) {
+            sendResponse({ success: false, error: RESTRICTED_URL_ERROR });
+            break;
+          }
+          const vRes = await visualLocateOnTab(vTab.id, {
+            target: message.target,
+            depth: message.depth,
+            finalGrid: message.finalGrid,
+            click: message.click
+          });
+          sendResponse(vRes);
+          break;
+        }
+
         case 'SAVE_KEYS': {
           const ok = await Storage.saveKeys(message.keys);
           sendResponse({ success: ok });
@@ -8276,6 +8416,19 @@ async function mcpPoll() {
           const segSettings = await Storage.getSettings();
           const resolved = await resolveElementByText(cmd.args.goal, segDom.dom, segSettings);
           result = resolved || { message: 'No matching element found' };
+          break;
+        }
+        case 'jev_visual_locate': {
+          const vTabId = cmd.args.tabId || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+          if (!vTabId) { error = 'No active tab'; break; }
+          const vRes = await visualLocateOnTab(vTabId, {
+            target: cmd.args.target,
+            depth: cmd.args.depth,
+            finalGrid: cmd.args.finalGrid,
+            click: !!cmd.args.click
+          });
+          if (vRes && vRes.success === false) { error = vRes.error || 'visual locate failed'; break; }
+          result = vRes;
           break;
         }
         default:
