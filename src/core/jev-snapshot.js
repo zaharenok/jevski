@@ -878,40 +878,58 @@
       const token = __jevScan.token;
       const ov = __jevOverlay();
       const cur = __jevEnsureCursor(ov);
-      const rawTokens = String(goalText || '').toLowerCase()
-        .split(/[^\p{L}\p{N}]+/u).filter(t => t.length >= 3);
-      const sel = 'button,a[href],input:not([type="hidden"]),textarea,select,[role="button"],[role="link"],[role="textbox"],[contenteditable="true"],h1,h2,h3';
+      const goalLower = String(goalText || '').toLowerCase();
+      const rawTokens = goalLower.split(/[^\p{L}\p{N}]+/u).filter(t => t.length >= 3);
+      const listGoal = /списк|письм|почт|последн|сообщен|таблиц|карточк|товар|результат|list|email|mail|inbox|latest|recent|message|read|show|find|summary|прочита|покажи|найди/.test(goalLower);
+      const mainRoot = document.querySelector('main, [role="main"], article, [role="article"]');
+      const CHROME = 'header, nav, [role="banner"], [role="navigation"], [role="search"], [role="toolbar"]';
+      const sel = listGoal
+        ? 'tr[role="row"], tr.zA, [role="row"], [role="listitem"], [role="article"], article, h2, h3, a[href], button'
+        : 'button,a[href],input:not([type="hidden"]),textarea,select,[role="button"],[role="link"],[role="textbox"],[contenteditable="true"],tr[role="row"],[role="listitem"],h1,h2,h3';
+      const pool = (mainRoot ? Array.from(mainRoot.querySelectorAll(sel)) : []).slice(0, 220);
+      const fallback = pool.length ? [] : Array.from(document.querySelectorAll(sel)).slice(0, 220);
       const scored = [];
       const seen = new Set();
-      for (const el of Array.from(document.querySelectorAll(sel)).slice(0, 260)) {
+      for (const el of pool.concat(fallback)) {
         if (!__jevIsVisibleEl(el)) continue;
         const r = el.getBoundingClientRect();
-        if (r.width < 12 || r.height < 12 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
-        const label = __jevClean(el.getAttribute?.('aria-label') || el.placeholder || el.innerText || el.title || '', 60);
+        if (r.width < 24 || r.height < 14 || r.bottom < 8 || r.top > innerHeight - 8 || r.right < 8 || r.left > innerWidth - 8) continue;
+        const inChrome = !!(el.closest && el.closest(CHROME));
+        if (listGoal && inChrome && !(mainRoot && mainRoot.contains(el))) continue;
+        const isRow = el.tagName === 'TR' || ['row', 'listitem', 'article'].includes(el.getAttribute?.('role') || '');
+        const label = __jevClean(el.getAttribute?.('aria-label') || el.placeholder || el.innerText || el.title || '', 48);
+        if (!label && !['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) continue;
         const hay = (label + ' ' + (el.getAttribute?.('role') || '') + ' ' + el.tagName).toLowerCase();
         let score = 0;
         for (const t of rawTokens) if (hay.includes(t)) score += 3;
-        if (['INPUT','TEXTAREA','SELECT'].includes(el.tagName) || el.isContentEditable) score += 2;
-        if (el.tagName === 'BUTTON' || el.getAttribute?.('role') === 'button') score += 1;
-        const key = `${Math.round(r.x / 24)}:${Math.round(r.y / 24)}`;
+        if (inChrome) score -= 4;
+        if (isRow && r.width > 160) score += listGoal ? 6 : 1;
+        if (mainRoot && mainRoot.contains(el)) score += 2;
+        if (!listGoal && (['INPUT','TEXTAREA','SELECT'].includes(el.tagName) || el.isContentEditable)) score += 2;
+        if (!listGoal && (el.tagName === 'BUTTON' || el.getAttribute?.('role') === 'button')) score += 1;
+        const key = `${Math.round(r.x / 24)}:${Math.round(r.y / 28)}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        scored.push({ el, r, label, score });
+        scored.push({ el, r, label, score, top: r.top });
       }
-      scored.sort((a, b) => b.score - a.score);
-      const picks = scored.slice(0, 4);
+      scored.sort((a, b) => b.score - a.score || a.top - b.top);
+      let picks = scored.slice(0, listGoal ? 5 : 4);
+      // For list/reading goals, walk top-to-bottom like a human reading the list.
+      if (listGoal) picks.sort((a, b) => a.top - b.top);
       if (!picks.length) return;
       (async () => {
         for (const p of picks) {
           if (token !== __jevScan.token || !cur.isConnected) return;
           const r = p.el.getBoundingClientRect();
           if (r.width < 4 || r.height < 4) continue;
-          const tx = r.left + r.width / 2, ty = r.top + r.height / 2;
-          await __jevScanTo(cur, tx, ty, 380);
+          // Aim slightly left of center on wide rows (where sender/subject sit)
+          const tx = r.width > 240 ? r.left + Math.min(180, r.width * 0.28) : r.left + r.width / 2;
+          const ty = r.top + r.height / 2;
+          await __jevScanTo(cur, tx, ty, 280);
           if (token !== __jevScan.token) return;
           __jevRing(ov, r);
           if (p.label) __jevShowSpotLabel(ov, tx, ty, p.label);
-          await __jevPause(340);
+          await __jevPause(220);
         }
       })();
     } catch { /* cosmetic */ }
