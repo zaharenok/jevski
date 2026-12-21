@@ -325,6 +325,12 @@
                 let statusText;
                 if (userStopped) {
                   statusText = '⏹ остановлено';
+                } else if (status.stopReason === 'quota_exceeded') {
+                  statusText = '⚠ закончился лимит / баланс';
+                } else if (status.stopReason === 'rate_limit') {
+                  statusText = '⚠ лимит запросов (429)';
+                } else if (status.stopReason === 'auth_error') {
+                  statusText = '⚠ ошибка API-ключа';
                 } else if (status.stopReason && status.stopReason !== 'done') {
                   statusText = `⚠ ${status.stopReason}`;
                 } else if (last?.done) {
@@ -343,7 +349,8 @@
                   resolve({ success: true, content: '', usage: null });
                 } else {
                   // Zero-step run — no process block was created; keep the old bubble
-                  resolve({ success: true, content: status.stopReason ? statusText : `Готово за ${status.step} шагов.`, usage: null });
+                  const fallbackMsg = status.fatalError ? `⚠ ${status.fatalError}` : (status.stopReason ? statusText : `Готово за ${status.step} шагов.`);
+                  resolve({ success: true, content: fallbackMsg, usage: null });
                 }
               }
             }, 1000);
@@ -1867,30 +1874,98 @@
     setTimeout(() => { settingsStatus.textContent = ''; }, 2000);
   });
 
-  // MCP Connect button
+  // MCP Connect & Tailscale bridge controls
   const mcpConnectBtn = document.getElementById('btn-mcp-connect');
   const mcpUrlInput = document.getElementById('input-mcp-url');
   const mcpStatus = document.getElementById('mcp-status');
+  const chkMcpTailscale = document.getElementById('chk-mcp-tailscale');
+  const mcpTailscaleFields = document.getElementById('mcp-tailscale-fields');
+  const inputMcpTsUrl = document.getElementById('input-mcp-ts-url');
+  const inputMcpKey = document.getElementById('input-mcp-key');
+
+  function syncMcpTailscaleUi() {
+    if (!chkMcpTailscale || !mcpTailscaleFields) return;
+    const on = chkMcpTailscale.checked;
+    mcpTailscaleFields.style.display = on ? 'flex' : 'none';
+    if (mcpUrlInput) mcpUrlInput.disabled = on;
+  }
+
+  function activeMcpTargetUrl() {
+    const raw = (chkMcpTailscale && chkMcpTailscale.checked && inputMcpTsUrl)
+      ? inputMcpTsUrl.value.trim()
+      : (mcpUrlInput ? mcpUrlInput.value.trim() : '');
+    const clean = raw.replace(/\/+$/, '');
+    if (!clean) return '';
+    return /^https?:\/\//i.test(clean) ? clean : `http://${clean}`;
+  }
+
+  // Hydrate saved MCP / Tailscale settings
+  chrome.storage.local.get(['mcpUrl', 'mcpLocalUrl', 'mcpTailscaleUrl', 'mcpUseTailscale', 'mcpKey']).then((s) => {
+    if (mcpUrlInput && (s.mcpLocalUrl || (!s.mcpUseTailscale && s.mcpUrl))) {
+      mcpUrlInput.value = s.mcpLocalUrl || s.mcpUrl;
+    }
+    if (inputMcpTsUrl && s.mcpTailscaleUrl) inputMcpTsUrl.value = s.mcpTailscaleUrl;
+    if (inputMcpKey && s.mcpKey) inputMcpKey.value = s.mcpKey;
+    if (chkMcpTailscale) {
+      chkMcpTailscale.checked = !!s.mcpUseTailscale;
+      syncMcpTailscaleUi();
+    }
+  }).catch(() => {});
+
+  if (chkMcpTailscale) {
+    chkMcpTailscale.addEventListener('change', async () => {
+      syncMcpTailscaleUi();
+      const useTs = chkMcpTailscale.checked;
+      const tsUrl = inputMcpTsUrl ? inputMcpTsUrl.value.trim().replace(/\/+$/, '') : '';
+      const localUrl = mcpUrlInput ? mcpUrlInput.value.trim().replace(/\/+$/, '') : 'http://localhost:8766';
+      const target = useTs ? (tsUrl ? (/^https?:\/\//i.test(tsUrl) ? tsUrl : `http://${tsUrl}`) : '') : localUrl;
+      if (target) {
+        await chrome.storage.local.set({
+          mcpUseTailscale: useTs,
+          mcpLocalUrl: localUrl || 'http://localhost:8766',
+          ...(tsUrl ? { mcpTailscaleUrl: /^https?:\/\//i.test(tsUrl) ? tsUrl : `http://${tsUrl}` } : {}),
+          mcpUrl: target
+        });
+        if (mcpStatus) {
+          mcpStatus.textContent = useTs ? `Tailscale target set: ${target} — click CONNECT to verify` : `Local target set: ${target}`;
+          mcpStatus.style.color = 'var(--text-dim)';
+        }
+      }
+    });
+  }
 
   if (mcpConnectBtn) {
     mcpConnectBtn.addEventListener('click', async () => {
-      const url = mcpUrlInput.value.trim();
-      if (!url) return;
+      const url = activeMcpTargetUrl();
+      if (!url) {
+        mcpStatus.textContent = '✗ Enter MCP URL first';
+        mcpStatus.style.color = '#ff3333';
+        return;
+      }
+      const useTs = !!(chkMcpTailscale && chkMcpTailscale.checked);
+      const localUrl = (mcpUrlInput && mcpUrlInput.value.trim().replace(/\/+$/, '')) || 'http://localhost:8766';
+      const mcpKey = inputMcpKey ? inputMcpKey.value.trim() : '';
 
       mcpConnectBtn.textContent = '...';
       mcpStatus.textContent = 'Connecting...';
       mcpStatus.style.color = 'var(--text-dim)';
 
       try {
-        const resp = await fetch(`${url}/health`, { signal: AbortSignal.timeout(3000) });
+        const resp = await fetch(`${url}/health`, { signal: AbortSignal.timeout(4000) });
         if (resp.ok) {
           const data = await resp.json();
-          mcpStatus.textContent = `✓ Connected (queue: ${data.queue || 0})`;
+          const tsTag = (useTs || /\.ts\.net\b|^https?:\/\/100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./i.test(url)) ? ' [Tailscale]' : '';
+          // Persist active URL + key — background.js storage listener reconnects immediately
+          await chrome.storage.local.set({
+            mcpUrl: url,
+            mcpLocalUrl: localUrl,
+            mcpUseTailscale: useTs,
+            ...(useTs ? { mcpTailscaleUrl: url } : {}),
+            mcpKey
+          });
+          mcpStatus.textContent = `✓ Connected${tsTag} (${url}, queue: ${data.queue || 0})`;
           mcpStatus.style.color = '#00ff41';
           mcpConnectBtn.textContent = 'CONNECTED';
-
-          // Save URL to storage
-          await chrome.storage.local.set({ mcpUrl: url });
         } else {
           mcpStatus.textContent = `✗ Server responded ${resp.status}`;
           mcpStatus.style.color = '#ff3333';
@@ -1898,7 +1973,9 @@
         }
       } catch (e) {
         mcpStatus.textContent = e.message.includes('timeout')
-          ? '✗ not reachable on :8766 — start it: npx -y jevski-mcp (port busy? lsof -ti :8766 | xargs kill)'
+          ? (useTs
+            ? `✗ not reachable at ${url} — on remote host run: npx -y jevski-mcp --tailscale`
+            : '✗ not reachable on :8766 — start it: npx -y jevski-mcp (port busy? lsof -ti :8766 | xargs kill)')
           : `✗ ${e.message}`;
         mcpStatus.style.color = '#ff3333';
         mcpConnectBtn.textContent = 'CONNECT';

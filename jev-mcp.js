@@ -6,10 +6,13 @@
  * Usage:
  *   node jev-mcp.js                    # HTTP server on :8766
  *   node jev-mcp.js --stdio            # MCP stdio mode
+ *   node jev-mcp.js --tailscale        # Also bind Tailscale IPv4 if Tailscale is running
  *   node jev-mcp.js --install-daemon   # macOS: run permanently via launchd (survives reboot, auto-restarts)
  *   node jev-mcp.js --uninstall-daemon # macOS: stop and remove the daemon
  *   JEV_PORT=9000 node jev-mcp.js      # Custom port
  *   JEV_HOST=0.0.0.0 node jev-mcp.js    # Bind all interfaces (default: 127.0.0.1 only)
+ *   JEV_TAILSCALE=1 node jev-mcp.js     # Same as --tailscale (auto-bind Tailscale interface)
+ *   JEV_MCP_URL=http://100.x.y.z:8766 node jev-mcp.js --stdio  # Forward stdio calls to a remote bridge
  *   JEVSKI_API_KEY=key1,key2 node jev-mcp.js  # Multi-key auth (comma-separated)
  */
 
@@ -22,12 +25,34 @@ try { PKG_VERSION = JSON.parse(require('fs').readFileSync(require('path').join(_
 
 const PORT = parseInt(process.env.JEV_PORT || '8766', 10);
 // Bind loopback only: the bridge is driven by the extension and by local MCP
-// clients, never by other machines (set JEV_HOST=0.0.0.0 to change).
+// clients, never by other machines (set JEV_HOST=0.0.0.0 or --tailscale to change).
 const HOST = process.env.JEV_HOST || '127.0.0.1';
 const SELF_HOST = (HOST === '0.0.0.0' || HOST === '::') ? '127.0.0.1' : HOST;
 const SELF_URL = `http://${SELF_HOST.includes(':') ? `[${SELF_HOST}]` : SELF_HOST}:${PORT}`;
+const REMOTE_MCP_URL = (process.env.JEV_MCP_URL || '').trim().replace(/\/+$/, '');
+const TAILSCALE_WANTED = process.argv.includes('--tailscale') || process.env.JEV_TAILSCALE === '1' || process.env.JEV_TAILSCALE === 'true';
 // Support multiple API keys (comma-separated)
 const API_KEYS = (process.env.JEVSKI_API_KEY || 'test-key-change-me').split(',').map(k => k.trim()).filter(Boolean);
+
+function detectTailscale() {
+  try {
+    const { execFileSync } = require('child_process');
+    const ip = execFileSync('tailscale', ['ip', '-4'], { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] })
+      .trim().split(/\r?\n/)[0]?.trim();
+    if (!ip || !/^100\./.test(ip)) return null;
+    let dnsName = null;
+    try {
+      const raw = execFileSync('tailscale', ['status', '--self', '--json'], { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] });
+      const st = JSON.parse(raw);
+      const d = st?.Self?.DNSName;
+      if (d) dnsName = String(d).replace(/\.$/, '');
+    } catch {}
+    return { ip, dnsName, url: `http://${dnsName || ip}:${PORT}`, ipUrl: `http://${ip}:${PORT}` };
+  } catch {
+    return null;
+  }
+}
+let tailscaleInfo = null;
 
 // ── Command Queue ──
 let commandQueue = [];           // [{ id, tool, args, timestamp }]
@@ -67,11 +92,12 @@ function enqueueCommand(tool, args) {
 // another jev-mcp process already owns the port.
 let execCommand = enqueueCommand;
 
-// Forward a tool call to the jev-mcp server that owns the port. Its
-// /api/command endpoint enqueues locally and resolves when the extension
-// posts the result — same contract as a local enqueueCommand.
+// Forward a tool call to the jev-mcp server that owns the port (or a remote
+// Tailscale bridge configured via JEV_MCP_URL). Its /api/command endpoint
+// enqueues locally and resolves when the extension posts the result.
 async function forwardCommand(tool, args) {
-  const resp = await fetch(`http://127.0.0.1:${PORT}/api/command`, {
+  const base = REMOTE_MCP_URL || `http://127.0.0.1:${PORT}`;
+  const resp = await fetch(`${base}/api/command`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${API_KEYS[0]}` },
     body: JSON.stringify({ tool, args })
@@ -90,9 +116,9 @@ function checkAuth(req, parsedUrl) {
 }
 
 // ── HTTP Server ──
-const server = http.createServer((req, res) => {
+function handleHttp(req, res) {
   // No CORS: web pages must not be able to call the bridge. The extension holds host
-  // permission for http://localhost:8766/* and is not subject to CORS.
+  // permission for <all_urls> / http://localhost:8766/* and is not subject to CORS.
 
   const parsedUrl = new URL(req.url, `http://localhost:${PORT}`);
   const pathname = parsedUrl.pathname;
@@ -106,7 +132,8 @@ const server = http.createServer((req, res) => {
       callbacks: resultCallbacks.size,
       sseClients: sseSubscribers.size,
       keys: API_KEYS.length,
-      port: PORT
+      port: PORT,
+      ...(tailscaleInfo ? { tailscale: tailscaleInfo } : {})
     }));
     return;
   }
@@ -303,7 +330,8 @@ const server = http.createServer((req, res) => {
 
   res.writeHead(404, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify({ error: 'Not found' }));
-});
+}
+const server = http.createServer(handleHttp);
 
 // ── MCP Protocol (stdio) ──
 const TOOLS = [
@@ -449,6 +477,24 @@ function uninstallDaemon() {
   console.log('[jevski-mcp] daemon removed — server stopped, will not auto-start');
 }
 
+function startTailscaleListener() {
+  if (!TAILSCALE_WANTED) return;
+  if (HOST === '0.0.0.0' || HOST === '::') return; // already listening on all interfaces
+  const ts = detectTailscale();
+  if (!ts) {
+    console.error('[jevski-mcp] --tailscale requested, but Tailscale CLI/IPv4 was not detected');
+    return;
+  }
+  const tsServer = http.createServer(handleHttp);
+  tsServer.once('error', (err) => {
+    console.error(`[jevski-mcp] Tailscale bind ${ts.ip}:${PORT} failed:`, err.message);
+  });
+  tsServer.listen(PORT, ts.ip, () => {
+    tailscaleInfo = ts;
+    console.error(`[jevski-mcp] Tailscale bridge active: ${ts.url} (${ts.ipUrl})`);
+  });
+}
+
 // ── Main ──
 if (process.argv.includes('--install-daemon')) {
   installDaemon().catch(e => { console.error('[jevski-mcp] install failed:', e.message); process.exit(1); });
@@ -459,19 +505,24 @@ if (process.argv.includes('--install-daemon')) {
   const rl = readline.createInterface({ input: process.stdin });
   rl.on('line', async line => { try { await handleMcp(JSON.parse(line)); } catch(e) { console.error(e); } });
   rl.on('close', () => process.exit(0));
-  // The extension long-polls /api/poll of whichever process owns the port.
-  // Own it so a bare stdio spawn is self-contained; if another jev-mcp already
-  // owns it, forward tool calls there — a stdio process that only enqueues
-  // locally would strand every call for 60s.
-  server.once('error', (err) => {
-    if (err && err.code === 'EADDRINUSE') {
-      console.error(`[jevski-mcp] port ${PORT} owned by another jev-mcp — forwarding tool calls to it`);
-      execCommand = forwardCommand;
-    } else {
-      console.error('[jevski-mcp] server error:', err.message);
-    }
-  });
-  server.listen(PORT, HOST);
+  if (REMOTE_MCP_URL) {
+    console.error(`[jevski-mcp] forwarding tool calls to remote bridge ${REMOTE_MCP_URL}`);
+    execCommand = forwardCommand;
+  } else {
+    // The extension long-polls /api/poll of whichever process owns the port.
+    // Own it so a bare stdio spawn is self-contained; if another jev-mcp already
+    // owns it, forward tool calls there — a stdio process that only enqueues
+    // locally would strand every call for 60s.
+    server.once('error', (err) => {
+      if (err && err.code === 'EADDRINUSE') {
+        console.error(`[jevski-mcp] port ${PORT} owned by another jev-mcp — forwarding tool calls to it`);
+        execCommand = forwardCommand;
+      } else {
+        console.error('[jevski-mcp] server error:', err.message);
+      }
+    });
+    server.listen(PORT, HOST, () => startTailscaleListener());
+  }
 } else {
   // HTTP mode: fail with actionable diagnostics, never a raw stack trace.
   server.once('error', async (err) => {
@@ -493,5 +544,5 @@ if (process.argv.includes('--install-daemon')) {
     process.exit(1);
   });
   console.error(`[jevski-mcp] v${PKG_VERSION} ${SELF_URL} (${API_KEYS.length} key(s))`);
-  server.listen(PORT, HOST);
+  server.listen(PORT, HOST, () => startTailscaleListener());
 }

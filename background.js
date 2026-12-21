@@ -44,6 +44,7 @@ const Storage = {
     try {
       const existing = await this.getKeys();
       await chrome.storage.local.set({ jev_keys: { ...existing, ...keys } });
+      clearProviderCooldowns();
       return true;
     } catch (err) {
       console.error('[BG] saveKeys error:', err);
@@ -120,6 +121,7 @@ const Storage = {
     try {
       const existing = await this.getSettings();
       await chrome.storage.local.set({ jev_settings: { ...existing, ...settings } });
+      clearProviderCooldowns();
       return true;
     } catch (err) {
       console.error('[BG] saveSettings error:', err);
@@ -406,6 +408,42 @@ function stripJsonFences(s) {
   const m = t.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/);
   return m ? m[1].trim() : t;
 }
+// ── Provider error + cooldown handling (v0.2.123) ──
+// Expected quota/rate-limit/auth responses (401/402/403/429) log via warn so
+// Chrome's chrome://extensions Errors list isn't spammed, record a cooldown
+// for background helpers (like PREDICT_INPUT), and throw a typed fatal error
+// so autoExecuteLoop and json-mode retry stop immediately instead of hammering.
+const providerCooldowns = new Map(); // provider -> { until, code, message }
+function clearProviderCooldowns() { providerCooldowns.clear(); }
+function recordProviderCooldown(err) {
+  if (!err || !err.provider) return;
+  if (err.code !== 'quota_exceeded' && err.code !== 'rate_limit' && err.code !== 'auth_error') return;
+  const parsedReset = err.resetAt ? Date.parse(err.resetAt) : NaN;
+  const fallbackMs = err.code === 'rate_limit' ? 60000 : 10 * 60000;
+  const until = Number.isFinite(parsedReset) && parsedReset > Date.now()
+    ? parsedReset
+    : Date.now() + fallbackMs;
+  providerCooldowns.set(err.provider, { until, code: err.code, message: err.message });
+}
+function isProviderInCooldown(provider) {
+  const entry = providerCooldowns.get(String(provider || '').toLowerCase());
+  if (!entry) return false;
+  if (Date.now() >= entry.until) { providerCooldowns.delete(String(provider || '').toLowerCase()); return false; }
+  return true;
+}
+function throwProviderHttpError(provider, status, errorBody, tag) {
+  const err = JevGuards.makeProviderError(provider, status, errorBody);
+  if (err.fatal) {
+    console.warn(`[BG] ${tag || provider} (${status}):`, err.message);
+    JevLog('API', `${tag || provider} ${err.code} (${status})`, { message: err.message, resetAt: err.resetAt || undefined }, 'warn');
+    recordProviderCooldown(err);
+  } else {
+    console.error(`[BG] ${tag || provider} error:`, status, errorBody);
+    JevLog('API', `${tag || provider} error ${status}`, { body: String(errorBody || '').slice(0, 200) }, 'error');
+  }
+  throw err;
+}
+
 // ── Paid-user relay (jevski.com): dispatch LLM calls through our backend with
 // the user's Jevski key — real z.ai/TypeSafe keys never leave the server.
 async function callViaRelay(settings, jevskiKey, { provider, body, path }) {
@@ -420,11 +458,7 @@ async function callViaRelay(settings, jevskiKey, { provider, body, path }) {
   });
   if (!response.ok) {
     const errorBody = await response.text();
-    console.error('[BG] Relay error:', response.status, errorBody);
-    if (response.status === 401) throw new Error('Relay: invalid Jevski key (401)');
-    if (response.status === 402) throw new Error('Relay: subscription required (402)');
-    if (response.status === 429) throw new Error('Relay: rate limit (429) — try again later');
-    throw new Error(`Relay error ${response.status}: ${errorBody}`);
+    throwProviderHttpError('relay', response.status, errorBody, 'Relay');
   }
   return response.json();
 }
@@ -478,9 +512,9 @@ async function callZaiAPI(messages, settings, options = {}) {
     // Some OpenAI-compatible endpoints reject response_format:{json_object}
     // with a 400 (observed on relay-style Go endpoints). JSON-shaped prompts
     // usually still yield pure JSON without the flag — retry once without it.
-    // Auth/balance errors will fail the retry too — don't double-charge them.
+    // Auth/balance/rate-limit errors will fail the retry too — don't double-charge them.
     const msg = String(err && err.message || err);
-    if (!options.json || options._jsonRetry || /\(40[123]\)|No LLM key/.test(msg)) throw err;
+    if (!options.json || options._jsonRetry || JevGuards.isFatalProviderError(err) || /No LLM key/.test(msg)) throw err;
     JevLog('API', 'json mode rejected — retrying without response_format', { error: msg.slice(0, 160) }, 'warn');
     return callZaiAPINative(messages, settings, { ...options, json: false, _jsonRetry: true });
   }
@@ -534,12 +568,7 @@ async function callZaiAPINative(messages, settings, options = {}) {
     });
     if (!response.ok) {
       const errorBody = await response.text();
-      console.error('[BG] OpenCode Go error:', response.status, errorBody);
-      if (response.status === 401) throw new Error('OpenCode: invalid API key (401) — check the Console key in settings');
-      if (response.status === 402) throw new Error('OpenCode: out of balance (402) — add credits at opencode.ai/console');
-      if (response.status === 403) throw new Error('OpenCode: model not available (403) — needs an active Go subscription (opencode.ai/console/go); free-tier models work only inside OpenCode itself');
-      if (response.status === 429) throw new Error('OpenCode: rate limit (429) — try again later');
-      throw new Error(`OpenCode API error ${response.status}: ${errorBody}`);
+      throwProviderHttpError('opencode', response.status, errorBody, 'OpenCode Go');
     }
     const data = await response.json();
     JevLog('API', 'chat ok', { ms: JevLogDuration(__t0), usage: data.usage?.total_tokens ?? null });
@@ -571,11 +600,7 @@ async function callZaiAPINative(messages, settings, options = {}) {
     });
     if (!response.ok) {
       const errorBody = await response.text();
-      console.error('[BG] Command Code error:', response.status, errorBody);
-      if (response.status === 401) throw new Error('Command Code: invalid API key (401) — check the key in settings');
-      if (response.status === 402) throw new Error('Command Code: out of credits (402) — top up at commandcode.ai/studio');
-      if (response.status === 429) throw new Error('Command Code: rate limit (429) — try again later');
-      throw new Error(`Command Code API error ${response.status}: ${errorBody}`);
+      throwProviderHttpError('commandcode', response.status, errorBody, 'Command Code');
     }
     const data = await response.json();
     JevLog('API', 'chat ok', { ms: JevLogDuration(__t0), usage: data.usage?.total_tokens ?? null });
@@ -613,11 +638,7 @@ async function callZaiAPINative(messages, settings, options = {}) {
 
   if (!response.ok) {
     const errorBody = await response.text();
-    console.error('[BG] z.ai error:', response.status, errorBody);
-    if (response.status === 429) {
-      throw new Error('z.ai rate limit / insufficient balance. Check your plan at open.bigmodel.cn or api.z.ai');
-    }
-    throw new Error(`z.ai API error ${response.status}: ${errorBody}`);
+    throwProviderHttpError('zai', response.status, errorBody, 'z.ai');
   }
 
   const data = await response.json();
@@ -651,10 +672,7 @@ async function callTypesafeAPI(payload) {
     });
     if (!response.ok) {
       const errorBody = await response.text();
-      console.error('[BG] OpenCode Go systemone error:', response.status, errorBody);
-      if (response.status === 401) throw new Error('OpenCode: invalid API key (401) — check the Console key in settings');
-      if (response.status === 402) throw new Error('OpenCode: out of balance (402) — add credits at opencode.ai/console');
-      throw new Error(`OpenCode systemone error ${response.status}: ${errorBody}`);
+      throwProviderHttpError('opencode', response.status, errorBody, 'OpenCode Go systemone');
     }
     const ocData = await response.json();
     JevLog('API', 'decision ok', { ms: JevLogDuration(__t0) });
@@ -675,10 +693,7 @@ async function callTypesafeAPI(payload) {
     });
     if (!response.ok) {
       const errorBody = await response.text();
-      console.error('[BG] Command Code systemone error:', response.status, errorBody);
-      if (response.status === 401) throw new Error('Command Code: invalid API key (401) — check the key in settings');
-      if (response.status === 402) throw new Error('Command Code: out of credits (402) — top up at commandcode.ai/studio');
-      throw new Error(`Command Code systemone error ${response.status}: ${errorBody}`);
+      throwProviderHttpError('commandcode', response.status, errorBody, 'Command Code systemone');
     }
     const ccData = await response.json();
     JevLog('API', 'decision ok', { ms: JevLogDuration(__t0) });
@@ -702,8 +717,7 @@ async function callTypesafeAPI(payload) {
 
   if (!response.ok) {
     const errorBody = await response.text();
-    console.error('[BG] TypeSafe error:', response.status, errorBody);
-    throw new Error(`TypeSafe API error ${response.status}: ${errorBody}`);
+    throwProviderHttpError('typesafe', response.status, errorBody, 'TypeSafe');
   }
 
   const data = await response.json();
@@ -3683,6 +3697,10 @@ async function handleChatMessage(userMessage, history = []) {
         };
       }
     } catch (err) {
+      if (JevGuards.isFatalProviderError(err)) {
+        console.warn('[BG] TypeSafe fatal provider error:', err.message);
+        return { success: false, stopReason: err.code || 'quota_exceeded', content: `⚠ ${err.message}`, skills: summarizeSkillContext(skillContext) };
+      }
       console.error('[BG] TypeSafe error:', err);
       // Fall through to z.ai
     }
@@ -3709,6 +3727,10 @@ async function handleChatMessage(userMessage, history = []) {
     }
     return { ...textResult, skills: summarizeSkillContext(skillContext) };
   } catch (err) {
+    if (JevGuards.isFatalProviderError(err)) {
+      console.warn('[BG] LLM fatal provider error:', err.message);
+      return { success: false, stopReason: err.code || 'quota_exceeded', content: `⚠ ${err.message}`, skills: summarizeSkillContext(skillContext) };
+    }
     console.error('[BG] z.ai fallback error:', err);
     return { success: false, content: `Error: ${err.message}`, skills: summarizeSkillContext(skillContext) };
   }
@@ -5837,6 +5859,14 @@ async function autoExecuteLoop(state) {
       await waitForPageLoad(state.tabId, 5000);
 
     } catch (err) {
+      if (JevGuards.isFatalProviderError(err)) {
+        console.warn('[BG] Auto-execute stopped — fatal provider error:', err.message);
+        state.stopReason = err.code || 'quota_exceeded';
+        state.fatalError = err.message;
+        state.history.push({ step: state.step, operation: 'ERROR', error: err.message, explanation: err.message, executed: false, done: true, timestamp: Date.now() });
+        emitAutoProgress(state, { operation: 'ANSWER', explanation: `⚠ ${err.message}`, executed: false, error: err.message });
+        break;
+      }
       console.error('[BG] Auto-execute step error:', err);
       state.history.push({ step: state.step, error: err.message, timestamp: Date.now() });
       // Continue loop on transient errors
@@ -5886,8 +5916,8 @@ async function autoExecuteLoop(state) {
 
   // If the goal was a question or a fact-reading command («проверь погоду»),
   // generate a text answer from the final page state
-  let answerText = null;
-  if ((isQuestionGoal(state.goal) || isReadonlyInfoGoal(state.goal)) && !state.searchFailure && !cancelledByUser) {
+  let answerText = state.fatalError ? `⚠ ${state.fatalError}` : null;
+  if ((isQuestionGoal(state.goal) || isReadonlyInfoGoal(state.goal)) && !state.searchFailure && !cancelledByUser && !state.fatalError) {
     JevLog('ANSWER', 'question goal — generating text answer');
     try {
       await waitForPageLoad(state.tabId, 5000);
@@ -6135,6 +6165,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             const pKeys = await Storage.getEffectiveKeys();
             if (!(pKeys.zaiKey || pKeys.jevskiKey)) {
               sendResponse({ success: true, suggestions: [], noKey: true });
+              break;
+            }
+            const activeProv = settings.relayUrl && pKeys.jevskiKey ? 'relay' : (pKeys.effectiveProvider || 'zai');
+            if (isProviderInCooldown(activeProv)) {
+              sendResponse({ success: true, suggestions: [], cooldown: true });
               break;
             }
             const mode = message.mode === 'suggest' ? 'suggest' : 'complete';
@@ -6523,6 +6558,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             maxSteps: autoExecuteState?.maxSteps || 20,
             goal: autoExecuteState?.goal || '',
             stopReason: autoExecuteState?.stopReason || null,
+            fatalError: autoExecuteState?.fatalError || null,
             lastAction: autoExecuteState?.history?.slice(-1)[0] || null,
             skills: autoExecuteState?.skillSummary || null
           });
@@ -6685,9 +6721,45 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
-// ── MCP Bridge: poll for commands from jev-mcp.js ──
-const MCP_URL = 'http://localhost:8766';
-const MCP_KEY = 'test-key-change-me';
+// ── MCP Bridge: poll for commands from jev-mcp.js (local or Tailscale) ──
+const DEFAULT_MCP_URL = 'http://localhost:8766';
+const DEFAULT_MCP_KEY = 'test-key-change-me';
+let MCP_URL = DEFAULT_MCP_URL;
+let MCP_KEY = DEFAULT_MCP_KEY;
+let mcpPollAbort = null;
+
+function normalizeMcpUrl(raw) {
+  const s = String(raw || '').trim().replace(/\/+$/, '');
+  if (!s) return DEFAULT_MCP_URL;
+  return /^https?:\/\//i.test(s) ? s : `http://${s}`;
+}
+
+async function loadMcpConfig() {
+  try {
+    const stored = await chrome.storage.local.get(['mcpUrl', 'mcpKey', 'mcpUseTailscale', 'mcpTailscaleUrl', 'mcpLocalUrl']);
+    const activeUrl = stored.mcpUseTailscale && stored.mcpTailscaleUrl
+      ? stored.mcpTailscaleUrl
+      : (stored.mcpUrl || stored.mcpLocalUrl || DEFAULT_MCP_URL);
+    MCP_URL = normalizeMcpUrl(activeUrl);
+    MCP_KEY = String(stored.mcpKey || '').trim() || DEFAULT_MCP_KEY;
+  } catch {
+    MCP_URL = DEFAULT_MCP_URL;
+    MCP_KEY = DEFAULT_MCP_KEY;
+  }
+}
+
+if (chrome.storage?.onChanged?.addListener) {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if (changes.mcpUrl || changes.mcpKey || changes.mcpUseTailscale || changes.mcpTailscaleUrl || changes.mcpLocalUrl) {
+      loadMcpConfig().then(() => {
+        console.log('[BG] MCP config updated →', MCP_URL);
+        if (mcpPollAbort) { try { mcpPollAbort.abort(); } catch {} }
+        if (!mcpPolling) mcpPollLoop();
+      });
+    }
+  });
+}
 
 function checkTabLock(tabId) {
   if (lockedTabId && tabId !== lockedTabId) {
@@ -6713,7 +6785,12 @@ async function waitForAutoCompletion(sessionId, timeoutMs = 180000, pollMs = 100
 
 async function mcpPoll() {
   try {
-    const resp = await fetch(`${MCP_URL}/api/poll`, { method: 'GET', headers: { 'Authorization': `Bearer ${MCP_KEY}` } });
+    mcpPollAbort = typeof AbortController === 'function' ? new AbortController() : null;
+    const resp = await fetch(`${MCP_URL}/api/poll`, {
+      method: 'GET',
+      headers: { 'Authorization': `Bearer ${MCP_KEY}` },
+      ...(mcpPollAbort ? { signal: mcpPollAbort.signal } : {})
+    });
     if (resp.status === 204) return; // No commands
     if (!resp.ok) return;
     const cmd = await resp.json();
@@ -7191,12 +7268,13 @@ let mcpPolling = false;
 async function mcpPollLoop() {
   if (mcpPolling) return; // already running
   mcpPolling = true;
-  console.log('[BG] MCP poll loop started');
+  await loadMcpConfig();
+  console.log('[BG] MCP poll loop started →', MCP_URL);
   while (mcpPolling) {
     try {
       await mcpPoll();
     } catch (err) {
-      // Silent — server may be offline
+      // Silent — server may be offline or config changed
     }
     // Immediately re-issue poll (no delay — keeps SW alive via pending fetch)
     // Small yield to prevent tight loop if server is instantly responding

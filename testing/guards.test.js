@@ -63,3 +63,42 @@ test('KEY_CHOICES covers the offered keys', () => {
     assert.equal(G.normalizeKey(key), key, `${key} must normalize to itself`);
   }
 });
+
+test('parseProviderError: Command Code 429 weekly usage limit extracts resetAt and marks quota_exceeded fatal', () => {
+  const body = JSON.stringify({
+    error: {
+      message: "You've reached your weekly usage limit for your plan. Your limit resets at 2026-12-22T02:01:27.272Z. Please wait for the window to reset or upgrade your plan to continue.",
+      type: 'rate_limit_error',
+      code: 'RATE_LIMITED'
+    }
+  });
+  const err = G.makeProviderError('commandcode', 429, body);
+  assert.equal(err.status, 429);
+  assert.equal(err.provider, 'commandcode');
+  assert.equal(err.code, 'quota_exceeded');
+  assert.equal(err.fatal, true);
+  assert.equal(err.resetAt, '2026-12-22T02:01:27.272Z');
+  assert.match(err.message, /Command Code/);
+  assert.match(err.message, /2026-12-22 02:01 UTC/);
+  assert.equal(G.isFatalProviderError(err), true);
+});
+
+test('parseProviderError: 401/402/403/429 vs 500 across providers', () => {
+  const e402 = G.makeProviderError('opencode', 402, '{"error":{"message":"Out of credits"}}');
+  assert.equal(e402.code, 'quota_exceeded');
+  assert.equal(e402.fatal, true);
+  assert.equal(G.isFatalProviderError(e402), true);
+
+  const e401 = G.makeProviderError('zai', 401, 'Unauthorized');
+  assert.equal(e401.code, 'auth_error');
+  assert.equal(e401.fatal, true);
+
+  const e429Short = G.makeProviderError('typesafe', 429, '{"error":{"message":"Too many requests"}}');
+  assert.equal(e429Short.code, 'rate_limit');
+  assert.equal(e429Short.fatal, true);
+
+  const e500 = G.makeProviderError('commandcode', 500, 'Internal Server Error');
+  assert.equal(e500.code, 'api_error');
+  assert.equal(e500.fatal, false);
+  assert.equal(G.isFatalProviderError(e500), false);
+});

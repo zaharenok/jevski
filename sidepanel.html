@@ -342,6 +342,15 @@
         <input type="text" id="input-mcp-url" placeholder="http://localhost:8766" value="http://localhost:8766" style="flex:1">
         <button id="btn-mcp-connect" style="background:#001a00;color:#00ff41;border:1px solid #333;padding:4px 12px;cursor:pointer;font-family:monospace;">CONNECT</button>
       </div>
+      <div style="display:flex;gap:6px;align-items:center;margin-top:6px;">
+        <input type="checkbox" id="chk-mcp-tailscale" style="width:auto;margin:0;cursor:pointer;">
+        <label for="chk-mcp-tailscale" style="margin:0;cursor:pointer;font-size:11px;color:#00ff41;">TAILSCALE BRIDGE</label>
+      </div>
+      <div id="mcp-tailscale-fields" style="display:none;margin-top:6px;flex-direction:column;gap:4px;">
+        <input type="text" id="input-mcp-ts-url" placeholder="http://vps.tailxxxx.ts.net:8766 or http://100.x.y.z:8766">
+        <input type="password" id="input-mcp-key" placeholder="MCP API key (blank = default local key)">
+        <span class="hint">On the remote host run: <code>npx -y jevski-mcp --tailscale</code> (or set <code>JEVSKI_API_KEY</code> for a custom key).</span>
+      </div>
       <span class="hint" id="mcp-status">Not connected</span>
       <div id="mcp-start">
         <span class="hint">paste this prompt into your agent (Claude / Cursor):</span>
