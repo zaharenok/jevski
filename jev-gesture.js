@@ -1147,6 +1147,23 @@
       0%, 100% { box-shadow: 0 0 0 3px rgba(0,255,65,.22), 0 0 14px rgba(0,255,65,.55); }
       50% { box-shadow: 0 0 0 5px rgba(0,255,65,.10), 0 0 20px rgba(0,255,65,.75); }
     }
+    /* VIS-02: live hand-drawn outline — draw-in via stroke-dashoffset (~450ms);
+       prefers-reduced-motion paints it instantly. --jev-dlen is set inline
+       per path (computed polyline length + headroom). */
+    .jev-hand-svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+      overflow: visible; pointer-events: none; }
+    .jev-hand-path { fill: none; stroke: #00ff41; stroke-width: 2.5;
+      stroke-linecap: round; stroke-linejoin: round;
+      filter: drop-shadow(0 0 6px rgba(0,255,65,.6));
+      stroke-dashoffset: var(--jev-dlen, 1200);
+      animation: jev-draw 450ms ease-out forwards; }
+    @keyframes jev-draw {
+      from { stroke-dashoffset: var(--jev-dlen, 1200); }
+      to { stroke-dashoffset: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .jev-hand-path { animation: none; stroke-dashoffset: 0 !important; }
+    }
   `;
 
   function ensureHintHost() {
@@ -1301,6 +1318,62 @@
     }
   }
 
+  // VIS-02: outline generator — prefers the deterministic JevVisual paths
+  // (organic wobble, reproducible per seed); falls back to a plain smooth
+  // oval when the module did not load (fail-open, no hard dependency).
+  function handdrawnOutlineFor(rect, opts = {}) {
+    try {
+      if (window.JevVisual && typeof window.JevVisual.handdrawnOutline === 'function') {
+        return window.JevVisual.handdrawnOutline(rect, { ellipse: !!opts.ellipse, seed: 7 });
+      }
+    } catch { /* fall through to local fallback */ }
+    try {
+      return fallbackHanddrawnOutline(rect);
+    } catch { return null; } // → caller draws the plain rect frame
+  }
+
+  function fallbackHanddrawnOutline(rect) {
+    const pad = 7;
+    const r = {
+      x: Number(rect?.x) || 0,
+      y: Number(rect?.y) || 0,
+      w: Math.max(2, Number(rect?.width ?? rect?.w) || 0),
+      h: Math.max(2, Number(rect?.height ?? rect?.h) || 0)
+    };
+    const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    const rx = r.w / 2 + pad + 2, ry = r.h / 2 + pad + 2;
+    const points = [];
+    const steps = 14;
+    for (let i = 0; i < steps; i++) {
+      const angle = (i / steps) * Math.PI * 2;
+      points.push({ x: cx + Math.cos(angle) * rx, y: cy + Math.sin(angle) * ry });
+    }
+    let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+    for (let i = 1; i < points.length; i++) {
+      d += ` L ${points[i].x.toFixed(1)} ${points[i].y.toFixed(1)}`;
+    }
+    d += ' Z';
+    return { d, length: fallbackPolylineLength(points), points };
+  }
+
+  function fallbackPolylineLength(points) {
+    let len = 0;
+    for (let i = 1; i < points.length; i++) {
+      len += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    }
+    return len;
+  }
+
+  // Sharp-rect fallback used only when even the local outline generator fails.
+  function handdrawnRectFallback(root, frameRect) {
+    const f = document.createElement('div');
+    f.className = 'jev-frame';
+    f.style.cssText =
+      `position:absolute;box-sizing:border-box;pointer-events:none;left:${frameRect.x}px;top:${frameRect.y}px;` +
+      `width:${frameRect.width}px;height:${frameRect.height}px;`;
+    root.appendChild(f);
+  }
+
   function showHint(options = {}) {
     if (!options || typeof options !== 'object') return fail('Hint options required');
     const vp = viewport();
@@ -1371,7 +1444,41 @@
     const { root } = hintState.visual;
     while (root.firstChild) root.removeChild(root.firstChild);
 
-    if (frameRect) {
+    // VIS-02: hand-drawn is the DEFAULT drawing for framed/circle hints
+    // (style:'rect' opts back to the sharp CSS frame). circle:true shapes the
+    // outline as an organic oval; otherwise it hugs the frame rect.
+    const styleConf = String(conf.style || '').toLowerCase();
+    const handdrawn = styleConf ? styleConf === 'handdrawn' : true;
+    const ellipseShape = conf.circle === true || styleConf === 'circle';
+
+    if (frameRect && handdrawn) {
+      const outline = handdrawnOutlineFor(frameRect, { ellipse: ellipseShape });
+      if (outline) {
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('class', 'jev-hand-svg');
+        svg.setAttribute('width', String(vp.w || 1));
+        svg.setAttribute('height', String(vp.h || 1));
+        svg.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none;';
+        const path = document.createElementNS(SVG_NS, 'path');
+        path.setAttribute('class', 'jev-hand-path');
+        path.setAttribute('d', outline.d);
+        // Dash-draw needs the real path length; +8% headroom keeps the whole
+        // stroke visible when smoothing shortens the rendered curve slightly.
+        const dashLen = Math.ceil(outline.length * 1.08);
+        path.style.strokeDasharray = String(dashLen);
+        const reducedMotion = (() => {
+          try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
+          catch { return false; }
+        })();
+        if (!reducedMotion) path.style.setProperty('--jev-dlen', String(dashLen));
+        else path.style.strokeDashoffset = '0';
+        path.style.pointerEvents = 'none';
+        svg.appendChild(path);
+        root.appendChild(svg);
+      } else {
+        handdrawnRectFallback(root, frameRect);
+      }
+    } else if (frameRect) {
       const f = document.createElement('div');
       f.className = 'jev-frame';
       f.style.cssText =
@@ -1629,6 +1736,349 @@
     return a || b;
   }
 
+  // ────────────────────── Region selection (VIS-03) ──────────────────────
+  // Fullscreen transparent overlay the user draws a free lasso on. While
+  // selecting, pointer-events:auto + cursor:crosshair (the only Jevski
+  // overlay that takes the pointer); on pointerup it returns to
+  // pointer-events:none, keeps a light outline for ~2s, then removes itself.
+  // The host carries data-jev-internal, so the overlay never reaches a DOM
+  // snapshot and never becomes a clickable element in one.
+
+  const REGION_HOST_ID = '__jev-region-host';
+  const REGION_MIN_BBOX = 12;
+  const REGION_FADE_MS = 2200;
+  const REGION_MAX_TEXT_CHARS = 1200;
+  const REGION_MAX_ELEMENTS = 30;
+
+  const REGION_STYLE = `
+    :host { all: initial !important; position: fixed !important; inset: 0 !important; z-index: 2147483646 !important;
+      display: block !important; }
+    .jev-region-root { position: fixed; inset: 0; cursor: crosshair; touch-action: none;
+      background: rgba(0,255,65,.02); }
+    .jev-region-root.done { pointer-events: none; cursor: default; opacity: .85;
+      transition: opacity .5s ease .6s; }
+    .jev-region-svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+      overflow: visible; pointer-events: none; }
+    .jev-region-live { fill: rgba(0,255,65,.07); stroke: #00ff41; stroke-width: 2;
+      stroke-linecap: round; stroke-linejoin: round;
+      filter: drop-shadow(0 0 5px rgba(0,255,65,.55)); pointer-events: none; }
+    .jev-region-final { fill: rgba(0,255,65,.05); stroke: #00ff41; stroke-width: 2;
+      pointer-events: none; animation: jev-region-fade 1.6s ease .6s forwards; }
+    .jev-region-bbox { fill: none; stroke: rgba(0,255,65,.45); stroke-width: 1;
+      stroke-dasharray: 4 4; pointer-events: none; animation: jev-region-fade 1.6s ease .6s forwards; }
+    .jev-region-label { position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+      max-width: 460px; box-sizing: border-box; padding: 6px 10px; pointer-events: none;
+      background: #0a0a0a; color: #00ff41; border: 1px solid #00ff41; border-radius: 4px;
+      font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+      font-size: 11px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      box-shadow: 0 0 12px rgba(0,255,65,.35); }
+    @keyframes jev-region-fade { to { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) {
+      .jev-region-final, .jev-region-bbox { animation: none; opacity: 1; }
+      .jev-region-root.done { transition: none; }
+    }
+  `;
+
+  let regionSession = null;
+
+  function regionPointInPoly(p, polygon) {
+    if (!p || !Array.isArray(polygon) || polygon.length < 3) return false;
+    let inside = false;
+    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+      const xi = polygon[i].x, yi = polygon[i].y;
+      const xj = polygon[j].x, yj = polygon[j].y;
+      const intersects = ((yi > p.y) !== (yj > p.y)) &&
+        (p.x < (xj - xi) * (p.y - yi) / ((yj - yi) || 1e-12) + xi);
+      if (intersects) inside = !inside;
+    }
+    return inside;
+  }
+
+  function regionPolygonBBox(points) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const p of points) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+    return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+  }
+
+  function polylineToPathD(points) {
+    if (!Array.isArray(points) || !points.length) return '';
+    let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+    for (let i = 1; i < points.length; i++) {
+      d += ` L ${points[i].x.toFixed(1)} ${points[i].y.toFixed(1)}`;
+    }
+    return d;
+  }
+
+  function ensureRegionHost() {
+    if (regionSession && regionSession.host && regionSession.host.isConnected) return regionSession;
+    const old = document.getElementById ? document.getElementById(REGION_HOST_ID) : null;
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    const host = document.createElement('div');
+    host.id = REGION_HOST_ID;
+    host.setAttribute('aria-hidden', 'true');
+    host.setAttribute('data-jev-internal', 'region');
+    host.setAttribute('tabindex', '-1');
+    host.style.cssText =
+      'position:fixed!important;inset:0!important;display:block!important;' +
+      'z-index:2147483646!important;width:auto!important;height:auto!important;margin:0!important;padding:0!important;';
+    const shadow = host.attachShadow ? host.attachShadow({ mode: 'closed' }) : null;
+    if (!shadow) return null;
+    const style = document.createElement('style');
+    style.textContent = REGION_STYLE;
+    shadow.appendChild(style);
+    const root = document.createElement('div');
+    root.className = 'jev-region-root';
+    shadow.appendChild(root);
+    (document.documentElement || document.body).appendChild(host);
+    regionSession = { host, shadow, root, points: [], svg: null, livePath: null,
+      done: null, timer: null, listeners: [], removed: false };
+    return regionSession;
+  }
+
+  function teardownRegionSession(session) {
+    if (!session) return;
+    session.removed = true;
+    for (const [target, type, handler, capture] of session.listeners) {
+      try { target.removeEventListener(type, handler, capture); } catch { /* noop */ }
+    }
+    session.listeners = [];
+    if (session.timer !== null) { try { clearTimeout(session.timer); } catch { /* noop */ } }
+    if (session.host && session.host.parentNode) {
+      try { session.host.parentNode.removeChild(session.host); } catch { /* already detached */ }
+    }
+    if (regionSession === session) regionSession = null;
+  }
+
+  function regionElementLabel(el) {
+    const attr = name => { try { return el.getAttribute ? el.getAttribute(name) : null; } catch { return null; } };
+    let label = attr('aria-label') || attr('title') || attr('placeholder') || attr('alt') ||
+      (el.type === 'submit' ? el.value : '') ||
+      (el.tagName === 'INPUT' || el.tagName === 'SELECT' ? attr('name') || '' : '') ||
+      (el.innerText || el.textContent || '');
+    return String(label || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  }
+
+  function regionCollectElements(polygon) {
+    const SEL = 'a[href],button,input:not([type=hidden]),textarea,select,summary,[contenteditable="true"],' +
+      '[role="button"],[role="link"],[role="menuitem"],[role="tab"],[role="checkbox"],[role="radio"],' +
+      '[role="switch"],[role="option"],[role="combobox"],[role="textbox"],[role="searchbox"],[role="slider"],[onclick]';
+    let els = [];
+    try { els = [...document.querySelectorAll(SEL)]; } catch { return []; }
+    const out = [];
+    const seen = new Set();
+    for (const el of els) {
+      if (out.length >= REGION_MAX_ELEMENTS) break;
+      if (el.closest && el.closest('[data-jev-internal]')) continue;
+      let r;
+      try { r = el.getBoundingClientRect(); } catch { continue; }
+      if (!r || r.width <= 0 || r.height <= 0) continue;
+      const center = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      if (!regionPointInPoly(center, polygon)) continue;
+      const label = regionElementLabel(el);
+      if (!label) continue;
+      const tag = String(el.tagName || '').toLowerCase();
+      const key = tag + ':' + label.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ tag, label, role: (el.getAttribute && el.getAttribute('role')) || '' });
+    }
+    return out;
+  }
+
+  function regionCollectText(polygon, bbox) {
+    if (!document.body || typeof document.createTreeWalker !== 'function') return '';
+    // Cheap bbox filter first (per range rect), polygon not needed for text —
+    // the user thinks in "what did I circle", bbox reads naturally.
+    const walker = document.createTreeWalker(document.body, NodeFilter ? NodeFilter.SHOW_TEXT : 4, {
+      acceptNode(node) {
+        const parent = node.parentElement;
+        if (!parent || parent.closest('[data-jev-internal]')) return 2; // REJECT
+        const tag = parent.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'SVG') return 2;
+        let visible = false;
+        try { visible = !!(parent.checkVisibility ? parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) : true); } catch { visible = true; }
+        return visible ? 1 : 2; // ACCEPT
+      }
+    });
+    let text = '';
+    let nodes = 0;
+    let range = null;
+    try { range = document.createRange(); } catch { return ''; }
+    while (walker.nextNode() && nodes < 400 && text.length < REGION_MAX_TEXT_CHARS) {
+      const node = walker.currentNode;
+      if (!node || !node.textContent || !node.textContent.trim()) continue;
+      let rects = null;
+      try { range.selectNodeContents(node); rects = range.getClientRects(); } catch { continue; }
+      let inRegion = false;
+      for (const r of rects) {
+        if (r.width <= 0 || r.height <= 0) continue;
+        // Range rect vs region bbox intersection (polygon center check for
+        // tall rects would be nicer, but bbox reads what the user circled).
+        if (r.x < bbox.x + bbox.w && r.x + r.width > bbox.x &&
+            r.y < bbox.y + bbox.h && r.y + r.height > bbox.y) { inRegion = true; break; }
+      }
+      if (!inRegion) continue;
+      nodes++;
+      const chunk = node.textContent.replace(/\s+/g, ' ').trim();
+      if (chunk) text += (text ? ' ' : '') + chunk;
+    }
+    return text.slice(0, REGION_MAX_TEXT_CHARS);
+  }
+
+  function startRegionSelect(options = {}) {
+    if (regionSession) return Promise.resolve(fail('Region selection already active'));
+    const session = ensureRegionHost();
+    if (!session || !session.root) return Promise.resolve(fail('Region overlay unavailable'));
+    const label = document.createElement('div');
+    label.className = 'jev-region-label';
+    label.textContent = '◎ Обведите область мышью · Esc / ПКМ — отмена';
+    session.root.appendChild(label);
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'jev-region-svg');
+    svg.setAttribute('width', String(viewport().w || 1));
+    svg.setAttribute('height', String(viewport().h || 1));
+    const livePath = document.createElementNS(SVG_NS, 'path');
+    livePath.setAttribute('class', 'jev-region-live');
+    livePath.setAttribute('fill', 'rgba(0,255,65,.07)');
+    svg.appendChild(livePath);
+    session.root.appendChild(svg);
+    session.svg = svg;
+    session.livePath = livePath;
+
+    return new Promise(resolve => {
+      const on = (target, type, handler, capture = false) => {
+        target.addEventListener(type, handler, capture);
+        session.listeners.push([target, type, handler, capture]);
+      };
+      const finish = result => {
+        if (session.done) return;
+        session.done = true;
+        teardownRegionSession(session);
+        resolve(result);
+      };
+      session.done = null;
+      session.finish = finish;
+
+      const pointFromEvent = e => ({ x: e.clientX, y: e.clientY });
+
+      const onPointerDown = e => {
+        if (!e.isTrusted || e.button !== 0) return;
+        e.preventDefault();
+        try { session.root.setPointerCapture && session.root.setPointerCapture(e.pointerId); } catch { /* noop */ }
+        session.points = [pointFromEvent(e)];
+        session.dragging = true;
+      };
+      const onPointerMove = e => {
+        if (!session.dragging || !session.points.length) return;
+        const p = pointFromEvent(e);
+        const last = session.points[session.points.length - 1];
+        if (Math.hypot(p.x - last.x, p.y - last.y) < 3) return; // throttle micro-moves
+        session.points.push(p);
+        livePath.setAttribute('d', polylineToPathD(session.points) + ' Z');
+      };
+      const onPointerUp = e => {
+        if (!session.dragging) return;
+        session.dragging = false;
+        const points = session.points.slice();
+        session.points = [];
+        const bbox = points.length >= 3 ? regionPolygonBBox(points) : null;
+        if (!bbox || bbox.w < REGION_MIN_BBOX || bbox.h < REGION_MIN_BBOX) {
+          finish({ success: false, cancelled: true, error: 'too_small' });
+          return;
+        }
+        try { session.root.releasePointerCapture && session.root.releasePointerCapture(e.pointerId); } catch { /* noop */ }
+        // Selection over: overlay stops taking the pointer, light outline lingers.
+        session.root.classList.add('done');
+        try { session.host.inert = true; } catch { /* older engines */ }
+        livePath.remove();
+        const finalPath = document.createElementNS(SVG_NS, 'path');
+        finalPath.setAttribute('class', 'jev-region-final');
+        finalPath.setAttribute('d', polylineToPathD(points) + ' Z');
+        finalPath.setAttribute('fill', 'rgba(0,255,65,.05)');
+        svg.appendChild(finalPath);
+        const bboxRect = document.createElementNS(SVG_NS, 'rect');
+        bboxRect.setAttribute('class', 'jev-region-bbox');
+        bboxRect.setAttribute('x', String(bbox.x));
+        bboxRect.setAttribute('y', String(bbox.y));
+        bboxRect.setAttribute('width', String(bbox.w));
+        bboxRect.setAttribute('height', String(bbox.h));
+        svg.appendChild(bboxRect);
+        const elements = regionCollectElements(points);
+        const text = regionCollectText(points, bbox);
+        session.timer = setTimeout(() => {
+          finish({
+            success: true,
+            region: {
+              bbox,
+              polygon: points.map(p => ({ x: Math.round(p.x), y: Math.round(p.y) })),
+              elements,
+              text,
+              url: location.href,
+              title: document.title || ''
+            }
+          });
+        }, REGION_FADE_MS);
+      };
+      const onCancel = e => {
+        if (e && e.type === 'contextmenu') { e.preventDefault(); }
+        finish({ success: false, cancelled: true, error: 'cancelled' });
+      };
+      const onKeyDown = e => {
+        if (e.key === 'Escape') finish({ success: false, cancelled: true, error: 'cancelled' });
+      };
+      const onTimeout = () => finish({ success: false, error: 'timeout' });
+
+      on(session.root, 'pointerdown', onPointerDown);
+      on(session.root, 'pointermove', onPointerMove);
+      on(session.root, 'pointerup', onPointerUp);
+      on(session.root, 'pointercancel', onCancel);
+      on(session.root, 'contextmenu', onCancel);
+      on(window, 'keydown', onKeyDown, true);
+      const timeoutMs = Number(options.timeoutMs) > 0 ? Math.min(Number(options.timeoutMs), 300000) : 120000;
+      session.timer = setTimeout(onTimeout, timeoutMs);
+    });
+  }
+
+  function cancelRegionSelect() {
+    if (!regionSession) return false;
+    const session = regionSession;
+    if (session.finish) session.finish({ success: false, cancelled: true, error: 'cancelled' });
+    else teardownRegionSession(session);
+    return true;
+  }
+
+  // Relay for the background↔content bridge (content.js posts these into the
+  // page world with the same id-based request/response protocol as JEV_EXECUTE).
+  // Guarded: minimal Node test harnesses stub window without addEventListener.
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('message', (event) => {
+      if (event.source !== window) return;
+      const data = event.data;
+      if (!data || data.source !== 'jev-content') return;
+      if (data.type === 'JEV_REGION_SELECT') {
+        startRegionSelect(data.options || {}).then(result => {
+          window.postMessage({ source: 'jev-page', id: data.id, type: 'JEV_REGION_RESULT', data: result }, '*');
+        });
+      } else if (data.type === 'JEV_REGION_CANCEL') {
+        cancelRegionSelect();
+        window.postMessage({ source: 'jev-page', id: data.id, type: 'JEV_REGION_RESULT', data: { success: false, cancelled: true, error: 'cancelled' } }, '*');
+      }
+    });
+  }
+
+  window.__jevRegionSelect = {
+    start: startRegionSelect,
+    cancel: cancelRegionSelect,
+    isActive: () => !!(regionSession && !regionSession.removed),
+    HOST_ID: REGION_HOST_ID
+  };
+
+
   // ─────────────────────────────── API ────────────────────────────────
 
   const hintApi = {
@@ -1659,15 +2109,21 @@
   };
   window.__jevWaitForUserAction = waitForAction;
 
-  // Node test export (browser: `module` is undefined) — pure slider math.
+  // Node test export (browser: `module` is undefined) — pure slider math and
+  // VIS helpers (handdrawn fallback outline, region point-in-polygon).
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizeSliderValue, computeSliderTarget, valueMatchesTarget, readSliderRange };
+    module.exports = { normalizeSliderValue, computeSliderTarget, valueMatchesTarget, readSliderRange,
+      fallbackHanddrawnOutline, regionPointInPoly, REGION_HOST_ID };
   }
   // Test-only surface (Node harness sets window.__JEV_TEST__ before loading).
   if (window.__JEV_TEST__) {
     window.__jevKeysTestApi = {
       resolveKeyDef, parseChordItem, normalizeKeyAction, isModifierName,
       MODIFIER_ALIASES, NAMED_KEYS, PUNCT_CODES, HINT_HOST_ID
+    };
+    window.__jevVisualTestApi = {
+      REGION_HOST_ID, regionPointInPoly, regionPolygonBBox, fallbackHanddrawnOutline,
+      regionCollectElements, regionCollectText
     };
   }
 

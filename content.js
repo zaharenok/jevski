@@ -13,6 +13,15 @@
     script.onerror = () => { console.warn('[Jev Content] snapshot.js injection blocked by CSP'); };
     (document.head || document.documentElement).appendChild(script);
   }
+  // jev-visual.js — pure helpers (handdrawn outlines, region geometry) used by
+  // jev-gesture.js; injected first so it is defined before the gesture module.
+  if (!window.__jevVisualLoaded) {
+    window.__jevVisualLoaded = true;
+    const visual = document.createElement('script');
+    visual.src = chrome.runtime.getURL('jev-visual.js');
+    visual.onload = visual.onerror = () => visual.remove();
+    (document.head || document.documentElement).appendChild(visual);
+  }
 
   const inputScript = document.createElement('script');
   inputScript.src = chrome.runtime.getURL('jev-gesture.js');
@@ -65,6 +74,22 @@
         ? Math.min(5000, Math.max(0, Number(message.action.gapMs ?? message.action.delayMs) || 0)) * 49 : 0;
       const timeoutMs = 5000 + Math.max(keyDelay, Math.min(120000, gestureMs), 0);
       callPageWorld('JEV_EXECUTE', { action: message.action }, timeoutMs)
+        .then(result => sendResponse(result))
+        .catch(err => sendResponse({ success: false, error: err.message }));
+      return true; // async
+    }
+
+    if (message.type === 'REGION_SELECT') {
+      // User-driven: the overlay waits for the lasso + the ~2s fade, so the
+      // relay timeout is far longer than the 5s default (VIS-03).
+      callPageWorld('JEV_REGION_SELECT', { options: message.options || {} }, 150000)
+        .then(result => sendResponse(result))
+        .catch(err => sendResponse({ success: false, error: err.message }));
+      return true; // async
+    }
+
+    if (message.type === 'REGION_CANCEL') {
+      callPageWorld('JEV_REGION_CANCEL', {}, 2000)
         .then(result => sendResponse(result))
         .catch(err => sendResponse({ success: false, error: err.message }));
       return true; // async

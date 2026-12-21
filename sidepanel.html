@@ -69,13 +69,18 @@
 
     <!-- Input Area -->
     <div id="input-area">
+      <div id="region-chip" class="hidden">
+        <span id="region-chip-text"></span>
+        <button id="region-chip-clear" title="Убрать область">✕</button>
+      </div>
       <div id="predict-chips"></div>
       <div id="input-row">
         <textarea id="user-input" placeholder="Напиши задачу…" rows="1"></textarea>
+        <button id="btn-select-region" title="Обвести область на странице">◎</button>
         <button id="send-btn">ОТПРАВИТЬ</button>
         <button id="stop-btn" style="display:none;background:#330000;color:#ff3333;border:1px solid #ff3333;padding:6px 12px;cursor:pointer;font-family:monospace;font-size:11px;">■ СТОП</button>
       </div>
-      <div id="input-hint">Enter — отправить · Shift+Enter — новая строка · Tab — принять подсказку</div>
+      <div id="input-hint">Enter — отправить · Shift+Enter — новая строка · Tab — принять подсказку · ◎ — обвести область</div>
     </div>
   </div>
 

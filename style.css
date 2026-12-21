@@ -264,6 +264,75 @@ html, body {
   margin-top: 4px;
 }
 
+/* ── VIS-03: region select button + circled-region chip ── */
+#btn-select-region {
+  background: var(--bg);
+  border: 2px solid var(--border);
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1;
+  padding: 8px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#btn-select-region:hover {
+  border-color: var(--accent);
+}
+
+#btn-select-region.active {
+  border-color: var(--accent);
+  background: rgba(0, 255, 65, .12);
+  animation: region-btn-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes region-btn-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(0, 255, 65, .35); }
+  50% { box-shadow: 0 0 0 4px rgba(0, 255, 65, .12); }
+}
+
+#btn-select-region:disabled {
+  color: var(--text-dim);
+  border-color: var(--border);
+  cursor: wait;
+}
+
+#region-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--accent);
+  background: rgba(0, 255, 65, .07);
+  color: var(--accent);
+  font-size: 11px;
+  font-family: inherit;
+}
+
+#region-chip.hidden { display: none; }
+
+#region-chip-text {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#region-chip-clear {
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0 2px;
+}
+
+#region-chip-clear:hover {
+  color: #ff5555;
+}
+
 /* ── Settings Overlay ── */
 #settings-overlay {
   display: none;

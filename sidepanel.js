@@ -97,6 +97,9 @@
   let recordedActions = [];
   let currentUrl = '';
   let currentTabTitle = '';
+  // VIS-03: the region the user circled on the page (bg relays the lasso
+  // result); attached to the next chat message, cleared after sending.
+  let selectedRegion = null;
 
   // ── Utility: Send message to background ──
   function sendMessage(msg) {
@@ -282,6 +285,10 @@
     mainPredictor.reset();
     chipSuggestions = [];
     updateChipsVisibility();
+    // VIS-03: attach the circled region (if any) to this message and clear the
+    // chip — the context rides with the goal, one region per message.
+    const regionPayload = selectedRegion;
+    clearSelectedRegion();
     isProcessing = true;
     userStopped = false;
     sendBtn.disabled = true;
@@ -312,13 +319,13 @@
       if (isExtractionGoal(text)) {
         // Extraction: dedicated pipeline — plain-language goal, selectors derived
         // automatically (recipe / GLM). Works in both chat modes.
-        response = await sendMessage({ type: 'EXTRACT_START', goal: text });
+        response = await sendMessage({ type: 'EXTRACT_START', goal: text, ...(regionPayload ? { selectedRegion: regionPayload } : {}) });
       } else if (autoMode) {
         // Auto mode: run full autonomous loop, then report result
         autoProgressEl = null;
         autoProgressLines = [];
         blockClosedByAnswer = false;
-        const autoResult = await sendMessage({ type: 'AUTO_EXECUTE_START', goal: text, maxSteps: 20, lock: true, history: chatHistory });
+        const autoResult = await sendMessage({ type: 'AUTO_EXECUTE_START', goal: text, maxSteps: 20, lock: true, history: chatHistory, ...(regionPayload ? { selectedRegion: regionPayload } : {}) });
 
         if (autoResult?.success) {
           // Poll for completion; the collapsed process block carries the summary,
@@ -374,7 +381,8 @@
         response = await sendMessage({
           type: 'CHAT_MESSAGE',
           userMessage: text,
-          history: chatHistory.slice(-10) // Last 10 messages for context
+          history: chatHistory.slice(-10), // Last 10 messages for context
+          ...(regionPayload ? { selectedRegion: regionPayload } : {})
         });
       }
 
@@ -1220,6 +1228,60 @@
     // Focus input when the guide is not covering the panel
     if (!onboardingOverlay?.classList.contains('visible')) userInput.focus();
   }
+
+  // ── VIS-03: region selection (lasso chip above the input) ──
+  const regionChipEl = document.getElementById('region-chip');
+  const regionChipText = document.getElementById('region-chip-text');
+  const regionChipClear = document.getElementById('region-chip-clear');
+  const btnSelectRegion = document.getElementById('btn-select-region');
+
+  function renderRegionChip() {
+    if (!regionChipEl) return;
+    if (!selectedRegion) {
+      regionChipEl.classList.add('hidden');
+      return;
+    }
+    const els = Array.isArray(selectedRegion.elements) ? selectedRegion.elements.length : 0;
+    const chars = selectedRegion.text ? String(selectedRegion.text).length : 0;
+    if (regionChipText) regionChipText.textContent = `◎ Область (${els} эл., ${chars} симв.)`;
+    regionChipEl.classList.remove('hidden');
+  }
+
+  function clearSelectedRegion() {
+    selectedRegion = null;
+    renderRegionChip();
+  }
+
+  async function startRegionSelection() {
+    if (!btnSelectRegion || btnSelectRegion.disabled) return;
+    btnSelectRegion.disabled = true;
+    btnSelectRegion.classList.add('active');
+    setStatus('working', 'обведи область мышью…');
+    try {
+      const res = await sendMessage({ type: 'START_REGION_SELECT' });
+      if (res && res.success && res.region) {
+        selectedRegion = res.region;
+        renderRegionChip();
+        setStatus('connected', 'область выбрана');
+        userInput.focus();
+      } else if (res && res.cancelled) {
+        setStatus('connected', currentUrl ? 'выбор отменён' : 'idle');
+      } else {
+        const err = (res && res.error) || 'Обводка не удалась';
+        addMessage('error', err);
+        setStatus('error', 'region failed');
+      }
+    } catch (err) {
+      addMessage('error', `Region select error: ${err.message}`);
+      setStatus('error', 'region failed');
+    } finally {
+      btnSelectRegion.disabled = false;
+      btnSelectRegion.classList.remove('active');
+    }
+  }
+
+  if (btnSelectRegion) btnSelectRegion.addEventListener('click', startRegionSelection);
+  if (regionChipClear) regionChipClear.addEventListener('click', clearSelectedRegion);
 
   // ── Event Listeners ──
   sendBtn.addEventListener('click', sendChatMessage);
