@@ -37,7 +37,10 @@ DIRTY=$(git status --porcelain || true)
 [ -z "$DIRTY" ] || { echo "working tree not clean:"; echo "$DIRTY"; exit 1; }
 
 git tag "v$V" 2>/dev/null || echo "tag v$V already exists"
-git push origin HEAD:main --tags   # HEAD:main — `main` is checked out in another worktree
+# Push only the release tag: a bare --tags shoves every local tag at origin,
+# including private-history v0.2.x tags that the pre-push hook refuses — and
+# one refused ref fails the whole push before npm publish ever runs.
+git push origin HEAD:main "refs/tags/v$V"   # HEAD:main — `main` is checked out in another worktree
 
 echo "→ npm publish (approve in the browser tab npm opens)"
 (cd "$STAGE" && npm publish)
