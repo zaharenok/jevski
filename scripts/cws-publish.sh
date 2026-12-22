@@ -5,6 +5,7 @@
 #   ./scripts/cws-publish.sh --build-only     # Build clean extension .zip only
 #   ./scripts/cws-publish.sh --upload-only    # Upload .zip as draft (no publish)
 #   ./scripts/cws-publish.sh --status         # Report CWS review/publication status
+#   ./scripts/cws-publish.sh --cancel         # Cancel the active submission (unblocks upload)
 #   ./scripts/cws-publish.sh                  # Build, upload, and submit for review
 #
 # Required env vars (unless --build-only):
@@ -22,16 +23,18 @@ cd "$(dirname "$0")/.."   # scripts/ → repo root
 BUILD_ONLY=false
 UPLOAD_ONLY=false
 STATUS_ONLY=false
+CANCEL_ONLY=false
 for arg in "$@"; do
   case "$arg" in
     --build-only)  BUILD_ONLY=true ;;
     --upload-only) UPLOAD_ONLY=true ;;
     --status)      STATUS_ONLY=true ;;
+    --cancel)      CANCEL_ONLY=true ;;
     -h|--help)
-      sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
-    *) echo "✗ Unknown flag: $arg (use --build-only, --upload-only or --status)"; exit 1 ;;
+    *) echo "✗ Unknown flag: $arg (use --build-only, --upload-only, --status or --cancel)"; exit 1 ;;
   esac
 done
 
@@ -40,25 +43,35 @@ VERSION=$(node -e "console.log(JSON.parse(require('fs').readFileSync('manifest.j
 ZIP_OUT="${CWS_ZIP_OUT:-$(pwd)/jevski-v${VERSION}.zip}"
 PUBLISHER_ID="${CWS_PUBLISHER_ID:-48cf712f-21d7-4118-9c06-197450c6a622}"
 
-# ── status mode: report review/publication state, no build, no upload ──
-if [ "$STATUS_ONLY" = true ]; then
+# ── shared OAuth exchange for status/cancel modes ──
+require_cws_env() {
   for var in CWS_CLIENT_ID CWS_CLIENT_SECRET CWS_REFRESH_TOKEN; do
     if [ -z "${!var:-}" ]; then
       echo "✗ Missing required env var: ${var}"
       exit 1
     fi
   done
-  echo "→ exchanging OAuth refresh token"
-  TOKEN_RESP=$(curl -sS -X POST "https://oauth2.googleapis.com/token" \
+}
+
+cws_access_token() {
+  local token_resp
+  token_resp=$(curl -sS -X POST "https://oauth2.googleapis.com/token" \
     -d "client_id=${CWS_CLIENT_ID}" \
     -d "client_secret=${CWS_CLIENT_SECRET}" \
     -d "refresh_token=${CWS_REFRESH_TOKEN}" \
     -d "grant_type=refresh_token")
-  ACCESS_TOKEN=$(node -e "
+  node -e "
     const d = JSON.parse(process.argv[1]);
     if (!d.access_token) { console.error('✗ Failed to get access token:', JSON.stringify(d)); process.exit(1); }
     console.log(d.access_token);
-  " "$TOKEN_RESP")
+  " "$token_resp"
+}
+
+# ── status mode: report review/publication state, no build, no upload ──
+if [ "$STATUS_ONLY" = true ]; then
+  require_cws_env
+  echo "→ exchanging OAuth refresh token"
+  ACCESS_TOKEN=$(cws_access_token)
   echo "→ fetching item status for ${EXT_ID} (manifest on disk: ${VERSION})"
   STATUS_RESP=$(curl -sS -H "Authorization: Bearer ${ACCESS_TOKEN}" \
     "https://chromewebstore.googleapis.com/v2/publishers/${PUBLISHER_ID}/items/${EXT_ID}:fetchStatus")
@@ -77,6 +90,30 @@ if [ "$STATUS_ONLY" = true ]; then
     process.exit(0);
   " "$STATUS_RESP"
   exit $?
+fi
+
+# ── cancel mode: cancel the active submission (unblocks upload) ──
+if [ "$CANCEL_ONLY" = true ]; then
+  require_cws_env
+  echo "→ exchanging OAuth refresh token"
+  ACCESS_TOKEN=$(cws_access_token)
+  echo "→ cancelling active submission for ${EXT_ID}"
+  CANCEL_RESP=$(curl -sS -o /tmp/cws-cancel-body -w "%{http_code}" \
+    -X POST -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+    "https://chromewebstore.googleapis.com/v2/publishers/${PUBLISHER_ID}/items/${EXT_ID}:cancelSubmission")
+  if [ "$CANCEL_RESP" = "200" ]; then
+    echo "✓ submission cancelled (HTTP ${CANCEL_RESP})"
+    exit 0
+  fi
+  # 404 = no active submission; treat as success (nothing to cancel)
+  if [ "$CANCEL_RESP" = "404" ]; then
+    echo "→ no active submission (HTTP 404) — nothing to cancel"
+    exit 0
+  fi
+  echo "✗ cancelSubmission failed (HTTP ${CANCEL_RESP}):"
+  cat /tmp/cws-cancel-body
+  echo
+  exit 1
 fi
 
 echo "→ building Chrome Web Store package for v${VERSION}"

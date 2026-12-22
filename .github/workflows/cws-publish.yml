@@ -18,6 +18,10 @@ on:
         description: "Report CWS review/publication status (no build, no upload)"
         type: boolean
         default: false
+      cancel_only:
+        description: "Cancel the active CWS submission (unblocks upload)"
+        type: boolean
+        default: false
 
 jobs:
   publish:
@@ -43,6 +47,8 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             if [ "${{ inputs.status_only }}" = "true" ]; then
               FLAGS="--status"
+            elif [ "${{ inputs.cancel_only }}" = "true" ]; then
+              FLAGS="--cancel"
             elif [ "${{ inputs.dry_run }}" = "true" ]; then
               FLAGS="--build-only"
             elif [ "${{ inputs.upload_only }}" = "true" ]; then
@@ -52,7 +58,7 @@ jobs:
           ./scripts/cws-publish.sh $FLAGS
 
       - name: Upload built extension archive
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.status_only != true }}
+        if: ${{ github.event_name != 'workflow_dispatch' || (inputs.status_only != true && inputs.cancel_only != true) }}
         uses: actions/upload-artifact@v4
         with:
           name: jevski-cws-extension
