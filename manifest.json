@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Jevski: Open-Source AI Browser Agent",
-  "version": "0.3.9",
+  "version": "0.3.11",
   "description": "Open-source Skydive alternative for Chrome. Voice, DOM and vision, Ollama, background tabs, and 34 MCP tools for Claude & Cursor.",
   "homepage_url": "https://jevski.com",
   "permissions": [
@@ -11,7 +11,8 @@
     "scripting",
     "tabs",
     "tabGroups",
-    "alarms"
+    "alarms",
+    "contextMenus"
   ],
   "host_permissions": [
     "https://open.bigmodel.cn/*",
@@ -48,6 +49,12 @@
         "default": "Alt+Shift+J"
       },
       "description": "Open the Jevski side panel"
+    },
+    "report-bug": {
+      "suggested_key": {
+        "default": "Alt+Shift+B"
+      },
+      "description": "Open the Jevski bug report form"
     }
   },
   "web_accessible_resources": [

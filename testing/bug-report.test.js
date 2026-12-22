@@ -148,7 +148,8 @@ const ctx = {
   }
 };
 vm.createContext(ctx);
-vm.runInContext(backgroundSrc, ctx, { filename: 'background.js' });
+vm.runInContext(backgroundSrc + '\n;globalThis.__x = { openBugReportForm };', ctx, { filename: 'background.js' });
+const X = ctx.__x;
 
 assert.equal(messageListeners.length, 1, 'background registers exactly one onMessage listener');
 
@@ -207,4 +208,52 @@ test('BUILD_BUG_REPORT: responds even when the service worker is busy (no hang)'
   // a hang would reject with the timeout error from dispatch().
   const res = await dispatch({ type: 'BUILD_BUG_REPORT', goal: 'timeout probe', url: '' }, { timeoutMs: 1500 });
   assert.equal(res.success, true);
+});
+
+// ── v0.3.11: report from anywhere — composer ⚑, page context menu, hotkey ──
+
+test('report-from-anywhere wiring: menu, hotkey and composer button registered', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+  assert.ok(manifest.permissions.includes('contextMenus'), 'contextMenus permission present');
+  assert.ok(manifest.commands['report-bug'], 'Alt+Shift+B command declared');
+  assert.equal(manifest.commands['report-bug'].suggested_key.default, 'Alt+Shift+B');
+  assert.match(backgroundSrc, /case 'BUILD_BUG_REPORT': \{\n          try \{\n            const payload = await buildBugReportPayload\(message\)/, 'panel handler rides the shared builder');
+  assert.match(backgroundSrc, /if \(info\?\.menuItemId === REPORT_MENU_ID\) openBugReportForm\('context-menu'\)/, 'context menu opens the form');
+  assert.match(backgroundSrc, /if \(command === 'report-bug'\) openBugReportForm\('hotkey'\)/, 'hotkey opens the form');
+  assert.match(backgroundSrc, /setupReportContextMenu\(\);/, 'menu is (re)created on install');
+  assert.match(sidepanelSrc, /getElementById\('btn-report'\)\?\.addEventListener\('click'/, 'composer ⚑ is wired');
+});
+
+test('openBugReportForm: opens the form directly, dedupes within 60s', async () => {
+  const created = [];
+  const origCreate = ctx.chrome.tabs.create;
+  ctx.chrome.tabs.create = async opts => { created.push(opts.url); return { id: created.length + 40, url: opts.url }; };
+  try {
+    await X.openBugReportForm('context-menu');
+    assert.equal(created.length, 1, 'one tab');
+    assert.ok(created[0].startsWith('https://jevski.com/report#data='), 'the form URL carries the log payload');
+    await X.openBugReportForm('hotkey');
+    assert.equal(created.length, 1, 'same page within 60s → tab reactivated, not duplicated');
+  } finally {
+    ctx.chrome.tabs.create = origCreate;
+  }
+});
+
+test('openBugReportForm: builder failure falls back to GitHub issues, never a silent no-op', async () => {
+  const created = [];
+  const origCreate = ctx.chrome.tabs.create;
+  const origQuery = ctx.chrome.tabs.query;
+  const origManifest = ctx.chrome.runtime.getManifest;
+  ctx.chrome.tabs.create = async opts => { created.push(opts.url); return { id: 40, url: opts.url }; };
+  // A different page URL bypasses the dedupe state left by the previous test
+  ctx.chrome.tabs.query = async () => [{ id: 8, url: 'https://other.example/page', title: 'Other' }];
+  ctx.chrome.runtime.getManifest = () => { throw new Error('manifest unavailable'); };
+  try {
+    await X.openBugReportForm('context-menu');
+    assert.deepEqual(created, ['https://github.com/zaharenok/jevski/issues/new'], 'honest fallback page');
+  } finally {
+    ctx.chrome.tabs.create = origCreate;
+    ctx.chrome.tabs.query = origQuery;
+    ctx.chrome.runtime.getManifest = origManifest;
+  }
 });

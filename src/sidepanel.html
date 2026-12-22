@@ -90,6 +90,7 @@
           <button id="btn-vision-toggle" title="Toggle Vision (screenshots) on/off">👁</button>
           <button id="btn-voice" title="Voice session (duplex)">🎙</button>
           <button id="btn-predict" title="Prompt prediction (Tab to accept suggestions)">⚡</button>
+          <button id="btn-report" title="Report a bug — privacy-safe form with the log attached (Alt+Shift+B anywhere)">⚑</button>
         </div>
         <div class="composer-actions">
           <button id="send-btn">SEND</button>
@@ -320,6 +321,13 @@
               <option value="">— Auto (validate key to pick from provider models) —</option>
             </select>
             <span class="hint">Stronger model used automatically if an auto run gets stuck. Populated from your provider when you press VALIDATE KEY.</span>
+          </div>
+          <div class="field">
+            <label>VISION MODEL (optional)</label>
+            <select id="input-vision-model">
+              <option value="">— Auto (vision-capable model when the chat model can't see) —</option>
+            </select>
+            <span class="hint">Model for screenshots and visual grounding (see / canvas / charts) when the chat model is text-only. Populated from your provider by VALIDATE KEY.</span>
           </div>
           <div class="field">
             <label>JEVSKI RELAY URL (paid)</label>

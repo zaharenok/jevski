@@ -270,7 +270,7 @@
 
   function formatVisionUnsupportedNotice(modelName) {
     const label = String(modelName || 'current model').trim() || 'current model';
-    return `Current model (${label}) does not support screenshots/images. Switch to a vision-capable model (e.g. glm-4.6v, gpt-4o, gemini, claude) in Settings → AI to use visual grounding.`;
+    return `Current model (${label}) does not support screenshots/images. Pick a vision-capable model (e.g. glm-4.6v, gpt-4o, gemini, claude) in Settings → AI → VISION MODEL to use visual grounding.`;
   }
 
   const api = {

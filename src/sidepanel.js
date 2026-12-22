@@ -52,6 +52,7 @@
   const inputLlmProvider = document.getElementById('input-llm-provider');
   const inputModel = document.getElementById('input-model');
   const inputEscalationModel = document.getElementById('input-escalation-model');
+  const inputVisionModel = document.getElementById('input-vision-model');
   const inputApiBaseUrl = document.getElementById('input-api-base-url');
   const inputRelayUrl = document.getElementById('input-relay-url');
   const btnLoadModels = document.getElementById('btn-load-models');
@@ -717,6 +718,17 @@
           }
           inputEscalationModel.value = esc;
         }
+        // Vision model (v0.3.10): grounding/screenshots model override
+        if (inputVisionModel) {
+          const vis = s.visionModel || '';
+          if (vis && !inputVisionModel.querySelector(`option[value="${CSS.escape(vis)}"]`)) {
+            const opt = document.createElement('option');
+            opt.value = vis;
+            opt.textContent = vis;
+            inputVisionModel.appendChild(opt);
+          }
+          inputVisionModel.value = vis;
+        }
         // Voice settings (v0.2.93)
         if (inputVoiceProvider) {
           inputVoiceProvider.value = s.voiceProvider === 'openai' ? 'openai' : 'google';
@@ -799,6 +811,7 @@
           relayUrl: inputRelayUrl.value.trim(),
           llmProvider: selectedProvider(), // no auto (v0.2.59)
           ...(inputEscalationModel ? { escalationModel: inputEscalationModel.value.trim() } : {}),
+          ...(inputVisionModel ? { visionModel: inputVisionModel.value.trim() } : {}),
           ...(inputVoiceProvider ? {
             voiceProvider: inputVoiceProvider.value === 'openai' ? 'openai' : 'google',
             voiceModel: inputVoiceModel.value.trim(),
@@ -1330,6 +1343,20 @@
           }
           if (prevEsc && inputEscalationModel.querySelector(`option[value="${CSS.escape(prevEsc)}"]`)) {
             inputEscalationModel.value = prevEsc;
+          }
+        }
+        // Populate vision model select from the same live provider list
+        if (inputVisionModel) {
+          const prevVis = inputVisionModel.value;
+          inputVisionModel.innerHTML = '<option value="">Auto (vision-capable model when the chat model can\'t see)</option>';
+          for (const m of response.models) {
+            const opt = document.createElement('option');
+            opt.value = m.id;
+            opt.textContent = m.id;
+            inputVisionModel.appendChild(opt);
+          }
+          if (prevVis && inputVisionModel.querySelector(`option[value="${CSS.escape(prevVis)}"]`)) {
+            inputVisionModel.value = prevVis;
           }
         }
         inputModel.style.display = ''; // reveal the list after a valid key
@@ -2511,6 +2538,13 @@
   });
   document.getElementById('btn-logs-report')?.addEventListener('click', (e) => {
     reportBugWith(e.currentTarget);
+  });
+  // ⚑ in the composer toolbar (v0.3.11) — visible on every tab of the panel;
+  // the old button lived only in the LOGS overlay and was hard to find.
+  // Status line lands at the bottom of the chat (shared fallback).
+  document.getElementById('btn-report')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    reportBugWith(e.currentTarget, null);
   });
   document.getElementById('btn-logs-clear')?.addEventListener('click', async () => {
     try { await sendMessage({ type: 'CLEAR_LOGS' }); } catch (_) {}

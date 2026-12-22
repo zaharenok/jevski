@@ -11,7 +11,9 @@
     const followup = /^(?:добавь|надень|дорисуй) (?:к )?(?:этому )?лицу .*очк/.test(g);
     const template = root.JevDrawingPlan.parseCommand(followup ? g.replace('лицу','ему') : rawText);
     if (template) template.rawText = rawText;
-    const draw = /(?:^|[\s,.!?])(?:нарису|нарисова|изобраз|начерти|рисуй|дорису|надень|добавь|add glasses|исполни рисунок|draw\b|sketch\b|paint\b|illustrate\b)/i.test(g);
+    // нари[су] covers нарисуй/нарисовать AND the dropped-letter typo «нариуй»
+    // (н-а-р-и-у-й) — but not нарицательный/наричать (ц/ч are not intents).
+    const draw = /(?:^|[\s,.!?])(?:нари[су]|изобраз|начерти|рисуй|дорису|надень|добавь|add glasses|исполни рисунок|draw\b|sketch\b|paint\b|illustrate\b)/i.test(g);
     if (!draw && !hasClearIntent(g) && !/^(?:лицо|смайлик|очки|face|glasses)[.! ]*$/.test(g)) return null;
     const subject = g.replace(/^.*?(?:нарисуй|нарисовать|изобрази|начерти|draw\b|sketch\b)\s+/,'');
     // Reserve the fixed renderer for instructions it can fully express.
