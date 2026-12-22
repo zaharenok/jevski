@@ -463,6 +463,8 @@ function stripJsonFences(s) {
 // Chrome's chrome://extensions Errors list isn't spammed, record a cooldown
 // for background helpers (like PREDICT_INPUT), and throw a typed fatal error
 // so autoExecuteLoop and json-mode retry stop immediately instead of hammering.
+// Exception: a 429 is often TRANSIENT (v0.3.5, issue #1) — see
+// withRateLimitRetry / autoRateLimitCoolDown below before treating it fatal.
 const providerCooldowns = new Map(); // provider -> { until, code, message }
 function clearProviderCooldowns() { providerCooldowns.clear(); }
 function recordProviderCooldown(err) {
@@ -481,8 +483,22 @@ function isProviderInCooldown(provider) {
   if (Date.now() >= entry.until) { providerCooldowns.delete(String(provider || '').toLowerCase()); return false; }
   return true;
 }
-function throwProviderHttpError(provider, status, errorBody, tag) {
+// Retry-After on a 429 (seconds or HTTP-date) — honored by the retry backoff.
+function parseRetryAfterMs(response) {
+  try {
+    const h = response && response.headers && typeof response.headers.get === 'function'
+      ? response.headers.get('retry-after') : null;
+    if (!h) return null;
+    const secs = Number(h);
+    if (Number.isFinite(secs) && secs >= 0) return Math.round(secs * 1000);
+    const at = Date.parse(h);
+    if (Number.isFinite(at)) return Math.max(0, at - Date.now());
+  } catch {}
+  return null;
+}
+function throwProviderHttpError(provider, status, errorBody, tag, response) {
   const err = JevGuards.makeProviderError(provider, status, errorBody);
+  if (Number(status) === 429) err.retryAfterMs = parseRetryAfterMs(response);
   if (err.fatal) {
     console.warn(`[BG] ${tag || provider} (${status}):`, err.message);
     JevLog('API', `${tag || provider} ${err.code} (${status})`, { message: err.message, resetAt: err.resetAt || undefined }, 'warn');
@@ -499,6 +515,84 @@ function throwProviderHttpError(provider, status, errorBody, tag) {
   throw err;
 }
 
+// ── Transient 429 retry (v0.3.5, issue #1) ──
+// Providers answer 429 for seconds at a time — the service-worker log shows
+// successes interleaved with rate_limit errors a moment apart (10:15:05 ok …
+// 10:15:13 rate_limit … 10:15:14 stop). A single 429 in the decision path used
+// to be treated as fatal and killed the whole run with a false «закончился».
+// Every LLM call path now retries a bounded series with exponential backoff +
+// jitter, honoring Retry-After when the provider sends it. Only HTTP 429 is
+// retried — 401/402/403 stay immediately fatal (a key or balance problem does
+// not fix itself). Tests shrink the delays by mutating these objects.
+const RATE_LIMIT_RETRY = { attempts: 3, baseMs: 1500, jitterMs: 600, capMs: 10000 };
+function isTransientRateLimit(err) {
+  if (!err) return false;
+  if (Number(err.status) === 429) return true;
+  return err.code === 'rate_limit';
+}
+function rateLimitRetryDelayMs(attempt, err) {
+  const ra = err && Number.isFinite(err.retryAfterMs) ? err.retryAfterMs : null;
+  if (ra != null) return Math.min(Math.max(ra, 250), RATE_LIMIT_RETRY.capMs);
+  const exp = RATE_LIMIT_RETRY.baseMs * Math.pow(2, attempt);
+  const jitter = Math.floor(Math.random() * RATE_LIMIT_RETRY.jitterMs);
+  return Math.min(exp + jitter, RATE_LIMIT_RETRY.capMs);
+}
+async function withRateLimitRetry(fn, tag) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < RATE_LIMIT_RETRY.attempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientRateLimit(err) || attempt >= RATE_LIMIT_RETRY.attempts - 1) throw err;
+      const delayMs = rateLimitRetryDelayMs(attempt, err);
+      JevLog('API', `${tag || 'call'} rate limited — retry ${attempt + 1}/${RATE_LIMIT_RETRY.attempts - 1} in ${Math.round(delayMs)}ms`,
+        { provider: err.provider || null, code: err.code || null }, 'warn');
+      await new Promise(r => setTimeout(r, delayMs));
+    }
+  }
+  throw lastErr;
+}
+
+// ── Auto-loop 429 cool-down + honest stop (v0.3.5, issue #1) ──
+// Even after the retries a run can still hit a 429 (the window was longer
+// than the backoff). Instead of dying on the spot the run pauses once for
+// 20–30s (Retry-After wins when the provider sends one) and resumes the SAME
+// step — the user's log shows the provider accepts requests again seconds
+// later. Only the second failure stops the run, and the stop message says the
+// limit is TEMPORARY — never a false «закончился».
+const RATE_LIMIT_COOL_DOWN = { minMs: 20000, maxMs: 30000, capMs: 60000 };
+function rateLimitCoolDownMs(err) {
+  const ra = err && Number.isFinite(err.retryAfterMs) ? err.retryAfterMs : null;
+  if (ra != null) return Math.min(Math.max(ra, 3000), RATE_LIMIT_COOL_DOWN.capMs);
+  const span = Math.max(0, RATE_LIMIT_COOL_DOWN.maxMs - RATE_LIMIT_COOL_DOWN.minMs);
+  return RATE_LIMIT_COOL_DOWN.minMs + Math.floor(Math.random() * span);
+}
+// The one honest message for an exhausted 429 — the quota wording guards
+// produce («исчерпан лимит плана или баланс») is what users read as
+// «закончился» while the provider still works.
+function rateLimitExhaustedMessage(err) {
+  const m = String((err && err.message) || '');
+  const label = m.includes(':') ? m.split(':')[0] : 'Провайдер';
+  const reset = err && err.resetAt ? ` (сброс ${err.resetAt})` : '';
+  return `${label}: лимит запросов провайдера временно исчерпан — попробуй чуть позже${reset}.`;
+}
+// Returns 'resume' (cool-down done — retry the same step), 'stopped' (the
+// user pressed Stop during the pause — the cancel path owns stopReason) or
+// 'fatal' (not a transient 429, or the one cool-down was already spent).
+async function autoRateLimitCoolDown(state, err) {
+  if (!isTransientRateLimit(err)) return 'fatal';
+  if (state.rateLimitCooled) return 'fatal';
+  state.rateLimitCooled = true;
+  const waitMs = rateLimitCoolDownMs(err);
+  const secs = Math.round(waitMs / 1000);
+  console.warn(`[BG] Auto-execute: rate limited — cool-down ${secs}s before one resume`);
+  JevLog('AUTO', `rate limited — cool-down ${secs}s, one resume attempt`, { step: state.step, provider: err.provider || undefined }, 'warn');
+  emitAutoProgress(state, { operation: 'NOTE', explanation: `⏳ лимит запросов провайдера — пауза ${secs}с, продолжаю` });
+  await new Promise(r => setTimeout(r, waitMs));
+  return state.running !== false ? 'resume' : 'stopped';
+}
+
 // ── Paid-user relay (jevski.com): dispatch LLM calls through our backend with
 // the user's Jevski key — real z.ai/TypeSafe keys never leave the server.
 async function callViaRelay(settings, jevskiKey, { provider, body, path }) {
@@ -513,7 +607,7 @@ async function callViaRelay(settings, jevskiKey, { provider, body, path }) {
   });
   if (!response.ok) {
     const errorBody = await response.text();
-    throwProviderHttpError('relay', response.status, errorBody, 'Relay');
+    throwProviderHttpError('relay', response.status, errorBody, 'Relay', response);
   }
   return response.json();
 }
@@ -632,7 +726,12 @@ async function escalateAutoModel(state) {
 }
 async function callZaiAPI(messages, settings, options = {}) {
   try {
-    return await callZaiAPINative(messages, settings, options);
+    // Transient 429 retry (v0.3.5): every chat call — task analysis, the
+    // one-call decision, text helper, resolver, answers — retries a bounded
+    // backoff series instead of failing the run on the first rate-limit.
+    return options.noRateLimitRetry
+      ? await callZaiAPINative(messages, settings, options)
+      : await withRateLimitRetry(() => callZaiAPINative(messages, settings, options), 'chat');
   } catch (err) {
     // Model-id rejection (v0.3.4): a stuck-run escalation model can name a
     // model the endpoint doesn't carry («z-ai/glm-5.4» on Command Code). One
@@ -705,7 +804,7 @@ async function callZaiAPINative(messages, settings, options = {}) {
     });
     if (!response.ok) {
       const errorBody = await response.text();
-      throwProviderHttpError('opencode', response.status, errorBody, 'OpenCode Go');
+      throwProviderHttpError('opencode', response.status, errorBody, 'OpenCode Go', response);
     }
     const data = await response.json();
     JevLog('API', 'chat ok', { ms: JevLogDuration(__t0), usage: data.usage?.total_tokens ?? null });
@@ -737,7 +836,7 @@ async function callZaiAPINative(messages, settings, options = {}) {
     });
     if (!response.ok) {
       const errorBody = await response.text();
-      throwProviderHttpError('commandcode', response.status, errorBody, 'Command Code');
+      throwProviderHttpError('commandcode', response.status, errorBody, 'Command Code', response);
     }
     const data = await response.json();
     JevLog('API', 'chat ok', { ms: JevLogDuration(__t0), usage: data.usage?.total_tokens ?? null });
@@ -771,7 +870,7 @@ async function callZaiAPINative(messages, settings, options = {}) {
     });
     if (!response.ok) {
       const errorBody = await response.text();
-      throwProviderHttpError('local', response.status, errorBody, 'Local model server');
+      throwProviderHttpError('local', response.status, errorBody, 'Local model server', response);
     }
     const data = await response.json();
     JevLog('API', 'chat ok', { ms: JevLogDuration(__t0), usage: data.usage?.total_tokens ?? null });
@@ -822,7 +921,12 @@ async function callZaiAPINative(messages, settings, options = {}) {
 }
 
 // ── TypeSafe System One API ──
+// Public entry wraps the raw call with the transient-429 retry (v0.3.5) —
+// every auto-loop decision path funnels through here.
 async function callTypesafeAPI(payload) {
+  return withRateLimitRetry(() => callTypesafeAPINative(payload), 'decision');
+}
+async function callTypesafeAPINative(payload) {
   const keys = await Storage.getEffectiveKeys();
   const settings = await Storage.getSettings();
   if (settings.relayUrl && keys.jevskiKey) {
@@ -843,7 +947,7 @@ async function callTypesafeAPI(payload) {
     });
     if (!response.ok) {
       const errorBody = await response.text();
-      throwProviderHttpError('opencode', response.status, errorBody, 'OpenCode Go systemone');
+      throwProviderHttpError('opencode', response.status, errorBody, 'OpenCode Go systemone', response);
     }
     const ocData = await response.json();
     JevLog('API', 'decision ok', { ms: JevLogDuration(__t0) });
@@ -864,7 +968,7 @@ async function callTypesafeAPI(payload) {
     });
     if (!response.ok) {
       const errorBody = await response.text();
-      throwProviderHttpError('commandcode', response.status, errorBody, 'Command Code systemone');
+      throwProviderHttpError('commandcode', response.status, errorBody, 'Command Code systemone', response);
     }
     const ccData = await response.json();
     JevLog('API', 'decision ok', { ms: JevLogDuration(__t0) });
@@ -888,7 +992,7 @@ async function callTypesafeAPI(payload) {
 
   if (!response.ok) {
     const errorBody = await response.text();
-    throwProviderHttpError('typesafe', response.status, errorBody, 'TypeSafe');
+    throwProviderHttpError('typesafe', response.status, errorBody, 'TypeSafe', response);
   }
 
   const data = await response.json();
@@ -4281,8 +4385,12 @@ async function handleChatMessage(userMessage, history = [], selectedRegion = nul
       }
     } catch (err) {
       if (JevGuards.isFatalProviderError(err)) {
-        console.warn('[BG] TypeSafe fatal provider error:', err.message);
-        return { success: false, stopReason: err.code || 'quota_exceeded', content: `⚠ ${err.message}`, skills: summarizeSkillContext(skillContext) };
+        // Transient 429 after the retries (v0.3.5): honest temporary wording —
+        // never tell the user the quota is gone while it may still work.
+        const transient = isTransientRateLimit(err);
+        const msg = transient ? rateLimitExhaustedMessage(err) : err.message;
+        console.warn('[BG] TypeSafe fatal provider error:', msg);
+        return { success: false, stopReason: transient ? 'rate_limit' : (err.code || 'quota_exceeded'), content: `⚠ ${msg}`, skills: summarizeSkillContext(skillContext) };
       }
       console.error('[BG] TypeSafe error:', err);
       // Fall through to z.ai
@@ -4311,8 +4419,11 @@ async function handleChatMessage(userMessage, history = [], selectedRegion = nul
     return { ...textResult, skills: summarizeSkillContext(skillContext) };
   } catch (err) {
     if (JevGuards.isFatalProviderError(err)) {
-      console.warn('[BG] LLM fatal provider error:', err.message);
-      return { success: false, stopReason: err.code || 'quota_exceeded', content: `⚠ ${err.message}`, skills: summarizeSkillContext(skillContext) };
+      // Same transient-429 honesty as the TypeSafe path (v0.3.5, issue #1).
+      const transient = isTransientRateLimit(err);
+      const msg = transient ? rateLimitExhaustedMessage(err) : err.message;
+      console.warn('[BG] LLM fatal provider error:', msg);
+      return { success: false, stopReason: transient ? 'rate_limit' : (err.code || 'quota_exceeded'), content: `⚠ ${msg}`, skills: summarizeSkillContext(skillContext) };
     }
     console.error('[BG] z.ai fallback error:', err);
     return { success: false, content: `Error: ${err.message}`, skills: summarizeSkillContext(skillContext) };
@@ -7245,11 +7356,23 @@ async function autoExecuteLoop(state) {
 
     } catch (err) {
       if (JevGuards.isFatalProviderError(err)) {
-        console.warn('[BG] Auto-execute stopped — fatal provider error:', err.message);
-        state.stopReason = err.code || 'quota_exceeded';
-        state.fatalError = err.message;
-        state.history.push({ step: state.step, operation: 'ERROR', error: err.message, explanation: err.message, executed: false, done: true, timestamp: Date.now() });
-        emitAutoProgress(state, { operation: 'ANSWER', explanation: `⚠ ${err.message}`, executed: false, error: err.message });
+        // Transient 429 (v0.3.5, issue #1): the per-call retries inside
+        // withRateLimitRetry already ran — give the run ONE cool-down + resume
+        // before it may stop. Evidence: the provider answered seconds after a
+        // rate_limit in the very same run. Every LLM call in a step happens
+        // BEFORE the step log lands, so re-running the same step number is safe.
+        const cool = await autoRateLimitCoolDown(state, err);
+        if (cool === 'resume') { state.step--; continue; } // same step, fresh decision
+        if (cool === 'stopped') break; // user pressed Stop during the pause
+        const transient = isTransientRateLimit(err);
+        const fatalMsg = transient ? rateLimitExhaustedMessage(err) : err.message;
+        console.warn('[BG] Auto-execute stopped — fatal provider error:', fatalMsg);
+        // A 429 is temporary by nature: report it as rate_limit with an honest
+        // «попробуй чуть позже», never as an exhausted quota (issue #1).
+        state.stopReason = transient ? 'rate_limit' : (err.code || 'quota_exceeded');
+        state.fatalError = fatalMsg;
+        state.history.push({ step: state.step, operation: 'ERROR', error: fatalMsg, explanation: fatalMsg, executed: false, done: true, timestamp: Date.now() });
+        emitAutoProgress(state, { operation: 'ANSWER', explanation: `⚠ ${fatalMsg}`, executed: false, error: fatalMsg });
         break;
       }
       console.error('[BG] Auto-execute step error:', err);
@@ -7756,7 +7879,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             const result = await callZaiAPI([
               { role: 'system', content: sys },
               { role: 'user', content: userMsg }
-            ], { ...settings, maxTokens: 160, temperature: 0.4 }, { json: true });
+            ], { ...settings, maxTokens: 160, temperature: 0.4 }, { json: true, noRateLimitRetry: true });
             const parsed = JSON.parse(stripJsonFences(result?.content || ''));
             const suggestions = Array.isArray(parsed && parsed.suggestions)
               ? parsed.suggestions.filter(s => typeof s === 'string' && s.trim()).map(s => s.trim().slice(0, 120)).slice(0, 3)
@@ -7769,10 +7892,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             }
             sendResponse({ success: true, suggestions });
           } catch (err) {
-            // Predictions are best-effort: never surface errors to the chat,
-            // but leave a trace in the 📜 logs so silence is explainable.
-            JevLog('PREDICT', 'prediction failed', { error: (err && err.message) || String(err) }, 'warn');
-            console.log('[BG] PREDICT_INPUT: provider call failed —', err.message);
+            // Predictions are best-effort: never surface errors to the chat.
+            // A 429 already logged one warn + recorded the provider cooldown
+            // (the next 60s of keystrokes skip the LLM entirely) — logging it
+            // again here would just spam the logs on every keystroke.
+            if (!isTransientRateLimit(err)) {
+              JevLog('PREDICT', 'prediction failed', { error: (err && err.message) || String(err) }, 'warn');
+              console.log('[BG] PREDICT_INPUT: provider call failed —', err.message);
+            }
             sendResponse({ success: true, suggestions: [] });
           }
           break;
