@@ -2,6 +2,8 @@
 
 ## Project Overview
 
+[Product vision](VISION.md): prioritize verified task completion and reliability in the Chrome extension over new features. Browser control must not require MCP, a desktop driver, or a separate browser.
+
 Jevski — Chrome MV3 extension: an AI agent that controls browser pages from a side-panel chat. Decisions come from the TypeSafe System One API (click/type/select on snapshot elements); text values, navigation-intent classification, and free-text answers come from z.ai GLM. A zero-dependency Node server (`mcp/jev-mcp.js`) bridges MCP clients (Claude Desktop, Cursor, …) to the same extension APIs over HTTP long-poll.
 
 ## Architecture & Data Flow
