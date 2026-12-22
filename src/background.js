@@ -157,6 +157,10 @@ const Storage = {
         // Escalation (osmodive): stronger chat model for stuck auto runs —
         // empty = provider default (glm-5.4 / zai-org/GLM-5.4 on Command Code)
         escalationModel: '',
+        // Vision routing (v0.3.10): model for screenshots / visual grounding
+        // (see, canvas clicks, gesture vision). Empty = auto: a vision-capable
+        // model is picked per provider when the chat model is known text-only.
+        visionModel: '',
         // Voice (v0.2.93): duplex voice sessions via WebRTC from the panel
         voiceProvider: 'google',
         voiceModel: 'gemini-live-duplex-1',
@@ -188,6 +192,7 @@ const Storage = {
         agentEngine: 'onecall',
         cmdModel: DEFAULT_CC_MODEL,
         escalationModel: '',
+        visionModel: '',
         voiceProvider: 'google',
         voiceModel: 'gemini-live-duplex-1',
         voiceName: 'Fola',
@@ -499,7 +504,19 @@ function stripJsonFences(s) {
 // Exception: a 429 is often TRANSIENT (v0.3.5, issue #1) — see
 // withRateLimitRetry / autoRateLimitCoolDown below before treating it fatal.
 const providerCooldowns = new Map(); // provider -> { until, code, message }
-function clearProviderCooldowns() { providerCooldowns.clear(); }
+// One TypeSafe 401/403 means the key is dead until the user changes it —
+// judge/review calls skip instead of repeating the failure (a drawing run
+// used to burn 3 doomed attempts on an expired key).
+let typesafeAuthDead = false;
+// Auto-picked vision model the provider rejected — stop re-suggesting it this
+// SW lifetime; visual grounding falls back to the honest text-only notice.
+let autoVisionDeadModel = '';
+function clearProviderCooldowns() {
+  providerCooldowns.clear();
+  // A settings save may carry a fixed key or a fresh vision pick — re-arm both.
+  typesafeAuthDead = false;
+  autoVisionDeadModel = '';
+}
 function recordProviderCooldown(err) {
   if (!err || !err.provider) return;
   if (err.code !== 'quota_exceeded' && err.code !== 'rate_limit' && err.code !== 'auth_error') return;
@@ -831,6 +848,38 @@ function escalationModelFor(settings, keys) {
   if (provider === 'commandcode') return 'zai-org/GLM-5.4';
   return 'glm-5.4'; // zai + opencode
 }
+// TypeSafe availability gate: a stored key (or relay) AND not marked dead by
+// an earlier 401/403 this SW lifetime (callTypesafeAPI marks; a settings save
+// clears via clearProviderCooldowns — the user may have fixed the key).
+function typeSafeUsable(keys, settings) {
+  if (typesafeAuthDead) return false;
+  return !!(keys && (keys.typesafeKey || (keys.jevskiKey && settings && settings.relayUrl)));
+}
+// Vision routing (v0.3.10): screenshots and visual grounding ride a
+// vision-capable model, not the text-only chat model. settings.visionModel
+// (Settings → VISION MODEL) overrides; otherwise a provider-known vision
+// model is picked automatically when the chat model is known text-only.
+// Returns the model id to use for grounding calls, or null to keep the chat
+// model (vision-capable or unknown capability). Local providers have no known
+// vision id — the user picks one explicitly.
+const PROVIDER_VISION_MODEL = {
+  zai: 'glm-4.6v',
+  commandcode: 'zai-org/GLM-4.6v', // CC ids are provider-scoped: zai-org/, NOT z-ai/ (see escalationModelFor)
+  opencode: 'glm-4.6v'
+};
+async function resolveVisionModel(settings) {
+  const s = settings || await Storage.getSettings();
+  const override = String(s.visionModel || '').trim();
+  if (override) return override;
+  const cur = String(s.model || '');
+  const known = typeof JevQuadtree !== 'undefined' ? JevQuadtree.isKnownVisionModel(cur) : null;
+  if (known !== false) return null; // vision-capable or unknown → the chat model decides for itself
+  // effectiveProvider is unset for the plain z.ai path (and the relay, which
+  // forwards z.ai-style ids) — that is the default branch of callZaiAPINative.
+  const keys = await Storage.getEffectiveKeys();
+  const candidate = PROVIDER_VISION_MODEL[keys.effectiveProvider || 'zai'] || null;
+  return candidate && candidate !== autoVisionDeadModel ? candidate : null;
+}
 // Stuck signal #2: the current step measured no page change AND the previous
 // step also measured none — two consecutive pageChanged === false. Only real
 // action steps count (v0.3.4): DONE/CHECK/NOTE subtask stages execute nothing,
@@ -1067,7 +1116,12 @@ async function callZaiAPINative(messages, settings, options = {}) {
 // Public entry wraps the raw call with the transient-429 retry (v0.3.5) —
 // every auto-loop decision path funnels through here.
 async function callTypesafeAPI(payload) {
-  return withRateLimitRetry(() => callTypesafeAPINative(payload), 'decision');
+  try {
+    return await withRateLimitRetry(() => callTypesafeAPINative(payload), 'decision');
+  } catch (err) {
+    if (err && err.code === 'auth_error') typesafeAuthDead = true;
+    throw err;
+  }
 }
 async function callTypesafeAPINative(payload) {
   const keys = await Storage.getEffectiveKeys();
@@ -2002,6 +2056,8 @@ async function visualLocateOnTab(tabId, { target, depth = 2, finalGrid = 2, clic
   if (!tabId) return { success: false, error: 'No tabId' };
   const t = String(target || '').trim();
   if (!t) return { success: false, error: 'target required — describe what to find visually' };
+  let visionModel = null; // resolved vision route — visible to the catch below
+  let chatModel = ''; // the user's chat model — notice fallback when no route
   try {
     const lock = checkTabLock(tabId);
     if (lock.locked) return { success: false, error: lock.error };
@@ -2012,11 +2068,16 @@ async function visualLocateOnTab(tabId, { target, depth = 2, finalGrid = 2, clic
     const tab = await chrome.tabs.get(tabId);
     if (isRestrictedUrl(tab.url)) return { success: false, error: RESTRICTED_URL_ERROR };
     const settings = await Storage.getSettings();
-    if (typeof JevQuadtree !== 'undefined' && settings?.model && JevQuadtree.isKnownVisionModel(settings.model) === false) {
-      const notice = JevQuadtree.formatVisionUnsupportedNotice(settings.model);
-      console.warn('[BG] Visual locate skipped (known text-only model):', settings.model);
-      try { chrome.runtime.sendMessage({ type: 'VISION_UNSUPPORTED', model: settings.model, message: notice }).catch(() => {}); } catch {}
-      return { success: false, code: 'vision_unsupported', model: settings.model, error: notice };
+    chatModel = settings.model || '';
+    // Vision routing (v0.3.10): grounding calls go to the configured or
+    // provider-auto vision model when the chat model can't see.
+    visionModel = await resolveVisionModel(settings);
+    const useSettings = visionModel ? { ...settings, model: visionModel } : settings;
+    if (typeof JevQuadtree !== 'undefined' && useSettings.model && JevQuadtree.isKnownVisionModel(useSettings.model) === false) {
+      const notice = JevQuadtree.formatVisionUnsupportedNotice(useSettings.model);
+      console.warn('[BG] Visual locate skipped (known text-only model):', useSettings.model);
+      try { chrome.runtime.sendMessage({ type: 'VISION_UNSUPPORTED', model: useSettings.model, message: notice }).catch(() => {}); } catch {}
+      return { success: false, code: 'vision_unsupported', model: useSettings.model, error: notice };
     }
     const metricsRes = await chrome.scripting.executeScript({
       target: { tabId },
@@ -2048,7 +2109,7 @@ async function visualLocateOnTab(tabId, { target, depth = 2, finalGrid = 2, clic
               { type: 'image_url', image_url: { url: cropDataUrl } }
             ] }
           ],
-          { ...settings, maxTokens: 8 } // single-digit reply → tiny token budget
+          { ...useSettings, maxTokens: 8 } // single-digit reply → tiny token budget
         );
         return res?.content || '';
       };
@@ -2093,9 +2154,14 @@ async function visualLocateOnTab(tabId, { target, depth = 2, finalGrid = 2, clic
     }
   } catch (err) {
     const msg = err && err.message ? err.message : String(err);
-    if (typeof JevQuadtree !== 'undefined' && JevQuadtree.isVisionUnsupportedError(msg)) {
+    // The auto-picked route failed once — stop re-suggesting it this SW
+    // lifetime (an explicit override is never retired by a failure).
+    if (visionModel) {
       const s = await Storage.getSettings().catch(() => ({}));
-      const model = (s && s.model) || 'current model';
+      if (!((s && String(s.visionModel || '').trim())) && (err && err.code) !== 'rate_limit') autoVisionDeadModel = visionModel;
+    }
+    if (typeof JevQuadtree !== 'undefined' && JevQuadtree.isVisionUnsupportedError(msg)) {
+      const model = visionModel || chatModel || 'current model';
       const notice = JevQuadtree.formatVisionUnsupportedNotice(model);
       console.warn('[BG] Visual locate unavailable (text-only model):', model);
       try { chrome.runtime.sendMessage({ type: 'VISION_UNSUPPORTED', model, message: notice }).catch(() => {}); } catch {}
@@ -3538,7 +3604,7 @@ async function runTaskControl(tabId,goal,stopped=()=>false) {
 
 async function evaluateOutput(task, evidence) {
   const keys = await Storage.getEffectiveKeys();
-  const enabled = keys.typesafeKey || (keys.jevskiKey && (await Storage.getSettings()).relayUrl);
+  const enabled = typeSafeUsable(keys, await Storage.getSettings());
   const review = enabled && evidence.observed && !evidence.failed ? await goalModel(() =>
     callTypesafeAPI({model:'jev-latest', state:{task,evidence},
       questions:{outcome:JevGoal.review(task.goal),...JevTask.questions(task)}})) : null;
@@ -3551,7 +3617,7 @@ async function prepareScene(parsed,tabId) {
   const settings = await Storage.getSettings();
   const relay = keys.jevskiKey && settings.relayUrl;
   const previous = lastDrawingStyles.get(tabId+':scene');
-  const judge = keys.typesafeKey || relay ? await goalModel(()=>callTypesafeAPI({
+  const judge = typeSafeUsable(keys, settings) ? await goalModel(()=>callTypesafeAPI({
     model:'jev-latest',state:{task},questions:{specificity:JevGoal.specificity(task.goal)}
   })) : null;
   if (judge?.answers?.specificity?.choice === 'CLARIFY') return {...parsed,clarify:true};
@@ -3600,7 +3666,7 @@ async function prepareScene(parsed,tabId) {
       ? 'Не удалось построить допустимый рисунок. Упростите композицию или разделите её на части.'
       : 'Для произвольной композиции подключите LLM в настройках. Локально доступны базовые фигуры.'};
   }
-  if (!local && (keys.typesafeKey || relay)) {
+  if (!local && typeSafeUsable(keys, settings)) {
     const preflight = await goalModel(()=>callTypesafeAPI({
       model:'jev-latest',state:{task,scene},questions:{coverage:{
         type:'choice', criteria:{READY:'Requested objects, quantities, colors and layout are all represented.',
@@ -3634,7 +3700,7 @@ async function prepareDrawing(parsed, tabId) {
     if (!previous) return {...parsed,clarify:true};
     return JevGoal.complete(parsed,'MIXED',previous,null);
   }
-  const jev = keys.typesafeKey || relay ? await goalModel(() => callTypesafeAPI({
+  const jev = typeSafeUsable(keys, settings) ? await goalModel(() => callTypesafeAPI({
     model:'jev-latest', state:{ goal, ...slots },
     questions:{ specificity: JevGoal.specificity(goal, true) }
   })) : null;
@@ -3687,7 +3753,7 @@ async function reviewDrawing(parsed, result, tabId) {
   const questions = {outcome:JevGoal.review(parsed.rawText),...(task.benchmark ? JevTask.questions(task) : {})};
   steps.forEach((s,i) => { questions['part'+i] = JevGoal.review(s.intent || s.label || s.id); });
   const keys = await Storage.getEffectiveKeys();
-  const reply = keys.typesafeKey || (keys.jevskiKey && (await Storage.getSettings()).relayUrl)
+  const reply = typeSafeUsable(keys, await Storage.getSettings())
     ? await goalModel(() => callTypesafeAPI({model:'jev-latest',state:{
         task, goal:parsed.rawText, plan:drawingDescription(parsed), brief:parsed.brief,
         observations:steps.map(({id,executed,verification,observedShape})=>({id,executed,verification,observedShape})),

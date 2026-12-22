@@ -27,6 +27,23 @@ test('parse strips the navigation clause from composite drawing goals', () => {
   assert.equal(single, null, 'nav-only goal is not a drawing');
 });
 
+test('parse tolerates the common «нариуй» typo (v0.3.10)', () => {
+  // The user's actual goal from the excalidraw bug log — a typo must not
+  // drop a drawing run into the generic decision loop (it died on vision).
+  const typo = JevScene.parse('а нариуй ка девушку');
+  assert.ok(typo, 'typo draw verb detected');
+  assert.equal(typo.kind, 'scene');
+  assert.equal(typo.rawText, 'а нариуй ка девушку', 'raw text kept for the scene model');
+
+  assert.ok(JevScene.parse('нариуй котика'), 'bare typo verb');
+  assert.ok(JevScene.parse('нарисуй домик'), 'regular verb still matches via нари[йс]');
+});
+
+test('parse does not fire on нари- words that are not drawing intents', () => {
+  assert.equal(JevScene.parse('нарицательная стоимость акций'), null, 'нарицательн… is economics, not drawing');
+  assert.equal(JevScene.parse('сколько будет 1500 / 0'), null, 'arithmetic stays arithmetic');
+});
+
 test('coerce unwraps nested scene containers', () => {
   const scene = JevScene.coerce({
     explanation: 'дерево',
