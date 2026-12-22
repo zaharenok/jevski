@@ -1489,11 +1489,19 @@ function isFactReadGoal(goal) { return INFO_FACT_RE.test(String(goal || '')); }
 
 function isRestrictedUrl(url) {
   if (!url) return true;
+  // v0.3.6: local/document schemes are off-limits too — jev_navigate /
+  // jev_open_tab into file:// plus a screenshot is a local-file read, and
+  // data:/javascript: URLs are navigation-based script sinks.
   return url.startsWith('chrome://') ||
          url.startsWith('chrome-extension://') ||
          url.startsWith('chrome-devtools://') ||
          url.startsWith('edge://') ||
          url.startsWith('about:') ||
+         url.startsWith('file:') ||
+         url.startsWith('ftp:') ||
+         url.startsWith('data:') ||
+         url.startsWith('javascript:') ||
+         url.startsWith('view-source:') ||
          url.startsWith('https://chrome.google.com/webstore/') ||
          url === 'https://chrome.google.com/webstore' ||
          url.startsWith('https://chromewebstore.google.com');

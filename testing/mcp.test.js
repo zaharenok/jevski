@@ -155,3 +155,58 @@ test('bridge: --stdio answers MCP tools/list with the full tool set', async (t) 
   assert.ok(msg.result.tools.every((tool) => tool.name.startsWith('jev_') && tool.description.length > 0));
   assert.ok(msg.result.tools.some((tool) => tool.name === 'jev_visual_locate'), 'visual grounding tool listed');
 });
+
+// ── v0.3.6 security hardening ────────────────────────────────────────────
+
+// Spawn with an explicit env (no process.env re-spread: callers delete keys
+// from their copy, and re-spread here would silently restore them).
+function spawnToExit(env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [SERVER], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let err = '';
+    child.stderr.on('data', (c) => { err += c; });
+    const timer = setTimeout(() => { child.kill(); reject(new Error('bridge did not exit within 5s:\n' + err)); }, 5000);
+    child.on('exit', (code) => { clearTimeout(timer); resolve({ code, err }); });
+    child.on('error', reject);
+  });
+}
+
+test('bridge: refuses a non-loopback bind while the public default key is configured', async () => {
+  const env = { ...process.env, JEV_HOST: '0.0.0.0', JEV_PORT: String(await freePort()) };
+  delete env.JEVSKI_API_KEY; // fall back to the built-in default
+  const { code, err } = await spawnToExit(env);
+  assert.equal(code, 1, 'must exit instead of binding all interfaces');
+  assert.match(err, /Refusing to bind/);
+  assert.match(err, /JEVSKI_API_KEY/);
+});
+
+test('bridge: an explicitly empty JEVSKI_API_KEY fails closed', async () => {
+  const env = { ...process.env, JEVSKI_API_KEY: '', JEV_PORT: String(await freePort()) };
+  const { code, err } = await spawnToExit(env);
+  assert.equal(code, 1, 'an operator who blanked the key must not get the public default');
+  assert.match(err, /set but empty/);
+});
+
+test('bridge: foreign Origin and Host are rejected even with a valid key', async (t) => {
+  const port = await startServer(t);
+  const evilOrigin = await request(port, 'POST', '/api/command', {
+    key: KEY, headers: { Origin: 'https://evil.example' }, body: { tool: 'jev_status', args: {} },
+  });
+  assert.equal(evilOrigin.status, 403, 'a cross-origin page must not drive the bridge');
+  const nullOrigin = await request(port, 'GET', '/api/status', { key: KEY, headers: { Origin: 'null' } });
+  assert.equal(nullOrigin.status, 403, 'Origin: null (sandboxed iframe) is a page too');
+  const evilHost = await request(port, 'GET', '/api/status', { key: KEY, headers: { Host: `evil.example:${port}` } });
+  assert.equal(evilHost.status, 400, 'DNS-rebinding Host must not pass on a loopback bind');
+  const extOrigin = await request(port, 'GET', '/api/status', { key: KEY, headers: { Origin: 'chrome-extension://abcdefghijklmnop' } });
+  assert.equal(extOrigin.status, 200, 'the extension origin keeps working');
+  const plain = await request(port, 'GET', '/api/status', { key: KEY });
+  assert.equal(plain.status, 200, 'native clients (no Origin) keep working');
+});
+
+test('bridge: request bodies are capped at 1 MB', async (t) => {
+  const port = await startServer(t);
+  const big = { tool: 'jev_status', args: { pad: 'x'.repeat(1024 * 1024 + 64) } };
+  const r = await request(port, 'POST', '/api/command', { key: KEY, body: big });
+  assert.equal(r.status, 413);
+  assert.match(r.text, /too large/);
+});

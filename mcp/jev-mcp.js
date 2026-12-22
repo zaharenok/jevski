@@ -10,7 +10,8 @@
  *   node jev-mcp.js --install-daemon   # macOS: run permanently via launchd (survives reboot, auto-restarts)
  *   node jev-mcp.js --uninstall-daemon # macOS: stop and remove the daemon
  *   JEV_PORT=9000 node jev-mcp.js      # Custom port
- *   JEV_HOST=0.0.0.0 node jev-mcp.js    # Bind all interfaces (default: 127.0.0.1 only)
+ *   JEV_HOST=0.0.0.0 node jev-mcp.js    # Bind all interfaces (default: 127.0.0.1 only;
+                                        #   refuses to start while JEVSKI_API_KEY is unset/default)
  *   JEV_TAILSCALE=1 node jev-mcp.js     # Same as --tailscale (auto-bind Tailscale interface)
  *   JEV_MCP_URL=http://100.x.y.z:8766 node jev-mcp.js --stdio  # Forward stdio calls to a remote bridge
  *   JEVSKI_API_KEY=key1,key2 node jev-mcp.js  # Multi-key auth (comma-separated)
@@ -18,6 +19,7 @@
 
 const http = require('http');
 const readline = require('readline');
+const crypto = require('crypto');
 
 // Package version — read from package.json so npm-published builds report correctly
 let PKG_VERSION = '0.0.0';
@@ -31,8 +33,26 @@ const SELF_HOST = (HOST === '0.0.0.0' || HOST === '::') ? '127.0.0.1' : HOST;
 const SELF_URL = `http://${SELF_HOST.includes(':') ? `[${SELF_HOST}]` : SELF_HOST}:${PORT}`;
 const REMOTE_MCP_URL = (process.env.JEV_MCP_URL || '').trim().replace(/\/+$/, '');
 const TAILSCALE_WANTED = process.argv.includes('--tailscale') || process.env.JEV_TAILSCALE === '1' || process.env.JEV_TAILSCALE === 'true';
-// Support multiple API keys (comma-separated)
-const API_KEYS = (process.env.JEVSKI_API_KEY || 'test-key-change-me').split(',').map(k => k.trim()).filter(Boolean);
+// Support multiple API keys (comma-separated).
+// The built-in default key is public — it lives in this repo and in every
+// README — so it is only ever accepted on a loopback bind: assertBindIsSafe()
+// refuses any non-loopback bind (0.0.0.0 / LAN / Tailscale) while the default
+// key is the one configured (v0.3.6 hardening).
+const DEFAULT_KEY = 'test-key-change-me';
+const ENV_KEY = process.env.JEVSKI_API_KEY;
+if (ENV_KEY !== undefined && !ENV_KEY.split(',').some(k => k.trim())) {
+  console.error('[jevski-mcp] JEVSKI_API_KEY is set but empty — refusing to start without a key. Unset it to use the built-in default (loopback only), or set a strong key.');
+  process.exit(1);
+}
+const API_KEYS = (ENV_KEY === undefined ? DEFAULT_KEY : ENV_KEY).split(',').map(k => k.trim()).filter(Boolean);
+const LOOPBACK_BIND = HOST === 'localhost' || HOST === '::1' || /^127\./.test(HOST);
+
+function assertBindIsSafe(bindHost, label) {
+  const loopback = bindHost === 'localhost' || bindHost === '::1' || /^127\./.test(bindHost);
+  if (loopback || !API_KEYS.includes(DEFAULT_KEY)) return;
+  console.error(`[jevski-mcp] Refusing to bind ${bindHost}:${PORT}${label || ''} with the built-in default key — anyone who can reach the port would control the browser. Set JEVSKI_API_KEY to a strong key first.`);
+  process.exit(1);
+}
 
 function detectTailscale() {
   try {
@@ -77,10 +97,18 @@ function commandTimeoutMs(tool, args) {
 
 function enqueueCommand(tool, args) {
   return new Promise((resolve, reject) => {
+    // Bounded queue: an offline extension must not let commands accumulate
+    // forever (memory DoS with the default key in play).
+    if (commandQueue.length >= 500) {
+      reject(new Error('Command queue is full (500) — the extension is not consuming commands'));
+      return;
+    }
     const id = ++cmdCounter;
     const timeoutMs = commandTimeoutMs(tool, args);
     const timeout = setTimeout(() => {
       resultCallbacks.delete(id);
+      // Drop an unpolled command too, or it stays queued after its caller left.
+      commandQueue = commandQueue.filter(c => c.id !== id);
       reject(new Error(`Command ${id} (${tool}) timed out after ${Math.round(timeoutMs / 1000)}s`));
     }, timeoutMs);
     resultCallbacks.set(id, { resolve, reject, timeout, tool, args });
@@ -109,11 +137,54 @@ async function forwardCommand(tool, args) {
 }
 
 // ── Auth ──
+// Hash-then-compare so a custom key cannot be probed by response timing.
+function keyMatches(candidate) {
+  if (typeof candidate !== 'string' || !candidate) return false;
+  const a = crypto.createHash('sha256').update(candidate).digest();
+  return API_KEYS.some(k => crypto.timingSafeEqual(a, crypto.createHash('sha256').update(k).digest()));
+}
+
 function checkAuth(req, parsedUrl) {
   const authHeader = req.headers['authorization'] || '';
   const token = authHeader.replace('Bearer ', '');
   const urlKey = (parsedUrl || new URL(req.url, `http://localhost:${PORT}`)).searchParams.get('key');
-  return API_KEYS.includes(token) || API_KEYS.includes(urlKey);
+  return keyMatches(token) || (urlKey != null && keyMatches(urlKey));
+}
+
+// Read a JSON request body with a hard 1 MB cap — unbounded accumulation let
+// any key holder (the default key is public) exhaust the bridge's memory.
+// Calls onDone(parsed) or, on an oversize/invalid body, answers itself.
+function readJsonBody(req, res, onDone) {
+  let body = '';
+  let answered = false;
+  req.on('data', (c) => {
+    if (answered) return;
+    body += c;
+    if (body.length > 1024 * 1024) {
+      answered = true;
+      res.writeHead(413, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Request body too large (1 MB max)' }));
+      // Destroy only after the response is on the wire — killing the socket
+      // first would cut the 413 off mid-flight.
+      res.once('finish', () => { try { req.destroy(); } catch {} });
+    }
+  });
+  req.on('end', () => {
+    if (answered) return;
+    answered = true;
+    try {
+      onDone(JSON.parse(body || '{}'));
+    } catch (err) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message }));
+    }
+  });
+  req.on('error', () => {
+    if (answered) return;
+    answered = true;
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Request stream failed' }));
+  });
 }
 
 // ── HTTP Server ──
@@ -145,8 +216,41 @@ function handleHttp(req, res) {
     return;
   }
 
+  // v0.3.6: browser pages must never drive or read the bridge.
+  // - Origin: a cross-origin page POST is the CSRF shape (simple requests
+  //   skip preflight, so "no CORS headers" never stopped them). Only the
+  //   extension's own origin is allowed; native clients (curl, MCP daemons)
+  //   send no Origin at all.
+  // - Host: on a loopback bind a rebound DNS name would make a page
+  //   same-origin with the bridge and able to READ responses (sessions, SSE,
+  //   queue). Anything but our own loopback/tailnet names is rejected.
+  const origin = req.headers.origin;
+  if (origin && !origin.startsWith('chrome-extension://')) {
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Origin not allowed' }));
+    return;
+  }
+  if (LOOPBACK_BIND) {
+    const hostName = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+    const allowedHosts = ['localhost', '127.0.0.1', '::1', SELF_HOST];
+    if (tailscaleInfo) {
+      allowedHosts.push(tailscaleInfo.ip);
+      if (tailscaleInfo.dnsName) allowedHosts.push(tailscaleInfo.dnsName);
+    }
+    if (!allowedHosts.includes(hostName)) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Host header not allowed' }));
+      return;
+    }
+  }
+
   // SSE stream — external agents subscribe for live updates
   if (req.method === 'GET' && pathname === '/api/sse') {
+    if (sseSubscribers.size >= 8) { // unbounded fan-out was a memory/CPU amplifier
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Too many SSE subscribers (8 max)' }));
+      return;
+    }
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
@@ -196,30 +300,23 @@ function handleHttp(req, res) {
 
   // Extension posts results — also broadcast to SSE subscribers
   if (req.method === 'POST' && pathname === '/api/result') {
-    let body = '';
-    req.on('data', c => body += c);
-    req.on('end', () => {
-      try {
-        const { id, result, error } = JSON.parse(body);
-        const cb = resultCallbacks.get(id);
-        if (cb) {
-          clearTimeout(cb.timeout);
-          resultCallbacks.delete(id);
-          if (error) cb.reject(new Error(error));
-          else cb.resolve(result);
-          console.error(`[jevski-mcp] Result for #${id}: ${error ? 'ERROR' : 'OK'}`);
-        }
-        // Broadcast to SSE subscribers
-        const sseData = JSON.stringify({ id, result, error, timestamp: Date.now() });
-        for (const [sid, sseRes] of sseSubscribers) {
-          try { sseRes.write(`data: ${sseData}\n\n`); } catch {}
-        }
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: true }));
-      } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: err.message }));
+    readJsonBody(req, res, (payload) => {
+      const { id, result, error } = payload || {};
+      const cb = resultCallbacks.get(id);
+      if (cb) {
+        clearTimeout(cb.timeout);
+        resultCallbacks.delete(id);
+        if (error) cb.reject(new Error(error));
+        else cb.resolve(result);
+        console.error(`[jevski-mcp] Result for #${id}: ${error ? 'ERROR' : 'OK'}`);
       }
+      // Broadcast to SSE subscribers
+      const sseData = JSON.stringify({ id, result, error, timestamp: Date.now() });
+      for (const [sid, sseRes] of sseSubscribers) {
+        try { sseRes.write(`data: ${sseData}\n\n`); } catch {}
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
     });
     return;
   }
@@ -275,11 +372,9 @@ function handleHttp(req, res) {
   }
 
   if (req.method === 'POST' && pathname === '/api/sessions/replay') {
-    let body = '';
-    req.on('data', c => body += c);
-    req.on('end', async () => {
+    readJsonBody(req, res, async (payload) => {
       try {
-        const { sessionId } = JSON.parse(body);
+        const { sessionId } = payload || {};
         const r = await enqueueCommand('jev_replay_session', { sessionId });
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(r));
@@ -293,11 +388,9 @@ function handleHttp(req, res) {
 
   // ── Agent endpoint — send a goal, get live progress via SSE ──
   if (req.method === 'POST' && pathname === '/api/agent') {
-    let body = '';
-    req.on('data', c => body += c);
-    req.on('end', async () => {
+    readJsonBody(req, res, async (payload) => {
       try {
-        const { goal, maxSteps = 20, tabId, timeoutMs } = JSON.parse(body);
+        const { goal, maxSteps = 20, tabId, timeoutMs } = payload || {};
         if (!goal) { res.writeHead(400); res.end(JSON.stringify({ error: 'goal required' })); return; }
         const r = await enqueueCommand('jev_chat', { message: goal, tabId, auto: true, maxSteps, ...(timeoutMs ? { timeoutMs } : {}) });
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -313,11 +406,9 @@ function handleHttp(req, res) {
   // Command endpoint — MCP stdio bridges forward tool calls here when another
   // jev-mcp process owns the port. Enqueues locally, resolves with the result.
   if (req.method === 'POST' && pathname === '/api/command') {
-    let body = '';
-    req.on('data', c => body += c);
-    req.on('end', async () => {
+    readJsonBody(req, res, async (payload) => {
       try {
-        const { tool, args } = JSON.parse(body);
+        const { tool, args } = payload || {};
         const result = await enqueueCommand(tool, args || {});
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true, result }));
@@ -509,6 +600,7 @@ function startTailscaleListener() {
   tsServer.once('error', (err) => {
     console.error(`[jevski-mcp] Tailscale bind ${ts.ip}:${PORT} failed:`, err.message);
   });
+  assertBindIsSafe(ts.ip, ' (--tailscale)'); // tailnet exposure needs a real key
   tsServer.listen(PORT, ts.ip, () => {
     tailscaleInfo = ts;
     console.error(`[jevski-mcp] Tailscale bridge active: ${ts.url} (${ts.ipUrl})`);
@@ -541,6 +633,7 @@ if (process.argv.includes('--install-daemon')) {
         console.error('[jevski-mcp] server error:', err.message);
       }
     });
+    assertBindIsSafe(HOST); // same rule as HTTP mode: exposure needs a real key
     server.listen(PORT, HOST, () => startTailscaleListener());
   }
 } else {
@@ -564,5 +657,6 @@ if (process.argv.includes('--install-daemon')) {
     process.exit(1);
   });
   console.error(`[jevski-mcp] v${PKG_VERSION} ${SELF_URL} (${API_KEYS.length} key(s))`);
+  assertBindIsSafe(HOST); // 0.0.0.0 / LAN bind must never run on the public default key
   server.listen(PORT, HOST, () => startTailscaleListener());
 }
