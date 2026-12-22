@@ -51,6 +51,39 @@ function loadSharedKeys() {
   return _sharedKeysPromise;
 }
 
+// ── Chat model defaults (v0.3.7) ──
+// z.ai retired old chat ids: glm-4-flash now answers 400 code 1211 "Unknown
+// Model". glm-5.3-flash is verified live on the z.ai coding endpoint (the
+// 2026-12-22 SW log shows successful calls minutes before the failure).
+const DEFAULT_ZAI_MODEL = 'glm-5.3-flash';
+const DEFAULT_CC_MODEL = 'z-ai/glm-5.3-flash';
+const DEFAULT_OC_MODEL = 'glm-5.3-flash';
+// Settings guard: the panel can persist model:'' (a failed VALIDATE empties
+// the model select and Save sends the select value verbatim). After that
+// every call silently fell back to a stale dead model id. On read, an empty
+// model is restored to the provider default and logged once.
+let _emptyModelLogged = false;
+function defaultModelFor(provider, settings) {
+  if (provider === 'commandcode') return (settings && settings.cmdModel) || DEFAULT_CC_MODEL;
+  if (provider === 'local') return ''; // the local call site keeps its own default (llama3.2)
+  return DEFAULT_ZAI_MODEL;
+}
+function restoreEmptyModel(settings) {
+  if (!settings || typeof settings !== 'object') return settings;
+  if (settings.model != null && String(settings.model).trim() === '') {
+    const def = defaultModelFor(settings.llmProvider, settings);
+    if (def) {
+      settings.model = def;
+      if (!_emptyModelLogged) {
+        _emptyModelLogged = true;
+        console.warn('[BG] stored chat model was empty — restored provider default:', def);
+        JevLog('SETTINGS', 'stored chat model was empty — restored provider default ' + def, null, 'warn');
+      }
+    }
+  }
+  return settings;
+}
+
 const Storage = {
   async getKeys() {
     try {
@@ -109,8 +142,8 @@ const Storage = {
   async getSettings() {
     try {
       const result = await chrome.storage.local.get('jev_settings');
-      return {
-        model: 'glm-4-flash',
+      return restoreEmptyModel({
+        model: DEFAULT_ZAI_MODEL,
         maxTokens: 1024,
         temperature: 0.7,
         autoDom: true,
@@ -120,7 +153,7 @@ const Storage = {
         // One-call agent engine (JevAgentLoop): 'onecall' | 'systemone' —
         // routing resolved per step by resolveAgentEngine()
         agentEngine: 'onecall',
-        cmdModel: 'z-ai/glm-5.3-flash',
+        cmdModel: DEFAULT_CC_MODEL,
         // Escalation (osmodive): stronger chat model for stuck auto runs —
         // empty = provider default (glm-5.4 / zai-org/GLM-5.4 on Command Code)
         escalationModel: '',
@@ -141,11 +174,11 @@ const Storage = {
         voiceWakeWord: false,
         skillUpdates: 'bundled',
         ...(result.jev_settings || {})
-      };
+      });
     } catch (err) {
       console.error('[BG] getSettings error:', err);
       return {
-        model: 'glm-4-flash',
+        model: DEFAULT_ZAI_MODEL,
         maxTokens: 1024,
         temperature: 0.7,
         autoDom: true,
@@ -153,7 +186,7 @@ const Storage = {
         apiBaseUrl: 'https://api.z.ai/api/coding/paas/v4',
         llmProvider: 'zai',
         agentEngine: 'onecall',
-        cmdModel: 'z-ai/glm-5.3-flash',
+        cmdModel: DEFAULT_CC_MODEL,
         escalationModel: '',
         voiceProvider: 'google',
         voiceModel: 'gemini-live-duplex-1',
@@ -752,9 +785,13 @@ async function callZaiAPI(messages, settings, options = {}) {
     // Some OpenAI-compatible endpoints reject response_format:{json_object}
     // with a 400 (observed on relay-style Go endpoints). JSON-shaped prompts
     // usually still yield pure JSON without the flag — retry once without it.
-    // Auth/balance/rate-limit errors will fail the retry too — don't double-charge them.
+    // Auth/balance/rate-limit errors will fail the retry too — don't double-charge
+    // them. An unsupported_model 400 is a model-id problem, not a response_format
+    // problem — replaying it without json mode just fires the same 400 again and
+    // doubles the log lines (v0.3.7, observed after settings.model went empty).
     const msg = String(err && err.message || err);
-    if (!options.json || options._jsonRetry || JevGuards.isFatalProviderError(err) || /No LLM key/.test(msg)) throw err;
+    if (!options.json || options._jsonRetry || options._modelRetry ||
+        err.code === 'unsupported_model' || JevGuards.isFatalProviderError(err) || /No LLM key/.test(msg)) throw err;
     JevLog('API', 'json mode rejected — retrying without response_format', { error: msg.slice(0, 160) }, 'warn');
     return callZaiAPI(messages, settings, { ...options, json: false, _jsonRetry: true });
   }
@@ -762,7 +799,7 @@ async function callZaiAPI(messages, settings, options = {}) {
 async function callZaiAPINative(messages, settings, options = {}) {
   const keys = await Storage.getEffectiveKeys();
   if (settings.relayUrl && keys.jevskiKey) {
-    const model = settings.model || 'glm-4-flash';
+    const model = settings.model || DEFAULT_ZAI_MODEL;
     const relay = await callViaRelay(settings, keys.jevskiKey, {
       provider: 'zai',
       path: '/chat/completions',
@@ -787,7 +824,7 @@ async function callZaiAPINative(messages, settings, options = {}) {
     // models REQUIRE x-opencode-session; decision calls don't.
     // A stored model id from ANOTHER provider (e.g. CC's 'z-ai/glm-5.3-flash')
     // is invalid here — provider-scoped ids contain '/'. Fall back to default.
-    const model = (settings.model && !settings.model.includes('/')) ? settings.model : 'glm-5.3-flash';
+    const model = (settings.model && !settings.model.includes('/')) ? settings.model : DEFAULT_OC_MODEL;
     const __t0 = Date.now(); JevLog('API', 'chat → opencode', { model, messages: messages.length });
     const response = await fetch(`${OC_BASE}/openai/v1/chat/completions`, {
       method: 'POST',
@@ -820,7 +857,7 @@ async function callZaiAPINative(messages, settings, options = {}) {
   if (keys.effectiveProvider === 'commandcode') {
     // Model ids are provider-scoped: z.ai names (glm-4-flash) are not valid on
     // Command Code — use the loaded CC model (contains '/') or the default.
-    const model = (settings.model && settings.model.includes('/')) ? settings.model : (settings.cmdModel || 'z-ai/glm-5.3-flash');
+    const model = (settings.model && settings.model.includes('/')) ? settings.model : (settings.cmdModel || DEFAULT_CC_MODEL);
     const __t0 = Date.now(); JevLog('API', 'chat → commandcode', { model, messages: messages.length });
     const response = await fetch(`${CMD_BASE}/chat/completions`, {
       method: 'POST',
@@ -888,7 +925,7 @@ async function callZaiAPINative(messages, settings, options = {}) {
   }
 
   const apiBaseUrl = (settings.apiBaseUrl || 'https://api.z.ai/api/coding/paas/v4').replace(/\/+$/, '');
-  const model = settings.model || 'glm-4-flash';
+  const model = settings.model || DEFAULT_ZAI_MODEL;
 
   const __t0 = Date.now(); JevLog('API', 'chat → zai', { model, messages: messages.length });
 
@@ -1786,8 +1823,8 @@ function modelSupportsImages(settings = {}, keys = {}) {
     : keys.effectiveProvider === 'opencode' ? 'opencode'
     : (settings.llmProvider === 'commandcode' ? 'commandcode' : settings.llmProvider === 'opencode' ? 'opencode' : 'zai');
   const model = provider === 'commandcode'
-    ? ((settings.model && String(settings.model).includes('/')) ? settings.model : (settings.cmdModel || 'z-ai/glm-5.3-flash'))
-    : (settings.model || (provider === 'opencode' ? 'glm-5.3-flash' : 'glm-4-flash'));
+    ? ((settings.model && String(settings.model).includes('/')) ? settings.model : (settings.cmdModel || DEFAULT_CC_MODEL))
+    : (settings.model || (provider === 'opencode' ? DEFAULT_OC_MODEL : DEFAULT_ZAI_MODEL));
   return { provider, model, supported: GESTURE_VISION_MODEL_RE.test(model) };
 }
 
@@ -3854,6 +3891,85 @@ async function tryAutoDrawingCommand(state) {
   return true;
 }
 
+// ── TypeSafe-unavailable fallback (v0.3.7) ──
+// A TypeSafe auth/config problem (401/403 on the decision endpoint) used to be
+// fatal in manual chat: the whole user message died even though the chat LLM
+// was perfectly usable — auto mode runs the same goals fine on its ONECALL
+// engine. Now the manual path fails open: ONE chat-LLM decision (the exact
+// engine auto mode uses) replaces the TypeSafe decision, or the z.ai text
+// answer covers question goals. Genuinely fatal (no LLM key at all) stays fatal.
+const TYPESAFE_FALLBACK_NOTICE = 'TypeSafe недоступен (ключ), решаю через z.ai.';
+function isTypesafeConfigError(err) {
+  return !!(err && err.provider === 'typesafe' &&
+    (err.code === 'auth_error' || Number(err.status) === 401 || Number(err.status) === 403));
+}
+// ONE chat-LLM decision for manual chat. Returns the same decision-card shape
+// the TypeSafe path returns (the panel executes it with EXECUTE_ACTION), an
+// answer for `say` replies, or null when the engine has nothing actionable
+// (done/blocked/parse failure) — the caller then falls through to the text answer.
+async function manualOneCallDecision(goal, dom, history, settings, skillContext, regionContext, chatContext) {
+  if (!dom || domActions(dom).length === 0) return null;
+  try {
+    const messages = JevAgentLoop.buildOneCallMessages({
+      goal,
+      dom,
+      history,
+      skills: buildSkillPayload(skillContext),
+      siteHints: typeof matchSiteProfile === 'function' ? (matchSiteProfile(dom.url)?.hints || null) : null,
+      selectedRegion: regionContext || null,
+      questionGoal: isQuestionGoal(goal),
+      priorGoal: chatContext?.priorGoal || null,
+      includeText: true
+    });
+    const raw = await callZaiAPI(messages, settings, {});
+    const oc = JevAgentLoop.parseOneCallResponse(raw && raw.content, dom);
+    if (!oc) return null;
+    if (oc.answer) {
+      return {
+        success: true,
+        content: oc.answer,
+        action: null,
+        usage: raw.usage,
+        typeSafeResult: { operation: 'ANSWER', fallbackEngine: 'onecall' }
+      };
+    }
+    const usable = (oc.actions || []).filter(a => ['click', 'fill', 'select', 'scroll'].includes(a.kind));
+    if (!usable.length) return null;
+    const act = usable[0];
+    const rest = usable.slice(1)
+      .map(a => a.kind + (a.value != null ? ` "${String(a.value).slice(0, 40)}"` : ''))
+      .join(', ');
+    const opMap = { click: 'CLICK', fill: 'TYPE_TEXT', select: 'SELECT', scroll: 'SCROLL' };
+    const matched = act.kind === 'scroll' ? null : domActions(dom).find(a => a.node === act.node);
+    const inner = act.kind === 'scroll'
+      ? { node: null, kind: 'scroll', value: null, delta: act.delta || scrollDeltaFor(dom), targetId: null }
+      : {
+          node: act.node,
+          kind: act.kind,
+          ...(act.value != null ? { value: act.value } : {}),
+          ...(act.kind === 'fill' && act.submit != null ? { submit: act.submit } : {}),
+          targetId: 'e' + act.node,
+          ...(matched ? JevP12.actionMetaFromTarget(matched) : {})
+        };
+    const thought = oc.thought || `Plan: ${opMap[act.kind]}${matched ? ` → [${inner.targetId}] "${matched.label}"` : ''}`;
+    return {
+      success: true,
+      content: rest ? `${thought} → далее: ${rest}.` : thought,
+      action: { type: 'EXECUTE_ACTION', action: inner, ready: true },
+      usage: raw.usage,
+      typeSafeResult: {
+        operation: opMap[act.kind],
+        target: inner.targetId,
+        confidence: null,
+        fallbackEngine: 'onecall'
+      }
+    };
+  } catch (err) {
+    console.warn('[BG] Chat-LLM fallback decision failed:', err?.message || err);
+    return null;
+  }
+}
+
 // ── Main orchestration: CHAT_MESSAGE handler ──
 async function handleChatMessage(userMessage, history = [], selectedRegion = null) {
   const settings = await Storage.getSettings();
@@ -4158,9 +4274,7 @@ async function handleChatMessage(userMessage, history = [], selectedRegion = nul
   if (activeTab?.id && wantsGoogleFirst(userMessage, taskAnalysis, playbook, chatContext) &&
       !(manualSearch && manualSearch.status === 'ready')) {
     try {
-      const searchQuery = googleMode
-        ? (googleGoalQueryFor(userMessage, taskAnalysis) || userMessage)
-        : userMessage;
+      const searchQuery = googleSearchQueryFor(userMessage, taskAnalysis);
       const gUrl = 'https://www.google.com/search?q=' + encodeURIComponent(searchQuery);
       JevLog('NAV', 'Google-first', { url: gUrl });
       await chrome.tabs.update(activeTab.id, { url: gUrl });
@@ -4216,6 +4330,7 @@ async function handleChatMessage(userMessage, history = [], selectedRegion = nul
   }
 
   // 2. If we have TypeSafe key AND DOM → use decision engine
+  let typesafeFallbackNotice = null;
   if (keys.typesafeKey && domActions(domSnapshot).length > 0) {
     try {
       const tsPayload = buildTypesafeRequest(domSnapshot, userMessage, history, taskAnalysis, null, skillContext, { selectedRegion: regionContext });
@@ -4399,15 +4514,30 @@ async function handleChatMessage(userMessage, history = [], selectedRegion = nul
       }
     } catch (err) {
       if (JevGuards.isFatalProviderError(err)) {
-        // Transient 429 after the retries (v0.3.5): honest temporary wording —
-        // never tell the user the quota is gone while it may still work.
-        const transient = isTransientRateLimit(err);
-        const msg = transient ? rateLimitExhaustedMessage(err) : err.message;
-        console.warn('[BG] TypeSafe fatal provider error:', msg);
-        return { success: false, stopReason: transient ? 'rate_limit' : (err.code || 'quota_exceeded'), content: `⚠ ${msg}`, skills: summarizeSkillContext(skillContext) };
+        // TypeSafe auth/config problem (v0.3.7): fail open to the chat LLM —
+        // a bad decision key must not kill the message while the chat model
+        // works. No LLM key at all stays fatal.
+        if (isTypesafeConfigError(err) && keys.zaiKey) {
+          console.warn('[BG] TypeSafe unavailable (' + (err.code || err.status) + ') — falling back to the chat LLM');
+          JevLog('API', 'TypeSafe unavailable (' + err.code + ') — chat-LLM fallback', null, 'warn');
+          const fb = await manualOneCallDecision(userMessage, domSnapshot, history, settings, skillContext, regionContext, chatContext);
+          if (fb) {
+            return { ...fb, content: TYPESAFE_FALLBACK_NOTICE + '\n' + fb.content, skills: summarizeSkillContext(skillContext) };
+          }
+          // No actionable decision — the z.ai text answer below carries the notice.
+          typesafeFallbackNotice = TYPESAFE_FALLBACK_NOTICE;
+        } else {
+          // Transient 429 after the retries (v0.3.5): honest temporary wording —
+          // never tell the user the quota is gone while it may still work.
+          const transient = isTransientRateLimit(err);
+          const msg = transient ? rateLimitExhaustedMessage(err) : err.message;
+          console.warn('[BG] TypeSafe fatal provider error:', msg);
+          return { success: false, stopReason: transient ? 'rate_limit' : (err.code || 'quota_exceeded'), content: `⚠ ${msg}`, skills: summarizeSkillContext(skillContext) };
+        }
+      } else {
+        console.error('[BG] TypeSafe error:', err);
+        // Fall through to z.ai
       }
-      console.error('[BG] TypeSafe error:', err);
-      // Fall through to z.ai
     }
   }
 
@@ -4426,6 +4556,9 @@ async function handleChatMessage(userMessage, history = [], selectedRegion = nul
   }
   try {
     const textResult = await callZaiForText(userMessage, history, settings, domSnapshot, taskAnalysis, { selectedRegion: regionContext });
+    if (textResult?.content && typesafeFallbackNotice) {
+      textResult.content = typesafeFallbackNotice + '\n' + textResult.content;
+    }
     // Glide the cursor onto the element the answer describes (fire-and-forget)
     if (textResult?.content && activeTab?.id) {
       pointAtAnswerElement(activeTab.id, domSnapshot, textResult.content).catch(() => {});
@@ -5608,6 +5741,27 @@ function explicitGoogleSearch(goal) {
   const g = String(goal || '');
   return EXPLICIT_GOOGLE_RE.test(g) && !GOOGLE_APP_RE.test(g);
 }
+// Deterministic backstop for the case the LLM analysis is unavailable
+// (fail-open null — e.g. the provider returned 400s): hijacking the tab to
+// Google is only honest for an actual search intent. A bare follow-up
+// («дай инфо?») must keep the current page context instead of being stuffed
+// into a Google query verbatim.
+const SEARCH_INTENT_RE = /найди|найдите|поищи|поищите|поиск|найти|ищи|\bsearch\b|\bfind\b|\bsuche\b/i;
+// Query for a Google-first navigation. The search contract strips instruction
+// words for explicit googleMode goals; a site-less search goal falls back to
+// the raw goal — with answer tails («…и скажи коротко о чем этот проект»)
+// removed: the tail instructs Jev, not the search engine.
+const ANSWER_TAIL_RE = /[,.!?…;:]*\s+(?:а\s+)?(?:и\s+|and\s+|und\s+)?(?:потом\s+|затем\s+)?(?:коротко\s+)?(?:скажи|расскажи|опиши|напиши|подскажи|ответь|перечисли|дай\s+инфо|say|tell(?:\s+me)?|describe|write|answer|summarize)(?=[\s,.!?…;:—-]|$)[^«»]*$/iu;
+const LEADING_SEARCH_VERB_RE = /^(?:пожалуйста\s+)?(?:найди|найдите|поищи|поищите|поиск(?:\s+по)?|найти|ищи|search(?:\s+for)?|find|suche)[\s,;:—-]+/iu;
+function googleSearchQueryFor(goal, analysis) {
+  const q = googleGoalQueryFor(goal, analysis);
+  if (q) return q;
+  return String(goal || '')
+    .replace(ANSWER_TAIL_RE, '')
+    .replace(LEADING_SEARCH_VERB_RE, '')
+    .replace(/[?.!…]+\s*$/, '')
+    .trim() || String(goal || '').trim();
+}
 function wantsGoogleFirst(goal, taskAnalysis, playbook, context = {}) {
   if (!playbook && !isExtractionGoal(goal) && explicitGoogleSearch(goal)) return true;
   // Never hijack a site we just navigated to or an already-open real website
@@ -5618,6 +5772,9 @@ function wantsGoogleFirst(goal, taskAnalysis, playbook, context = {}) {
     const host = registrableHost(context.url) || (m ? m[1].toLowerCase().replace(/^www\./, '') : '');
     if (host && !/(?:^|\.)google\.[a-z.]+$/i.test(host)) return false;
   }
+  // Analysis unavailable (fail-open null): Google-first only for an actual
+  // search intent — a question follow-up keeps the current page context.
+  if (!taskAnalysis && !SEARCH_INTENT_RE.test(goal)) return false;
   return !playbook
     && !isExtractionGoal(goal)
     && !INFO_Q_RE.test(goal)
@@ -6757,8 +6914,8 @@ async function autoExecuteLoop(state) {
       wantsGoogleFirst(state.goal, state.taskAnalysis, playbook, runContext)) {
     try {
       const searchQuery = goalSearchMode
-        ? (state.expectedQuery || googleGoalQueryFor(state.goal, state.taskAnalysis) || state.goal)
-        : state.goal;
+        ? (state.expectedQuery || googleSearchQueryFor(state.goal, state.taskAnalysis))
+        : googleSearchQueryFor(state.goal, state.taskAnalysis);
       const gUrl = 'https://www.google.com/search?q=' + encodeURIComponent(searchQuery);
       JevLog('NAV', 'Google-first', { url: gUrl });
       await chrome.tabs.update(state.tabId, { url: gUrl });
