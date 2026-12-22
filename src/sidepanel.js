@@ -1266,10 +1266,30 @@
   }
 
   // ── Validate the selected provider's key + load its models (v0.2.59) ──
+  // v0.3.8: the background answers with a `probe` verdict from ONE cheap chat
+  // completion, rendered under the models select — a provider that validates
+  // but cannot chat (dead model id, empty credits, outage) is learned here,
+  // not mid-chat. A failed validation NEVER empties the select: that was the
+  // bug behind the model:'' incident (one Save → dead fallback → 400 storms).
+  const modelProbeStatus = document.getElementById('model-probe-status');
+  function renderProbeLine(probe, fallbackText) {
+    if (!modelProbeStatus) return;
+    const verdict = window.JevProbeUI
+      ? window.JevProbeUI.describeProbe(probe, fallbackText)
+      : { text: String(fallbackText || probe?.message || ''), color: probe?.status === 'ok' ? '#00ff41' : '#ff3333' };
+    modelProbeStatus.textContent = verdict.text;
+    modelProbeStatus.style.color = verdict.color;
+    modelProbeStatus.style.display = verdict.text ? '' : 'none';
+  }
   async function fetchModels() {
     const prov = selectedProvider();
     const keyInput = providerKeyInput(prov);
     const typedKey = keyInput.value && keyInput.value !== KEY_MASK ? keyInput.value.trim() : '';
+    if (modelProbeStatus) {
+      modelProbeStatus.textContent = 'Проверяю ключ и модель…';
+      modelProbeStatus.style.color = '#ffb347';
+      modelProbeStatus.style.display = '';
+    }
     try {
       btnLoadModels.textContent = 'CHECKING...';
       btnLoadModels.disabled = true;
@@ -1280,19 +1300,23 @@
         apiKey: typedKey || null
       });
       if (response.success && response.models?.length > 0) {
-        // Save current selection
-        const currentVal = inputModel.value;
-        // Clear and populate
-        inputModel.innerHTML = '';
-        for (const m of response.models) {
-          const opt = document.createElement('option');
-          opt.value = m.id;
-          opt.textContent = m.id;
-          inputModel.appendChild(opt);
-        }
-        // Restore selection if still available
-        if (currentVal && inputModel.querySelector(`option[value="${currentVal}"]`)) {
-          inputModel.value = currentVal;
+        // Stored model = what the select carries now (loadSettingsForm put the
+        // saved settings.model there). applyModelsToSelect re-selects it when
+        // the provider still lists it, else preselects the first chat model —
+        // selection only, never a save (Save stays an explicit press).
+        const storedModel = inputModel.value;
+        if (window.JevProbeUI) {
+          window.JevProbeUI.applyModelsToSelect(inputModel, response.models, storedModel);
+        } else {
+          inputModel.innerHTML = '';
+          for (const m of response.models) {
+            const opt = document.createElement('option');
+            opt.value = m.id;
+            opt.textContent = m.id;
+            inputModel.appendChild(opt);
+          }
+          if (storedModel && inputModel.querySelector(`option[value="${storedModel}"]`)) inputModel.value = storedModel;
+          else if (response.models[0]) inputModel.value = response.models[0].id;
         }
         // Populate escalation model select from the same live provider list
         if (inputEscalationModel) {
@@ -1309,21 +1333,29 @@
           }
         }
         inputModel.style.display = ''; // reveal the list after a valid key
-        btnLoadModels.textContent = `✓ ${response.models.length} MODELS`;
+        const probeOk = response.probe?.status === 'ok';
+        btnLoadModels.textContent = `${probeOk ? '✓' : '⚠'} ${response.models.length} MODELS`;
+        renderProbeLine(response.probe, '');
         settingsStatus.textContent = `✓ ${providerLabel(prov)} key valid — ${response.models.length} models`;
-        settingsStatus.style.color = '#00ff41';
-        setTimeout(() => { settingsStatus.textContent = ''; }, 2000);
+        settingsStatus.style.color = probeOk ? '#00ff41' : '#ffb347';
+        if (probeOk) setTimeout(() => { settingsStatus.textContent = ''; }, 2000);
       } else {
-        inputModel.innerHTML = '<option value="">— no models found —</option>';
-        inputModel.style.display = 'none';
-        btnLoadModels.textContent = 'NO MODELS';
+        // Key validation failed (or empty list): keep the select exactly as it
+        // is — stored model stays selectable and visible when one was loaded.
+        const keepsModel = window.JevProbeUI ? window.JevProbeUI.keepSelectOnFailure(inputModel) : false;
+        inputModel.style.display = keepsModel ? '' : 'none';
+        btnLoadModels.textContent = 'FAILED';
+        renderProbeLine(response.probe, response.error || response.content || 'Ключ не прошёл проверку');
         settingsStatus.textContent = `✗ ${response.error || response.content || 'No models returned'}`;
         settingsStatus.style.color = '#ff3333';
       }
     } catch (err) {
+      const keepsModel = window.JevProbeUI ? window.JevProbeUI.keepSelectOnFailure(inputModel) : false;
+      inputModel.style.display = keepsModel ? '' : 'none';
       settingsStatus.textContent = `✗ ${err.message}`;
       settingsStatus.style.color = '#ff3333';
       btnLoadModels.textContent = 'FAILED';
+      renderProbeLine(null, err.message);
     }
     btnLoadModels.disabled = false;
   }
