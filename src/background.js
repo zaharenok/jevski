@@ -670,6 +670,108 @@ function opencodeSessionId() {
   if (!_ocSessionId) _ocSessionId = 'jev_' + crypto.randomUUID().replace(/-/g, '').slice(0, 24);
   return _ocSessionId;
 }
+
+// ── Validation probe (v0.3.8) ──
+// A key can pass /models while the real chat path is dead: unsupported model
+// id, empty credits ("insufficient credits while other requests are still
+// running" — Command Code's 429 flavor), provider outage. FETCH_MODELS runs
+// ONE tiny chat completion after the key validates so the user learns about a
+// falling provider at validation time, not mid-chat through 400/429 storms.
+// Cost discipline: one request per validation click, max_tokens 8, no retry.
+const PROBE_REMOTE_TIMEOUT_MS = 15000;
+const PROBE_LOCAL_TIMEOUT_MS = 45000; // Ollama cold model load can take a while
+const PROBE_MESSAGES = [
+  { role: 'system', content: 'You are a health check. Reply with the single word: ok.' },
+  { role: 'user', content: 'ping' }
+];
+// Mirrors the model resolution of the real chat calls in callZaiAPINative —
+// the probe must predict what chat will actually use, not invent its own id.
+function resolveProbeModel(provider, settings) {
+  const s = settings || {};
+  if (provider === 'commandcode') {
+    return (s.model && String(s.model).includes('/')) ? s.model : (s.cmdModel || DEFAULT_CC_MODEL);
+  }
+  if (provider === 'opencode') {
+    return (s.model && !String(s.model).includes('/')) ? s.model : DEFAULT_OC_MODEL;
+  }
+  if (provider === 'local') return s.model || 'llama3.2';
+  return s.model || DEFAULT_ZAI_MODEL;
+}
+function probeMessageFor(providerLabelName, status, model, { httpStatus, excerpt, guardMessage }) {
+  if (status === 'ok') return `Ключ ок, модель ${model} отвечает`;
+  if (status === 'unsupported_model') return `Ключ ок, но модель ${model} провайдером не поддерживается — выбери из списка`;
+  if (status === 'rate_or_credits') return 'Провайдер отвечает, но лимит/кредиты исчерпаны — подожди или пополни баланс';
+  if (status === 'auth') return guardMessage || `${providerLabelName}: чат отклонил ключ (HTTP ${httpStatus}) — проверь ключ и план`;
+  if (status === 'network') return 'Провайдер недоступен (сеть или таймаут)';
+  const short = String(excerpt || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  return `${providerLabelName}: неожиданный ответ чата (HTTP ${httpStatus})${short ? ' — ' + short : ''}`;
+}
+async function probeChatEndpoint({ provider, key, base }) {
+  const settings = await Storage.getSettings();
+  const isCC = provider === 'commandcode';
+  const isOC = provider === 'opencode';
+  const isLocal = provider === 'local';
+  const model = resolveProbeModel(provider, settings);
+  const label = isCC ? 'Command Code' : (isOC ? 'OpenCode Go' : (isLocal ? 'Local model server' : 'z.ai'));
+  const headers = { 'Content-Type': 'application/json' };
+  if (isOC) {
+    headers['Authorization'] = `Bearer ${key}`;
+    headers['x-opencode-session'] = opencodeSessionId();
+  } else {
+    headers['Authorization'] = `Bearer ${key || 'local'}`;
+  }
+  const body = {
+    model,
+    messages: PROBE_MESSAGES,
+    max_tokens: 8,
+    temperature: model === 'glm-4.6' ? 1.0 : 0,
+    stream: false
+  };
+  // Mirror the z.ai chat call: thinking disabled keeps the probe fast and cheap
+  if (!isCC && !isOC && !isLocal && /^(glm-(4\.5|4\.6|5))/.test(model)) body.thinking = { type: 'disabled' };
+  try {
+    // Same chat paths as callZaiAPINative: OpenCode Go is one folder deeper
+    // (/openai/v1/chat/completions), z.ai/CC/local sit right on /chat/completions.
+    const chatUrl = `${base}${isOC ? '/openai/v1/chat/completions' : '/chat/completions'}`;
+    const response = await fetch(chatUrl, {
+      method: 'POST',
+      signal: AbortSignal.timeout(isLocal ? PROBE_LOCAL_TIMEOUT_MS : PROBE_REMOTE_TIMEOUT_MS),
+      headers,
+      body: JSON.stringify(body)
+    });
+    if (response.ok) {
+      const data = await response.json().catch(() => null);
+      if (data && Array.isArray(data.choices) && data.choices.length > 0) {
+        return { status: 'ok', model, message: probeMessageFor(label, 'ok', model, {}) };
+      }
+      return {
+        status: 'other', model,
+        message: probeMessageFor(label, 'other', model, { httpStatus: 200, excerpt: 'чат вернул пустой ответ' })
+      };
+    }
+    const errText = await response.text().catch(() => '');
+    // Reuse the battle-tested error classifier (jev-guards): auth_error,
+    // quota_exceeded/rate_limit (incl. the CC "insufficient credits while
+    // other requests are still running" 429) and unsupported_model (z.ai
+    // code 1211 / "Unknown Model") already have verified patterns.
+    const info = JevGuards.parseProviderError(provider, response.status, errText);
+    const status = info.code === 'auth_error' ? 'auth'
+      : info.code === 'unsupported_model' ? 'unsupported_model'
+        : (info.code === 'quota_exceeded' || info.code === 'rate_limit') ? 'rate_or_credits'
+          : 'other';
+    return {
+      status, model,
+      message: probeMessageFor(label, status, model, {
+        httpStatus: response.status,
+        excerpt: errText,
+        guardMessage: status === 'auth' ? info.message : ''
+      })
+    };
+  } catch (err) {
+    // fetch throw / abort timeout — data for the panel, never a chat error
+    return { status: 'network', model, message: probeMessageFor(label, 'network', model, {}) };
+  }
+}
 // Prompt-prediction dedupe cache (v0.2.94): key → {at, suggestions}; 30s TTL,
 // pruned past 40 entries. Predictions are best-effort garnish — never throw.
 const predictCache = new Map();
@@ -8353,7 +8455,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               });
             } else if (!isCC && !isLocal) models = models.filter(m => m.id.toLowerCase().startsWith('glm')); // z.ai text models only
             models.sort((a, b) => a.id.localeCompare(b.id));
-            sendResponse({ success: true, provider, validated: true, models });
+            // v0.3.8: one cheap probe against the real chat endpoint — the key
+            // list being valid says nothing about the chat path (dead model id,
+            // empty credits, outage). Probe failures are data, not errors: the
+            // models list stays valid, the panel shows the probe line.
+            const probe = await probeChatEndpoint({ provider, key, base });
+            sendResponse({ success: true, provider, validated: true, models, probe });
           } catch (err) {
             sendResponse({ success: false, error: `${providerLabel}: ${err.message}` });
           }
