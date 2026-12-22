@@ -1,6 +1,9 @@
 name: Publish to Chrome Web Store
 
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -32,10 +35,12 @@ jobs:
           CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
         run: |
           FLAGS=""
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            FLAGS="--build-only"
-          elif [ "${{ inputs.upload_only }}" = "true" ]; then
-            FLAGS="--upload-only"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ inputs.dry_run }}" = "true" ]; then
+              FLAGS="--build-only"
+            elif [ "${{ inputs.upload_only }}" = "true" ]; then
+              FLAGS="--upload-only"
+            fi
           fi
           ./scripts/cws-publish.sh $FLAGS
 
