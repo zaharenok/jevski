@@ -1333,6 +1333,42 @@ html, body {
   color: #ffaa00;
 }
 
+/* ── ⚑ report status line (v0.3.5) — honest feedback for the report click ── */
+.report-status {
+  display: block;
+  margin-top: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-mid);
+  border-left: 2px solid #ffaa00;
+  color: var(--text-dim);
+  font-size: 10px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.report-status a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+/* ── Bug report status line (⚑ feedback, v0.3.5) ── */
+.report-status {
+  display: block;
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-left: 2px solid #ffaa00;
+  background: rgba(255, 170, 0, 0.06);
+  color: var(--text-dim);
+  font-size: 10px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.report-status a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
 /* ── Typing Indicator ── */
 .typing-indicator {
   display: flex;

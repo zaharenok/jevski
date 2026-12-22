@@ -7901,8 +7901,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             };
             const built = JevRedact.buildBugReport(opts);
             const reportUrl = JevRedact.buildSiteReportUrl(opts);
+            // Trace in the LOG buffer: the panel only opens the form, so the
+            // 📜 log is the only place that records the report was prepared.
+            JevLog('REPORT', 'bug report link built', { site: !!reportUrl, github: !!built.githubIssueUrl });
             sendResponse({ success: true, reportUrl, markdown: built.markdown, githubIssueUrl: built.githubIssueUrl });
           } catch (err) {
+            JevLog('REPORT', 'build failed', { error: err.message }, 'warn');
             sendResponse({ success: false, error: err.message });
           }
           break;
