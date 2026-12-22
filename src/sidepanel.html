@@ -302,6 +302,7 @@
           </select>
           <button id="btn-load-models" type="button">VALIDATE KEY</button>
         </div>
+        <span class="hint" id="model-probe-status" style="display:none;"></span>
         <span class="hint">Checks the selected provider's key, then shows the model list.</span>
       </div>
 
@@ -496,6 +497,7 @@
     <span class="hint">Live execution log — decisions, clicks, API calls (latency + tokens), navigation and stop reasons. Copy it into bug reports.</span>
   </div>
 
+  <script src="core/provider-probe-ui.js"></script>
   <script src="skills/jev-skills-ui.js"></script>
   <script src="voice.js"></script>
   <script src="sidepanel.js"></script>
