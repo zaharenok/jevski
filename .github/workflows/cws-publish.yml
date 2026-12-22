@@ -14,6 +14,10 @@ on:
         description: "Upload draft to CWS without submitting for review"
         type: boolean
         default: false
+      status_only:
+        description: "Report CWS review/publication status (no build, no upload)"
+        type: boolean
+        default: false
 
 jobs:
   publish:
@@ -33,10 +37,13 @@ jobs:
           CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
           CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
           CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
         run: |
           FLAGS=""
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            if [ "${{ inputs.dry_run }}" = "true" ]; then
+            if [ "${{ inputs.status_only }}" = "true" ]; then
+              FLAGS="--status"
+            elif [ "${{ inputs.dry_run }}" = "true" ]; then
               FLAGS="--build-only"
             elif [ "${{ inputs.upload_only }}" = "true" ]; then
               FLAGS="--upload-only"
@@ -45,6 +52,7 @@ jobs:
           ./scripts/cws-publish.sh $FLAGS
 
       - name: Upload built extension archive
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.status_only != true }}
         uses: actions/upload-artifact@v4
         with:
           name: jevski-cws-extension

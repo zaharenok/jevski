@@ -4,6 +4,7 @@
 # Usage:
 #   ./scripts/cws-publish.sh --build-only     # Build clean extension .zip only
 #   ./scripts/cws-publish.sh --upload-only    # Upload .zip as draft (no publish)
+#   ./scripts/cws-publish.sh --status         # Report CWS review/publication status
 #   ./scripts/cws-publish.sh                  # Build, upload, and submit for review
 #
 # Required env vars (unless --build-only):
@@ -13,27 +14,70 @@
 #
 # Optional env vars:
 #   CWS_EXTENSION_ID    Default: hddikpbagbnnfkkhhiebejbkfoocgpej
+#   CWS_PUBLISHER_ID    Default: 48cf712f-21d7-4118-9c06-197450c6a622
 #   CWS_ZIP_OUT         Output zip path (default: ./jevski-v<version>.zip)
 set -euo pipefail
 cd "$(dirname "$0")/.."   # scripts/ → repo root
 
 BUILD_ONLY=false
 UPLOAD_ONLY=false
+STATUS_ONLY=false
 for arg in "$@"; do
   case "$arg" in
     --build-only)  BUILD_ONLY=true ;;
     --upload-only) UPLOAD_ONLY=true ;;
+    --status)      STATUS_ONLY=true ;;
     -h|--help)
       sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
-    *) echo "✗ Unknown flag: $arg (use --build-only or --upload-only)"; exit 1 ;;
+    *) echo "✗ Unknown flag: $arg (use --build-only, --upload-only or --status)"; exit 1 ;;
   esac
 done
 
 EXT_ID="${CWS_EXTENSION_ID:-hddikpbagbnnfkkhhiebejbkfoocgpej}"
 VERSION=$(node -e "console.log(JSON.parse(require('fs').readFileSync('manifest.json','utf8')).version)")
 ZIP_OUT="${CWS_ZIP_OUT:-$(pwd)/jevski-v${VERSION}.zip}"
+PUBLISHER_ID="${CWS_PUBLISHER_ID:-48cf712f-21d7-4118-9c06-197450c6a622}"
+
+# ── status mode: report review/publication state, no build, no upload ──
+if [ "$STATUS_ONLY" = true ]; then
+  for var in CWS_CLIENT_ID CWS_CLIENT_SECRET CWS_REFRESH_TOKEN; do
+    if [ -z "${!var:-}" ]; then
+      echo "✗ Missing required env var: ${var}"
+      exit 1
+    fi
+  done
+  echo "→ exchanging OAuth refresh token"
+  TOKEN_RESP=$(curl -sS -X POST "https://oauth2.googleapis.com/token" \
+    -d "client_id=${CWS_CLIENT_ID}" \
+    -d "client_secret=${CWS_CLIENT_SECRET}" \
+    -d "refresh_token=${CWS_REFRESH_TOKEN}" \
+    -d "grant_type=refresh_token")
+  ACCESS_TOKEN=$(node -e "
+    const d = JSON.parse(process.argv[1]);
+    if (!d.access_token) { console.error('✗ Failed to get access token:', JSON.stringify(d)); process.exit(1); }
+    console.log(d.access_token);
+  " "$TOKEN_RESP")
+  echo "→ fetching item status for ${EXT_ID} (manifest on disk: ${VERSION})"
+  STATUS_RESP=$(curl -sS -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+    "https://chromewebstore.googleapis.com/v2/publishers/${PUBLISHER_ID}/items/${EXT_ID}:fetchStatus")
+  node -e "
+    const d = JSON.parse(process.argv[1]);
+    if (d.error) { console.error('✗ fetchStatus error:', JSON.stringify(d.error)); process.exit(1); }
+    const fmt = (s) => s ? (s.state || 'UNSET') + (s.distributionChannels||[]).map(c => ' (crx ' + c.crxVersion + ', ' + c.deployPercentage + '%)').join('') : 'unset';
+    console.log('published: ' + fmt(d.publishedItemRevisionStatus));
+    console.log('submitted: ' + fmt(d.submittedItemRevisionStatus));
+    console.log('lastAsyncUploadState: ' + (d.lastAsyncUploadState || 'unset'));
+    console.log('takenDown: ' + !!d.takenDown + ', warned: ' + !!d.warned);
+    const sub = d.submittedItemRevisionStatus && d.submittedItemRevisionStatus.state;
+    if (sub === 'PENDING_REVIEW') { console.log('VERDICT: pending review — cannot upload a new version yet'); process.exit(3); }
+    if (sub === 'STAGED') { console.log('VERDICT: approved, ready to publish (staged)'); process.exit(0); }
+    if (!sub) { console.log('VERDICT: no active submission — item is updatable'); process.exit(0); }
+    process.exit(0);
+  " "$STATUS_RESP"
+  exit $?
+fi
 
 echo "→ building Chrome Web Store package for v${VERSION}"
 STAGE=$(mktemp -d)
