@@ -232,7 +232,7 @@
           <span>Without an AI key inside Jevski, MCP only gives your external agent low-level browser tools (<code>jev_get_snapshot</code>, <code>jev_execute</code>). To also unlock the side panel chat, built-in skills, drawing, and autonomous <code>jev_chat</code>, add a Command Code, OpenCode Go, z.ai + TypeSafe, or Jevski key.</span>
         </div>
         <div class="mcp-cmd-row"><code id="ob-mcp-prompt">Configure the Jevski MCP server so you can control my browser tabs. Transport: stdio. Command: npx -y jevski-mcp. Once connected, list your tools and confirm the jev_* browser commands are available.</code><button id="btn-ob-copy-mcp" type="button">COPY</button></div>
-        <div class="ob-note">Run the local bridge if your client does not start it: <code>npx -y jevski-mcp</code> (or <code>--tailscale</code> for remote hosts).</div>
+        <div class="ob-note">Run the local bridge if your client does not start it: <code>npx -y jevski-mcp</code>. For remote hosts add <code>--tailscale</code> and set <code>JEVSKI_API_KEY</code> — the bridge refuses to expose itself with the built-in default key.</div>
         <div class="ob-actions compact"><button class="ob-btn primary" id="btn-ob-mcp-byok" type="button">ADD AI KEY TOO →</button><button class="ob-btn ghost" id="btn-ob-mcp-done" type="button">MCP ONLY (DONE)</button></div>
         <div class="ob-actions"><button class="ob-btn ghost ob-back" data-back="choose" type="button">← BACK</button></div>
       </section>
@@ -412,7 +412,7 @@
         <div id="mcp-tailscale-fields" style="display:none;margin-top:6px;flex-direction:column;gap:4px;">
           <input type="text" id="input-mcp-ts-url" placeholder="http://vps.tailxxxx.ts.net:8766 or http://100.x.y.z:8766">
           <input type="password" id="input-mcp-key" placeholder="MCP API key (blank = default local key)">
-          <span class="hint">On the remote host run: <code>npx -y jevski-mcp --tailscale</code> (or set <code>JEVSKI_API_KEY</code> for a custom key).</span>
+          <span class="hint">On the remote host run <code>JEVSKI_API_KEY=&lt;strong-key&gt; npx -y jevski-mcp --tailscale</code> — a strong key is required: the bridge refuses to expose itself while the built-in default key is configured.</span>
         </div>
         <span class="hint" id="mcp-status">Not connected</span>
       </div>

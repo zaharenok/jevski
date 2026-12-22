@@ -177,10 +177,16 @@
   }
 
   // ── Utility: Escape HTML ──
+  // Escapes for text nodes AND attribute values: besides & < > it escapes the
+  // quotes too — the old textContent→innerHTML version never did, which left
+  // every `title="${escapeHtml(...)}"` slot injectable (v0.3.6).
   function escapeHtml(str) {
-    const div = document.createElement('div');
-    div.textContent = str;
-    return div.innerHTML;
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   // ── Session History ──
@@ -264,7 +270,7 @@
           <div class="action-footer">
             ${conf ? `<span class="action-conf">${conf}</span>` : ''}
             ${elapsed ? `<span class="action-time">⏱ ${elapsed}s</span>` : ''}
-            <button class="action-execute" data-action='${JSON.stringify(extra.action)}'>EXECUTE</button>
+            <button class="action-execute">EXECUTE</button>
           </div>
         </div>`;
       html += actionHtml;
@@ -295,6 +301,12 @@
     // Bind execute button
     const execBtn = msgEl.querySelector('.action-execute');
     if (execBtn) {
+      // v0.3.6: the action carries page-controlled fields (label/value), so it
+      // is assigned as text, never interpolated into HTML — a label with an
+      // apostrophe used to break out of the single-quoted data-action
+      // attribute (JSON.stringify does not escape quotes) and inject markup
+      // into the extension panel.
+      if (extra.action) execBtn.dataset.action = JSON.stringify(extra.action);
       execBtn.addEventListener('click', async () => {
         try {
           const action = JSON.parse(execBtn.dataset.action);

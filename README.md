@@ -210,7 +210,7 @@ curl -N -H "Authorization: Bearer $API_KEY" http://localhost:8766/api/sse
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `JEV_PORT` | `8766` | HTTP server port |
-| `JEV_HOST` | `127.0.0.1` | Bind address for the HTTP server. Use `0.0.0.0` to reach the bridge from other machines on your network — set a strong `JEVSKI_API_KEY` first. |
+| `JEV_HOST` | `127.0.0.1` | Bind address for the HTTP server. Use `0.0.0.0` to reach the bridge from other machines on your network — a strong `JEVSKI_API_KEY` is required, the bridge refuses to start on a non-loopback bind with the built-in default key. |
 | `JEVSKI_API_KEY` | `test-key-change-me` | API key(s) for HTTP endpoints. Supports comma-separated multiple keys for rotation. Required in `Authorization: Bearer <key>` header or `?key=<key>` query param. `/health` is exempt. |
 
 ### Troubleshooting
@@ -269,9 +269,11 @@ That is the whole list. No screenshots, no cookies, no browsing history — the 
 side-panel tab manager and the local MCP bridge. There is no telemetry or analytics; keys and session logs stay in `chrome.storage.local`
 on your machine. The skills modules make no network requests, and only bundled built-in skills are ever sent to the model.
 
-**MCP stays local** — the bridge binds to `127.0.0.1:8766` (override with `JEV_HOST`), sends no CORS headers, so web pages cannot
-call it, and every endpoint except `/health` requires a bearer key. The default key is `test-key-change-me`; set your own with
-`JEVSKI_API_KEY`.
+**MCP stays local** — the bridge binds to `127.0.0.1:8766` (override with `JEV_HOST`), rejects requests that carry a foreign
+`Origin` (web pages cannot drive it) and, on a loopback bind, only accepts `localhost`/`127.0.0.1` Host headers (which stops a
+DNS-rebinding page from reading responses); every endpoint except `/health` requires a bearer key. The default key
+`test-key-change-me` is public, so it is loopback-only: the bridge refuses to start on `0.0.0.0`, a LAN address or Tailscale
+while that key is configured — set your own with `JEVSKI_API_KEY` first.
 
 Found a security issue? Please use GitHub's private vulnerability reporting (**Security → Report a vulnerability**) instead
 of a public issue.

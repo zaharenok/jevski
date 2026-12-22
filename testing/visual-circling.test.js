@@ -379,6 +379,14 @@ test('vm harness: restricted page gets a polite refusal, nothing injected', asyn
   assert.equal(sent.length, 0, 'no DOM traffic on a restricted page');
 });
 
+test('vm harness: local and document schemes are restricted (no file:// reads via the agent)', () => {
+  const { ctx } = loadBackground();
+  for (const url of ['file:///etc/passwd', 'ftp://intranet/x', 'data:text/html,<script>', 'javascript:alert(1)', 'view-source:https://x']) {
+    assert.equal(ctx.isRestrictedUrl(url), true, url + ' must be refused');
+  }
+  assert.equal(ctx.isRestrictedUrl('https://example.com/'), false, 'normal https keeps working');
+});
+
 test('vm harness: non-highlight goal passes through untouched', async () => {
   const { sent, x } = loadBackground();
   const res = await x.runHighlightCommand(1, 'нажми кнопку Войти');
