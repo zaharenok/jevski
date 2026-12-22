@@ -612,6 +612,10 @@ function shouldEscalateAuto(state, pageChanged) {
   if (pageChanged !== false) return false;
   const prev = state.history[state.history.length - 1];
   if (!prev || prev.pageChanged !== false) return false;
+  // v0.3.5: a cross-site re-orientation resets the prev-step signal — a
+  // no-change step on the NEW site must not pair with the last step of the
+  // old one (stuck-run history does not survive navigation).
+  if (state.reorientPrevStep != null && (prev.step ?? 0) <= state.reorientPrevStep) return false;
   return !NON_ACTION_OPS.includes(prev.operation);
 }
 // Marks the run escalated (one attempt per run): the NEXT decision step uses
@@ -992,7 +996,7 @@ function sliceDomForGoal(dom, toks, { maxTextChars = 1200, actionCap = 35 } = {}
 }
 
 // ── Build TypeSafe request payload ──
-function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = null, subtask = null, skillContext = null, { oscWarn = false, selectedRegion = null } = {}) {
+function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = null, subtask = null, skillContext = null, { oscWarn = false, selectedRegion = null, reorient = null } = {}) {
   const siteHints = matchSiteProfile(domSnapshot.url)?.hints || null;
   const skillPayload = buildSkillPayload(skillContext);
   // VIS-03: user-circled region — structured state + a rules hint so the
@@ -1032,6 +1036,7 @@ function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = nu
         ...(siteHints ? { site_hints: siteHints } : {}),
         ...(skillPayload ? { skills: skillPayload } : {}),
         ...(regionState ? { selected_region: regionState } : {}),
+        ...(reorient ? { page_reorient: reorient } : {}),
         recent_actions: history.slice(-5).map(h => ({
           action: h.operation || h.action || '',
           target: h.target ?? null,
@@ -1198,7 +1203,8 @@ function buildTypesafeRequest(domSnapshot, goal, history = [], taskAnalysis = nu
       ...(siteHints ? { site_hints: siteHints } : {}),
       ...(taskAnalysis ? { task_analysis: taskAnalysis } : {}),
       ...(skillPayload ? { skills: skillPayload } : {}),
-      ...(regionState ? { selected_region: regionState } : {})
+      ...(regionState ? { selected_region: regionState } : {}),
+      ...(reorient ? { page_reorient: reorient } : {})
     },
     questions
   };
@@ -5185,6 +5191,7 @@ async function analyzeTaskIntent(goal, settings, context = {}) {
       { role: 'system', content: 'Analyze the user task for a browser agent. Acceptance criteria are checks only and must never expand the requested actions. Copy explicit constraints verbatim including quantities, negations, order, scope. Complete only unspecified reversible presentation or research details. Put these choices into actionable subtasks with visible acceptance conditions. Never invent facts, identity, dates, recipients, purchases or consent. Return ONLY valid JSON: {"acceptance":["independently observable success condition per requirement, including explicit numbers and prohibited actions"],"constraints":["exact quote from Task"],"choices":["optional reversible detail"],"goal_type":"search|sort|filter|navigate|question|command","subject":"<short: what the task is about>","expected_elements":"<element labels to look for, e.g. Sort menu, search box>","site":"<domain the task belongs to, e.g. github.com; «current» when the task continues on the Current page from the user message; null when unknown or site-less>","answer_lang":"<ISO code: ru, en, de>","subtasks":["<ordered UI stage, each actionable>"]}. Rules for subtasks: ordered UI stages for the WHOLE goal, from start to the user\'s final outcome. Decompose whenever the goal contains more than one UI action — especially navigate → interact chains ("открыть github.com", "ввести herdr в поиск и нажать Enter", "кликнуть на самый подходящий репозиторий из результатов"). ALWAYS include a terminal stage that describes the user\'s final outcome (open/see/click/select the result) — a search results page alone is NOT the end state when the user asked to find a project/article/thing. Return [] only when the goal is a single UI action (one button click, one sort, one navigation). Each subtask must be completable on one page state. DECOMPOSITION SKILL — hard rules: (1) If the goal names a site or domain (amazon, oebb.at, youtube, …) — stage 1 goes straight to that site, NEVER via a search engine. (2) If NO site is named and the task needs the internet (search/price/ticket/news/review) — stage 1 MUST be: open Google and choose the most relevant organic result (the system navigates to google.com/search with the goal as query); stage 2+ = the actual task on the opened site. (3) For cheapest/deals goals («самый дешевый», «дешевле», «скидки», best price) — prefer price aggregators and official operators among search results (trainline, omio, raileurope, oebb, skyscanner, idealo, aviasales, …) over single-brand pages. (4) Never make ads/sponsored blocks or sign-in prompts into stages. (5) Max 8 stages; the last stage is always the user\'s literal outcome. (6) CONTEXT RULE: when the user message carries "Current page:" or "Previous user request:", the task usually CONTINUES on that page — follow-ups like «надо раздел X», «а цены?», «что ещё есть», «найди там …» mean stay on the current site: set "site":"current" and build stages on the Current page; NEVER route such follow-ups through Google. Set "site" to a domain only when the task clearly belongs to a different named site.' },
       { role: 'user', content: [
         context.url ? 'Current page: ' + (context.title ? String(context.title).slice(0, 120) + ' — ' : '') + shortUrl(String(context.url), 200) : null,
+        context.reorient ? 'Navigation: the agent just moved from ' + String(context.reorient.from) + ' to ' + String(context.reorient.to) + ' — you are on a NEW site now; rebuild the stages for the page you are on, not the one you left.' : null,
         context.priorGoal ? 'Previous user request: ' + String(context.priorGoal).slice(0, 300) : null,
         'Acceptance criteria: ' + JSON.stringify(JevTask.brief(goal).acceptance),
         'Task: ' + goal
@@ -5210,6 +5217,52 @@ async function analyzeTaskIntent(goal, settings, context = {}) {
     }
   } catch { /* fail-open: no analysis */ }
   return null;
+}
+
+// ── Cross-site re-orientation (auto loop, v0.3.5) ──
+// A step that lands the run on a different registrable host leaves the plan
+// built for the old page behind. Deterministic + free: mark the step, arm the
+// NEXT decision payload with page_reorient, drop the stale cross-site signals
+// and — capped at 2 per run, fail-open — re-analyze the task on new terrain.
+async function maybeReorient(state, { step = 0, url = '', title = '' } = {}) {
+  const host = registrableHost(url);
+  if (!host) return null;
+  const from = state.lastOrigin || '';
+  state.lastOrigin = host;
+  // The first step only arms the baseline — the run starts on the planned page.
+  if (!from || from === host || step <= 1) return null;
+  const marker = { from, to: host };
+
+  // 1. Marker on the executed step's log + the next decision payload.
+  const last = state.history && state.history[state.history.length - 1];
+  if (last && last.executed !== false) last.pageReorient = marker;
+  state.pendingReorient = marker;
+
+  // 2. Base-state reset — host change only. The no-change counters break via
+  // pageChanged=true on their own, and escalation stays once per run.
+  state.urlHistory = []; // A,B,A across different sites is garbage
+  state.reorientPrevStep = step - 1; // shouldEscalateAuto starts on a clean prev
+
+  // 3. Capped LLM re-orientation — never on the first step, never in
+  // extraction mode (the scrape pipeline returns before the loop).
+  if (state.stopReason !== 'extract' && (state.reorientCount || 0) < 2) {
+    state.reorientCount = (state.reorientCount || 0) + 1;
+    const settings = await Storage.getSettings();
+    const tR = Date.now();
+    const re = await analyzeTaskIntent(state.goal, settings, {
+      url, title, priorGoal: state.priorGoal || null, reorient: marker
+    }).catch(() => null);
+    if (re) state.taskAnalysis = re; // fail-open: null keeps the old analysis
+    const kept = re || state.taskAnalysis;
+    JevLog('AUTO', `reorient → ${host}`, {
+      ms: JevLogDuration(tR),
+      subtasks: kept?.subtasks?.length || 0,
+      site: kept?.site || '-',
+      kept: !re
+    });
+    emitAutoProgress(state, { operation: 'NOTE', explanation: `🧭 пере-ориентация: ${from} → ${host}` });
+  }
+  return marker;
 }
 
 // ── Extraction (scraping) pipeline ──
@@ -5868,6 +5921,7 @@ async function runOneCallStep(state, dom, ctx) {
       siteHints: ctx.siteHints !== undefined ? ctx.siteHints : (typeof matchSiteProfile === 'function' ? (matchSiteProfile(dom.url)?.hints || null) : null),
       selectedRegion: state.selectedRegion || null,
       oscWarn: state.oscWarn === true,
+      reorient: ctx.reorient || null,
       includeText: includeTextSent,
       questionGoal: isQuestionGoal(state.goal),
       priorGoal: state.priorGoal || null,
@@ -6608,7 +6662,7 @@ async function autoExecuteLoop(state) {
   }
 
   // Subtask decomposition (fail-open): composite tasks advance stage by stage
-  const subtasks = Array.isArray(state.taskAnalysis?.subtasks) ? state.taskAnalysis.subtasks : [];
+  let subtasks = Array.isArray(state.taskAnalysis?.subtasks) ? state.taskAnalysis.subtasks : [];
   let subtaskIndex = 0;
 
   // Broadcast the plan once so the chat shows the reasoning trail
@@ -6651,6 +6705,23 @@ async function autoExecuteLoop(state) {
         state.stopReason = 'restricted';
         state.history.push({ step: state.step, error: 'Restricted page — cannot automate browser-internal pages', timestamp: Date.now() });
         break;
+      }
+
+      // 0b. Re-orientation — the executed step may have crossed to a new
+      // registrable host: stale cross-site signals reset, the next decision
+      // carries page_reorient, the task analysis re-runs (capped, fail-open).
+      await maybeReorient(state, { step: state.step, url: currentTab?.url || '', title: currentTab?.title || '' });
+      const reorientNow = state.pendingReorient || null;
+      state.pendingReorient = null; // one-shot: exactly the next decision
+      // The re-oriented analysis may carry different stages — adopt them, but
+      // keep the current stage (no subtask-progress reset on navigation).
+      if (reorientNow && Array.isArray(state.taskAnalysis?.subtasks) && state.taskAnalysis.subtasks.length) {
+        const freshSubs = state.taskAnalysis.subtasks;
+        if (freshSubs.length !== subtasks.length || freshSubs.some((s, i) => s !== subtasks[i])) {
+          subtasks = freshSubs;
+          if (subtaskIndex >= subtasks.length) subtaskIndex = subtasks.length - 1;
+          JevLog('AUTO', 'reorient → stages updated', { stages: subtasks.length, stage: subtaskIndex + 1 });
+        }
       }
 
       // 0. Ensure content scripts are injected (may be new page after navigation)
@@ -6785,7 +6856,8 @@ async function autoExecuteLoop(state) {
           goalSearchMode,
           searchUrlNow,
           subtasks,
-          subtaskIndex
+          subtaskIndex,
+          reorient: reorientNow
         };
         const ocRes = await runOneCallStep(state, dom, ocCtx);
         subtaskIndex = ocCtx.subtaskIndex; // advanced when a stage confirmed done
@@ -6799,7 +6871,7 @@ async function autoExecuteLoop(state) {
         console.log('[BG] One-call unavailable — System One fallback');
       }
 
-      let tsPayload = buildTypesafeRequest(dom, state.goal, state.history, state.taskAnalysis, curSubtask, skillContext, { oscWarn: state.oscWarn === true, selectedRegion: state.selectedRegion || null });
+      let tsPayload = buildTypesafeRequest(dom, state.goal, state.history, state.taskAnalysis, curSubtask, skillContext, { oscWarn: state.oscWarn === true, selectedRegion: state.selectedRegion || null, reorient: reorientNow });
       if (escalateModel && /^jev/i.test(escalateModel)) tsPayload = { ...tsPayload, model: escalateModel };
       state.oscWarn = false; // the warning applies to exactly one decision
       const tsResult = await callTypesafeAPI(tsPayload);

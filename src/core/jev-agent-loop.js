@@ -189,7 +189,7 @@
   ].join('\n');
 
   function buildOneCallMessages(opts = {}) {
-    const { goal, dom, history, notes, skills, siteHints, selectedRegion, oscWarn, priorGoal, priorAnswer } = opts;
+    const { goal, dom, history, notes, skills, siteHints, selectedRegion, oscWarn, reorient, priorGoal, priorAnswer } = opts;
     const actions = actionsOf(dom);
     const sc = dom && dom.scroll;
     const vp = (dom && dom.h) || 0;
@@ -239,6 +239,9 @@
     const hl = formatRecentHistory(history, notes);
     if (hl.length) user.push('RECENT STEPS:\n' + hl.join('\n'));
     if (oscWarn) user.push('OSCILLATION WARNING: your last steps flipped between the same pages/states with no progress. Pick an element that goes DEEPER into the goal subject — never re-click those navigation items.');
+    if (reorient && reorient.from && reorient.to) {
+      user.push(`REORIENT: your previous step moved the page from ${reorient.from} to ${reorient.to} — you are on a NEW site now. Decide from the current page alone and drop any assumptions about the old one.`);
+    }
 
     return [
       { role: 'system', content: SYSTEM_PROMPT },
