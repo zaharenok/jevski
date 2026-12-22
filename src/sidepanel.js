@@ -485,7 +485,7 @@
                 } else if (status.stopReason === 'quota_exceeded') {
                   statusText = '⚠ закончился лимит / баланс';
                 } else if (status.stopReason === 'rate_limit') {
-                  statusText = '⚠ лимит запросов (429)';
+                  statusText = '⚠ лимит запросов — попробуй чуть позже';
                 } else if (status.stopReason === 'auth_error') {
                   statusText = '⚠ ошибка API-ключа';
                 } else if (status.stopReason && status.stopReason !== 'done') {
