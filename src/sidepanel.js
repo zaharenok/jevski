@@ -348,7 +348,7 @@
       repBtn.type = 'button';
       repBtn.textContent = '⚑';
       repBtn.title = 'Report an issue with this result (passwords & keys are stripped)';
-      repBtn.addEventListener('click', () => reportBugWith(repBtn));
+      repBtn.addEventListener('click', () => reportBugWith(repBtn, msgEl));
       msgEl.appendChild(repBtn);
     }
 
@@ -360,21 +360,102 @@
 
   // ⚑ REPORT shared handler: one click → jevski.com/report with the redacted
   // log attached (passwords, keys, emails stripped server-side in the browser).
-  async function reportBugWith(btn) {
+  // The extension never submits anything itself — it only opens the form, so
+  // the panel must say exactly that: form opened (never "sent"), the exact
+  // error when it did not open, and a manual GitHub issue as a fallback.
+  const REPORT_GITHUB_NEW = 'https://github.com/zaharenok/jevski/issues/new';
+  const REPORT_DEDUPE_MS = 60000;
+  let lastReport = { key: '', at: 0, tabId: 0, githubUrl: '' };
+
+  // Status line under the reported message: plain text + optional link.
+  // Without a message element (⚑ in the LOGS overlay) the line goes to the
+  // bottom of the chat and is reused, so repeats never stack up.
+  let reportStatusFallback = null;
+  function reportStatus(msgEl, text, linkUrl, linkLabel) {
+    let el = msgEl ? msgEl.querySelector('.report-status') : null;
+    if (!el && !msgEl && reportStatusFallback && reportStatusFallback.isConnected) {
+      el = reportStatusFallback;
+    }
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'report-status';
+      (msgEl || chatArea).appendChild(el);
+      if (!msgEl) reportStatusFallback = el;
+    }
+    el.textContent = text;
+    if (linkUrl) {
+      el.appendChild(document.createTextNode(' '));
+      const a = document.createElement('a');
+      a.href = linkUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = linkLabel || linkUrl;
+      el.appendChild(a);
+    }
+    return el;
+  }
+
+  async function reportBugWith(btn, msgEl) {
     if (btn && btn.disabled) return;
-    if (btn) btn.disabled = true;
+    const btnLabel = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '…'; }
+    const done = () => { if (btn) { btn.disabled = false; btn.textContent = btnLabel; } };
+
     try {
-      const res = await sendMessage({
-        type: 'BUILD_BUG_REPORT',
-        goal: lastCompletedGoal || '',
-        url: currentUrl || '',
-        userAgent: navigator.userAgent
-      });
-      if (res && res.success && res.reportUrl) {
-        await chrome.tabs.create({ url: res.reportUrl, active: true });
+      const key = `${lastCompletedGoal || ''}|${currentUrl || ''}`;
+
+      // Duplicate protection: the same report within a minute reuses the tab
+      // that is already open instead of spawning an identical form (and later
+      // an identical issue).
+      if (key === lastReport.key && lastReport.tabId && Date.now() - lastReport.at < REPORT_DEDUPE_MS) {
+        const reopened = await chrome.tabs.update(lastReport.tabId, { active: true }).catch(() => null);
+        if (reopened) {
+          reportStatus(msgEl, 'Эту же форму отчёта я уже открывал, вкладка с ней сейчас активна. Дубликат не нужен.', lastReport.githubUrl || REPORT_GITHUB_NEW, 'создать ишью на GitHub вручную');
+          return;
+        }
+        lastReport = { key: '', at: 0, tabId: 0, githubUrl: '' }; // tab was closed
       }
-    } catch (_) {}
-    if (btn) btn.disabled = false;
+
+      // Two attempts: the service worker can be mid-restart after Chrome
+      // suspends it, and a dropped message must not eat the click.
+      let res = null;
+      let built = null;
+      let lastError = '';
+      for (let attempt = 0; attempt < 2 && !res; attempt++) {
+        if (attempt) await new Promise((r) => setTimeout(r, 300));
+        try {
+          const out = await sendMessage({
+            type: 'BUILD_BUG_REPORT',
+            goal: lastCompletedGoal || '',
+            url: currentUrl || '',
+            userAgent: navigator.userAgent
+          });
+          if (out && out.success && out.reportUrl) { res = out; break; }
+          if (out && out.githubIssueUrl) built = out;
+          lastError = (out && out.error) || 'служба отчёта не ответила';
+        } catch (err) {
+          lastError = (err && err.message) || String(err);
+        }
+      }
+
+      const ghUrl = (res && res.githubIssueUrl) || (built && built.githubIssueUrl) || REPORT_GITHUB_NEW;
+      if (res) {
+        try {
+          const tab = await chrome.tabs.create({ url: res.reportUrl, active: true });
+          lastReport = { key, at: Date.now(), tabId: (tab && tab.id) || 0, githubUrl: ghUrl };
+          reportStatus(msgEl, 'Форма отчёта открыта на jevski.com/report, лог уже прикреплён. Осталось нажать «Send report».', ghUrl, 'или создать ишью на GitHub вручную');
+          return;
+        } catch (err) {
+          lastError = (err && err.message) || String(err);
+        }
+      }
+
+      reportStatus(msgEl, `Не смог открыть форму отчёта: ${lastError}.`, ghUrl, 'создать ишью на GitHub вручную');
+    } catch (err) {
+      reportStatus(msgEl, `Не смог открыть форму отчёта: ${(err && err.message) || String(err)}.`, REPORT_GITHUB_NEW, 'создать ишью на GitHub вручную');
+    } finally {
+      done();
+    }
   }
 
   // ── UI: Show typing indicator ──
@@ -2667,7 +2748,7 @@
         repBtn.type = 'button';
         repBtn.textContent = '⚑ REPORT BUG';
         repBtn.title = 'Report an issue with this run (passwords & keys are stripped)';
-        repBtn.addEventListener('click', () => reportBugWith(repBtn));
+        repBtn.addEventListener('click', () => reportBugWith(repBtn, autoProgressEl));
         const contentEl = autoProgressEl.querySelector('.content');
         if (contentEl) contentEl.appendChild(repBtn);
       }
