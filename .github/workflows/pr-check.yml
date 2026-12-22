@@ -1,0 +1,57 @@
+name: pr-check
+
+on:
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "site/**"
+      - "**.md"
+      - "**.png"
+      - "**.jpg"
+      - "**.jpeg"
+      - "**.gif"
+      - "**.svg"
+      - "**.ico"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Syntax check (node --check)
+        run: |
+          fail=0
+          while IFS= read -r f; do
+            node --check "$f" || fail=1
+          done < <(find src mcp testing scripts -name '*.js' -type f | sort)
+          exit $fail
+
+      - name: Version sync (manifest.json === package.json)
+        run: |
+          node -e "
+            const m = require('./manifest.json');
+            const p = require('./package.json');
+            if (m.version !== p.version) {
+              console.error('version mismatch: manifest.json ' + m.version + ' vs package.json ' + p.version);
+              process.exit(1);
+            }
+            console.log('versions in sync: ' + m.version);
+          "
+
+      - name: Unit tests (node --test)
+        run: node --test testing/*.test.js
