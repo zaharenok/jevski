@@ -1698,6 +1698,20 @@ async function getDOMSnapshot(tabId, { force = false, settle = true, visual = tr
     const newFp = computeFingerprint(result.dom);
     if (newFp === lastFingerprint) {
       JevLog('SNAPSHOT', 'page unchanged — reusing cached snapshot');
+      // v0.3.7 invariant: a cache hit never skips the visual session.
+      // markControlledTab + the MAIN-world injection already ran above (both
+      // unconditional and idempotent — the serialize round-trip runs too, the
+      // cache only dedupes the returned data). This ping re-shows the
+      // cursor/frame in the page so the agent stays visible while deciding,
+      // independent of the serialize — the exact side effect a snapshot
+      // cache must be forbidden from skipping.
+      try {
+        chrome.scripting.executeScript({
+          target: { tabId },
+          world: 'MAIN',
+          func: () => { if (window.__jevVisualPing) window.__jevVisualPing(); }
+        }).catch(() => {});
+      } catch {}
       return lastDomSnapshot; // Return cached snapshot
     }
   }

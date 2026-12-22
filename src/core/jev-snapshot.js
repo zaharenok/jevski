@@ -2590,6 +2590,20 @@
   window.__jevGrepPage = __jevGrepPage;
   window.__jevSetAnnotateOverlay = __jevSetAnnotateOverlay;
 
+  // ── Visual session ping (v0.3.7) ──
+  // Re-shows the agent cursor WITHOUT moving it and refreshes the neon frame.
+  // Calm-cursor contract stands (v0.2.149): the cursor only MOVES on real
+  // actions — this just guarantees it is present. background.js fires it on
+  // cached-snapshot reads so a snapshot-cache fast path can never leave the
+  // page without a live visual surface. Idempotent, cosmetic, never throws.
+  function __jevVisualPing() {
+    try {
+      const ov = __jevOverlay();
+      __jevEnsureCursor(ov); // re-shows a drifted-out cursor (opacity/display)
+    } catch { /* cosmetic */ }
+  }
+  window.__jevVisualPing = __jevVisualPing;
+
   // ── Listen for postMessage requests from isolated content script ──
   window.addEventListener('message', (event) => {
     if (event.source !== window) return;
