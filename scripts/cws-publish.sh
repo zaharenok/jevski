@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Jevski Chrome Web Store publish script (zero-dependency: bash, node, curl, zip).
+#
+# Usage:
+#   ./scripts/cws-publish.sh --build-only     # Build clean extension .zip only
+#   ./scripts/cws-publish.sh --upload-only    # Upload .zip as draft (no publish)
+#   ./scripts/cws-publish.sh                  # Build, upload, and submit for review
+#
+# Required env vars (unless --build-only):
+#   CWS_CLIENT_ID       OAuth 2.0 Client ID (Google Cloud Console)
+#   CWS_CLIENT_SECRET   OAuth 2.0 Client Secret
+#   CWS_REFRESH_TOKEN   OAuth 2.0 Refresh Token (scope: chromewebstore)
+#
+# Optional env vars:
+#   CWS_EXTENSION_ID    Default: hddikpbagbnnfkkhhiebejbkfoocgpej
+#   CWS_ZIP_OUT         Output zip path (default: ./jevski-v<version>.zip)
+set -euo pipefail
+cd "$(dirname "$0")/.."   # scripts/ → repo root
+
+BUILD_ONLY=false
+UPLOAD_ONLY=false
+for arg in "$@"; do
+  case "$arg" in
+    --build-only)  BUILD_ONLY=true ;;
+    --upload-only) UPLOAD_ONLY=true ;;
+    -h|--help)
+      sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *) echo "✗ Unknown flag: $arg (use --build-only or --upload-only)"; exit 1 ;;
+  esac
+done
+
+EXT_ID="${CWS_EXTENSION_ID:-hddikpbagbnnfkkhhiebejbkfoocgpej}"
+VERSION=$(node -e "console.log(JSON.parse(require('fs').readFileSync('manifest.json','utf8')).version)")
+ZIP_OUT="${CWS_ZIP_OUT:-$(pwd)/jevski-v${VERSION}.zip}"
+
+echo "→ building Chrome Web Store package for v${VERSION}"
+STAGE=$(mktemp -d)
+trap 'rm -rf "$STAGE"' EXIT
+
+cp manifest.json LICENSE "$STAGE/"
+cp -R src icons skills "$STAGE/"
+
+# Safety: never bundle local secrets or OS/editor junk
+find "$STAGE" -name '.DS_Store' -o -name '*.map' -o -name 'shared-keys.json' | xargs rm -f
+
+rm -f "$ZIP_OUT"
+if command -v zip >/dev/null 2>&1; then
+  (cd "$STAGE" && zip -rq "$ZIP_OUT" manifest.json LICENSE src icons skills)
+  FILE_COUNT=$(unzip -Z1 "$ZIP_OUT" | wc -l | tr -d ' ')
+else
+  FILE_COUNT=$(python3 - "$STAGE" "$ZIP_OUT" <<'PY'
+import os, sys, zipfile
+stage, out = sys.argv[1], sys.argv[2]
+count = 0
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+    for item in ("manifest.json", "LICENSE", "src", "icons", "skills"):
+        full = os.path.join(stage, item)
+        if os.path.isfile(full):
+            zf.write(full, item)
+            count += 1
+        elif os.path.isdir(full):
+            for root, _, files in os.walk(full):
+                for name in sorted(files):
+                    p = os.path.join(root, name)
+                    zf.write(p, os.path.relpath(p, stage))
+                    count += 1
+print(count)
+PY
+)
+fi
+
+ZIP_SIZE=$(du -h "$ZIP_OUT" | cut -f1)
+echo "✓ built ${ZIP_OUT} (${ZIP_SIZE}, ${FILE_COUNT} files)"
+
+if [ "$BUILD_ONLY" = true ]; then
+  exit 0
+fi
+
+for var in CWS_CLIENT_ID CWS_CLIENT_SECRET CWS_REFRESH_TOKEN; do
+  if [ -z "${!var:-}" ]; then
+    echo "✗ Missing required env var: ${var}"
+    echo "  See README / Google Cloud Console (Chrome Web Store API, scope: https://www.googleapis.com/auth/chromewebstore)."
+    exit 1
+  fi
+done
+
+echo "→ exchanging OAuth refresh token"
+TOKEN_RESP=$(curl -sS -X POST "https://oauth2.googleapis.com/token" \
+  -d "client_id=${CWS_CLIENT_ID}" \
+  -d "client_secret=${CWS_CLIENT_SECRET}" \
+  -d "refresh_token=${CWS_REFRESH_TOKEN}" \
+  -d "grant_type=refresh_token")
+
+ACCESS_TOKEN=$(node -e "
+  const d = JSON.parse(process.argv[1]);
+  if (!d.access_token) {
+    console.error('✗ Failed to get access token:', JSON.stringify(d));
+    process.exit(1);
+  }
+  console.log(d.access_token);
+" "$TOKEN_RESP")
+
+echo "→ uploading ${ZIP_OUT} to extension ${EXT_ID}"
+UPLOAD_RESP=$(curl -sS -X PUT \
+  -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H "x-goog-api-version: 2" \
+  -T "$ZIP_OUT" \
+  "https://www.googleapis.com/upload/chromewebstore/v1.1/items/${EXT_ID}")
+
+node -e "
+  const d = JSON.parse(process.argv[1]);
+  if (d.uploadState !== 'SUCCESS') {
+    console.error('✗ Upload failed:', JSON.stringify(d, null, 2));
+    process.exit(1);
+  }
+  console.log('✓ upload succeeded (state: ' + d.uploadState + ')');
+" "$UPLOAD_RESP"
+
+if [ "$UPLOAD_ONLY" = true ]; then
+  echo "→ --upload-only set; skipping publish (draft updated in Dev Console)"
+  exit 0
+fi
+
+echo "→ submitting extension ${EXT_ID} for review"
+PUB_RESP=$(curl -sS -X POST \
+  -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H "x-goog-api-version: 2" \
+  -H "Content-Length: 0" \
+  "https://www.googleapis.com/chromewebstore/v1.1/items/${EXT_ID}/publish")
+
+node -e "
+  const d = JSON.parse(process.argv[1]);
+  const st = d.status || [];
+  if (!st.includes('OK')) {
+    console.error('✗ Publish returned non-OK:', JSON.stringify(d, null, 2));
+    process.exit(1);
+  }
+  console.log('✓ submitted for review:', JSON.stringify(d));
+" "$PUB_RESP"

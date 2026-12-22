@@ -1,0 +1,48 @@
+name: Publish to Chrome Web Store
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build extension .zip only (do not upload to CWS)"
+        type: boolean
+        default: false
+      upload_only:
+        description: "Upload draft to CWS without submitting for review"
+        type: boolean
+        default: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build / Publish CWS package
+        env:
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+        run: |
+          FLAGS=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            FLAGS="--build-only"
+          elif [ "${{ inputs.upload_only }}" = "true" ]; then
+            FLAGS="--upload-only"
+          fi
+          ./scripts/cws-publish.sh $FLAGS
+
+      - name: Upload built extension archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: jevski-cws-extension
+          path: jevski-v*.zip
+          if-no-files-found: error
+          retention-days: 14
