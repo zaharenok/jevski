@@ -7430,6 +7430,42 @@ async function saveWorkflows(list) {
   }
 }
 
+// ── Voice prepare (VOICE_PREPARE) helpers ───────────────────────────────
+// Voice uses ONLY the realtime keys from the VOICE settings tab
+// (geminiKey / openaiKey) — never the chat keys (z.ai / Command Code /
+// OpenCode), so a chat-provider outage or a 429 never breaks voice.
+const VOICE_FETCH_TIMEOUT_MS = 15000;
+
+// fetch with a hard timeout: an unanswered request used to hang the whole
+// prepare step forever, leaving the panel stuck on «создаю сеанс…» with no
+// error anywhere. Every step logs its HTTP status under the [BG][VOICE] tag.
+async function voiceFetch(url, opts, step) {
+  const startedAt = Date.now();
+  try {
+    const res = await fetch(url, { ...opts, signal: AbortSignal.timeout(VOICE_FETCH_TIMEOUT_MS) });
+    JevLog('VOICE', `${step} → HTTP ${res.status} (${Date.now() - startedAt}ms)`, null, res.ok ? 'info' : 'warn');
+    return res;
+  } catch (err) {
+    const timedOut = err && (err.name === 'TimeoutError' || err.name === 'AbortError');
+    const msg = timedOut
+      ? `${step}: голосовой сервер не ответил за ${Math.round(VOICE_FETCH_TIMEOUT_MS / 1000)} с — проверь сеть и повтори`
+      : `${step}: ${err.message || String(err)}`;
+    JevLog('VOICE', msg, null, 'error');
+    throw new Error(msg);
+  }
+}
+
+// HTTP failures speak Russian with the failing step named — the panel shows
+// this string verbatim in the voice overlay.
+function voiceHttpError(step, status, body) {
+  const detail = body ? ` — ${String(body).slice(0, 160)}` : '';
+  if (status === 401 || status === 403) return new Error(`${step}: ключ отклонён (HTTP ${status}) — проверь API-ключ в настройках, вкладка VOICE${detail}`);
+  if (status === 429) return new Error(`${step}: превышен лимит запросов (HTTP 429) — подожди минуту и повтори${detail}`);
+  if (status === 404) return new Error(`${step}: не найдено (HTTP 404) — проверь модель голоса в настройках, вкладка VOICE${detail}`);
+  if (status >= 500) return new Error(`${step}: голосовой сервер недоступен (HTTP ${status})${detail}`);
+  return new Error(`${step}: запрос отклонён (HTTP ${status})${detail}`);
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   console.log('[BG] Message:', message.type, 'from:', sender.tab?.id || 'sidepanel');
 
@@ -7784,11 +7820,31 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           // provider key stays in the service worker — the panel only ever
           // receives short-lived credentials (Gemini interaction-scoped
           // auth_token / OpenAI ephemeral client secret).
+          // v0.3.5: every step is logged under [BG][VOICE] and every failure
+          // comes back as a human-readable Russian string the overlay shows
+          // verbatim — a broken prepare must never look like a silent hang.
           const vs = await Storage.getSettings();
           const vKeys = await Storage.getKeys();
           const provider = vs.voiceProvider === 'openai' ? 'openai' : 'google';
-          const model = vs.voiceModel || (provider === 'google' ? 'gemini-live-duplex-1' : 'gpt-realtime-2.1');
-          const voice = vs.voiceName || (provider === 'google' ? 'Fola' : 'alloy');
+          // getSettings() fills provider defaults, so "unset" and "the OTHER
+          // provider's default" look identical (voiceModel:'gemini-live-duplex-1',
+          // voiceName:'Fola'). Without this guard an OpenAI session was created
+          // with Gemini's model+voice (and vice versa) and the provider rejected
+          // it — v0.3.5: a stale foreign default falls back to THIS provider's.
+          const GOOGLE_MODEL = 'gemini-live-duplex-1';
+          const OPENAI_MODEL = 'gpt-realtime-2.1';
+          const GOOGLE_VOICE = 'Fola';
+          const OPENAI_VOICE = 'alloy';
+          const rawModel = String(vs.voiceModel || '').trim();
+          const rawVoice = String(vs.voiceName || '').trim();
+          const foreignModel = provider === 'openai' ? /^gemini-/i.test(rawModel) : /^gpt-/i.test(rawModel);
+          const foreignVoice = provider === 'openai' ? rawVoice === GOOGLE_VOICE : rawVoice === OPENAI_VOICE;
+          const model = !rawModel || foreignModel
+            ? (provider === 'openai' ? OPENAI_MODEL : GOOGLE_MODEL)
+            : rawModel;
+          const voice = !rawVoice || foreignVoice
+            ? (provider === 'openai' ? OPENAI_VOICE : GOOGLE_VOICE)
+            : rawVoice;
           const language = vs.voiceLanguage || 'ru-RU';
           const pageCtx = typeof message.context === 'string' ? message.context.trim().slice(0, 1500) : '';
           const custom = typeof vs.voiceInstruction === 'string' ? vs.voiceInstruction.trim() : '';
@@ -7797,9 +7853,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             custom,
             pageCtx ? `The user is currently on this page: ${pageCtx}` : ''
           ].filter(Boolean).join('\n');
+          const step0 = `VOICE_PREPARE ${provider}/${model}`;
+          JevLog('VOICE', `${step0}: start`, { provider, model, language, hasContext: !!pageCtx });
           try {
             if (provider === 'google') {
-              if (!vKeys.geminiKey) throw new Error('No Gemini API key — add it in settings (VOICE section), get one at aistudio.google.com/apikey');
+              if (!vKeys.geminiKey) throw new Error('Нет API-ключа Gemini — добавь его в настройках (вкладка VOICE), ключ берётся на aistudio.google.com/apikey');
+              const stepCreate = `${step0} · создание сеанса`;
               const body = {
                 model,
                 store: false, // required by Live Interactions API
@@ -7809,27 +7868,30 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                   speech_config: [{ voice, language }]
                 }
               };
-              const r1 = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+              const r1 = await voiceFetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
                 method: 'POST',
                 headers: { 'x-goog-api-key': vKeys.geminiKey, 'Content-Type': 'application/json' },
                 body: JSON.stringify(body)
-              });
-              if (!r1.ok) {
-                const errBody = await r1.text().catch(() => '');
-                if (r1.status === 401 || r1.status === 403) throw new Error(`Gemini: key rejected (HTTP ${r1.status}) — check the key in settings`);
-                throw new Error(`Gemini interactions failed (HTTP ${r1.status})${errBody ? ': ' + errBody.slice(0, 140) : ''}`);
-              }
-              const interaction = await r1.json();
-              const r2 = await fetch(`https://generativelanguage.googleapis.com/v1beta/interactions/${encodeURIComponent(interaction.id)}/auth_tokens`, {
+              }, stepCreate);
+              if (!r1.ok) throw voiceHttpError(stepCreate, r1.status, await r1.text().catch(() => ''));
+              const interaction = await r1.json().catch(() => null);
+              const interactionId = interaction && (interaction.id || String(interaction.name || '').split('/').pop());
+              if (!interactionId) throw new Error(`${stepCreate}: в ответе нет id сеанса — провайдер вернул неожиданный формат (проверь модель «${model}»)`);
+              const stepToken = `${step0} · выпуск токена`;
+              const r2 = await voiceFetch(`https://generativelanguage.googleapis.com/v1beta/interactions/${encodeURIComponent(interactionId)}/auth_tokens`, {
                 method: 'POST',
                 headers: { 'x-goog-api-key': vKeys.geminiKey, 'Content-Type': 'application/json' },
                 body: '{}'
-              });
-              if (!r2.ok) throw new Error(`Gemini auth_token mint failed (HTTP ${r2.status})`);
-              const tok = await r2.json();
-              sendResponse({ success: true, provider, model, voice, language, instructions, interactionId: interaction.id, authToken: tok.auth_token, expiresAt: tok.expires_at || null });
+              }, stepToken);
+              if (!r2.ok) throw voiceHttpError(stepToken, r2.status, await r2.text().catch(() => ''));
+              const tok = await r2.json().catch(() => null);
+              const authToken = tok && (tok.auth_token || tok.token);
+              if (!authToken) throw new Error(`${stepToken}: в ответе нет auth_token — провайдер вернул неожиданный формат`);
+              JevLog('VOICE', `${step0}: ready (token minted, expires ${tok.expires_at || 'n/a'})`);
+              sendResponse({ success: true, provider, model, voice, language, instructions, interactionId, authToken, expiresAt: tok.expires_at || null });
             } else {
-              if (!vKeys.openaiKey) throw new Error('No OpenAI API key — add it in settings (VOICE section), get one at platform.openai.com');
+              if (!vKeys.openaiKey) throw new Error('Нет API-ключа OpenAI — добавь его в настройках (вкладка VOICE), ключ берётся на platform.openai.com');
+              const stepCreate = `${step0} · выпуск секрета клиента`;
               const body = {
                 session: {
                   type: 'realtime',
@@ -7838,22 +7900,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                   audio: { output: { voice } }
                 }
               };
-              const r = await fetch('https://api.openai.com/v1/realtime/client_secrets', {
+              const r = await voiceFetch('https://api.openai.com/v1/realtime/client_secrets', {
                 method: 'POST',
                 headers: { 'Authorization': `Bearer ${vKeys.openaiKey}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify(body)
-              });
-              if (!r.ok) {
-                const errBody = await r.text().catch(() => '');
-                if (r.status === 401) throw new Error('OpenAI: invalid API key (401) — check the key in settings');
-                throw new Error(`OpenAI client_secrets failed (HTTP ${r.status})${errBody ? ': ' + errBody.slice(0, 140) : ''}`);
-              }
-              const data = await r.json();
+              }, stepCreate);
+              if (!r.ok) throw voiceHttpError(stepCreate, r.status, await r.text().catch(() => ''));
+              const data = await r.json().catch(() => null);
+              if (!data || !data.value) throw new Error(`${stepCreate}: в ответе нет value — провайдер вернул неожиданный формат`);
+              JevLog('VOICE', `${step0}: ready (client secret minted, expires ${data.expires_at || 'n/a'})`);
               sendResponse({ success: true, provider, model, voice, language, instructions, clientSecret: data.value, expiresAt: data.expires_at || null });
             }
           } catch (err) {
-            console.error('[BG] VOICE_PREPARE error:', err.message);
-            sendResponse({ success: false, error: err.message });
+            const message0 = err && err.message ? err.message : String(err);
+            JevLog('VOICE', `${step0}: FAILED — ${message0}`, null, 'error');
+            console.error('[BG] VOICE_PREPARE error:', message0);
+            sendResponse({ success: false, error: message0 });
           }
           break;
         }

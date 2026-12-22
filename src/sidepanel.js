@@ -153,6 +153,29 @@
     });
   }
 
+  // Same as sendMessage, but with a hard timeout. A background handler that
+  // never answers used to freeze the caller forever: the voice overlay stayed
+  // on «создаю сеанс…», voiceStarting stayed true, and every later 🎙 click
+  // was silently ignored — exactly the «голосовое не сработало» report.
+  function sendMessageTimeout(msg, ms, what) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error(`${what}: фоновый сервис не ответил за ${Math.round(ms / 1000)} с — закрой панель, открой заново и повтори`));
+      }, ms);
+      chrome.runtime.sendMessage(msg, (response) => {
+        const lastErr = chrome.runtime.lastError; // must be read or Chrome logs an unchecked error
+        if (settled) return; // the timeout already reported this call
+        settled = true;
+        clearTimeout(timer);
+        if (lastErr) reject(new Error(lastErr.message));
+        else resolve(response);
+      });
+    });
+  }
+
   // ── Utility: Escape HTML ──
   function escapeHtml(str) {
     const div = document.createElement('div');
@@ -1671,11 +1694,11 @@
         status === 'connected' || status === 'idle' || status === 'completed' ? 'on'
           : status === 'listening' ? 'listening'
           : status === 'error' ? 'error'
-          : status === 'starting' ? 'busy'
+          : status === 'starting' || status === 'connecting' || status === 'reconnecting' ? 'busy'
           : '');
       if (!voiceDot.classList.contains('on') && !voiceDot.classList.contains('busy')
         && !voiceDot.classList.contains('listening') && !voiceDot.classList.contains('error')) {
-        voiceDot.classList.add(status === 'starting' ? 'busy' : 'on'); // default: on
+        voiceDot.classList.add(status === 'starting' || status === 'connecting' || status === 'reconnecting' ? 'busy' : 'on'); // default: on
       }
     }
   }
@@ -1706,36 +1729,48 @@
   async function startVoiceSession() {
     if (voiceStarting || (typeof JevVoice !== 'undefined' && JevVoice.isActive())) return;
     voiceStarting = true;
+    let retryNoMic = false;   // mic denied → one clean retry without voice input
     try {
       btnVoiceMic.disabled = true;
+      wwBuf = '';             // stale wake-word buffer from a dead session
       setVoiceStatus('starting', 'создаю сеанс…');
       // Wake word gate is read per session — the user may flip it in settings
       // between runs (default off: every utterance is a command)
       try {
-        const wResp = await sendMessage({ type: 'GET_SETTINGS' });
+        const wResp = await sendMessageTimeout({ type: 'GET_SETTINGS' }, 8000, 'Настройки');
         if (wResp && wResp.success) voiceWakeWord = wResp.settings.voiceWakeWord === true;
       } catch (_) { voiceWakeWord = false; }
-      // Page context feeds the voice agent's system instruction
+      // Page context feeds the voice agent's system instruction (optional:
+      // a slow tab must never block the whole session)
       let context = '';
       try {
-        const domResp = await sendMessage({ type: 'GET_DOM' });
-        if (domResp.success && domResp.dom) {
+        const domResp = await sendMessageTimeout({ type: 'GET_DOM' }, 12000, 'Снимок страницы');
+        if (domResp && domResp.success && domResp.dom) {
           const d = domResp.dom;
           context = `${d.title || ''} — ${d.url || ''}` + (d.text ? '\n' + String(d.text).slice(0, 1200) : '');
         }
       } catch (_) { /* context is optional */ }
 
-      const prep = await sendMessage({ type: 'VOICE_PREPARE', context });
-      if (!prep.success) throw new Error(prep.error || 'Failed to prepare voice session');
+      const prep = await sendMessageTimeout({ type: 'VOICE_PREPARE', context }, 25000, 'Подготовка голосового сеанса');
+      if (!prep || !prep.success) throw new Error((prep && prep.error) || 'Не удалось подготовить голосовой сеанс — подробности в 📜 логах');
+      console.log('[SidePanel] VOICE_PREPARE ok:', prep.provider, prep.model);
 
       voiceSessionInfo.textContent = `${prep.provider} · ${prep.model} · voice "${prep.voice}" (${prep.language})${voiceWakeWord ? ' · wake word «джевски»' : ''}`;
       addVoiceLine('model', `Сеанс готов — ${prep.model}. Говори или напиши текст${voiceMicWanted ? '' : ' (микрофон выключен — нажми 🎙 МИК ВКЛ или Alt+Space для голоса)'}${voiceWakeWord ? '. Команды — с префиксом «Джевски».' : ''}.`);
-      setVoiceStatus('connecting', 'WebRTC…');
+      setVoiceStatus('connecting', 'подключаюсь (WebRTC)…');
+
+      if (typeof JevVoice === 'undefined') throw new Error('Модуль голоса не загрузился — закрой панель и открой заново');
 
       // mic: voiceMicWanted → getUserMedia runs at session start (PTT hotkey /
       // MIC ON restarts); false keeps the session listen-only
       voiceRun = await JevVoice.start({ ...prep, mic: voiceMicWanted }, {
-        onStatus: (s) => setVoiceStatus(s),
+        // «в эфире» appears only when the DataChannel actually opens —
+        // applying the SDP answer proves nothing about the audio path.
+        onStatus: (s) => {
+          if (s === 'connected') setVoiceStatus('connected', 'в эфире — дуплекс ' + prep.provider);
+          else if (s === 'reconnecting') setVoiceStatus('reconnecting', 'переподключение…');
+          else setVoiceStatus(s);
+        },
         onTranscript: (source, text, append, done) => {
           // Wake-word gate: with voiceWakeWord on, user utterances are
           // buffered until the phrase completes, then stripWakeWord decides —
@@ -1754,9 +1789,19 @@
           addVoiceLine(source, text, append);
         },
         onError: (err) => { addVoiceLine('error', err.message); setVoiceStatus('error', err.message); },
+        onNotice: (msg) => addVoiceLine('model', '⚠ ' + msg),
         onEnded: (reason) => {
           wwBuf = '';
-          setVoiceStatus(reason === 'error' ? 'error' : 'idle', `сеанс: ${reason}`);
+          if (reason === 'error') {
+            // onError() already wrote the reason — keep it, don't clobber
+            setVoiceStatus('error', (voiceStatusEl && voiceStatusEl.textContent) || 'сеанс прерван');
+          } else {
+            const ru = reason === 'stopped' ? 'сеанс остановлен'
+              : reason === 'completed' ? 'сеанс завершён'
+              : reason === 'cancelled' ? 'сеанс отменён'
+              : `сеанс: ${reason}`;
+            setVoiceStatus('idle', ru);
+          }
           voiceRun = null;
           btnVoiceMic.disabled = false;
           btnVoiceMic.classList.remove('active');
@@ -1764,7 +1809,6 @@
           btnVoice.classList.remove('on');
         }
       });
-      setVoiceStatus('connected', 'в эфире — дуплекс ' + prep.provider);
       // Typed input unavailable on gemini-live-duplex-1 (no mid-session text turns)
       const textOk = voiceRun.supportsText;
       voiceTextInput.disabled = !textOk;
@@ -1776,14 +1820,30 @@
         else { voiceMicWanted = false; }
       }
     } catch (err) {
-      addVoiceLine('error', err.message);
-      setVoiceStatus('error', err.message);
+      const msg = (err && err.message) || String(err);
+      if (err && err.alreadyReported) {
+        // the voice.js connection watchdog already put the reason on screen
+        console.log('[SidePanel] voice session ended by the connection watchdog');
+      } else if (err && err.micFailed && voiceMicWanted) {
+        // Mic denied: don't strand the user on an error — the session starts
+        // listen-only (typed input still works) and says so.
+        voiceMicWanted = false;
+        retryNoMic = true;
+        addVoiceLine('model', 'Микрофон недоступен — включаю сеанс без голосового ввода, текст можно писать в поле снизу.');
+        setVoiceStatus('starting', 'микрофон недоступен — включаю без голосового ввода');
+      } else {
+        addVoiceLine('error', msg);
+        setVoiceStatus('error', msg);
+        console.error('[SidePanel] voice session failed:', msg);
+      }
       voiceRun = null;
-      if (err.micFailed) voiceMicWanted = false; // keep the no-mic session if it exists
     } finally {
       voiceStarting = false;
       btnVoiceMic.disabled = false;
     }
+    // AFTER the flags are reset: the retry needs a clean voiceStarting.
+    // voiceMicWanted is already false, so acquireMic won't run again → no loop.
+    if (retryNoMic) await startVoiceSession();
   }
 
   async function stopVoiceSession() {
@@ -1802,8 +1862,8 @@
       // hint, instead of opening a session that can only fail.
       try {
         const [sResp, kResp] = await Promise.all([
-          sendMessage({ type: 'GET_SETTINGS' }),
-          sendMessage({ type: 'GET_KEYS' })
+          sendMessageTimeout({ type: 'GET_SETTINGS' }, 8000, 'Настройки'),
+          sendMessageTimeout({ type: 'GET_KEYS' }, 8000, 'Ключи')
         ]);
         const provider = sResp?.settings?.voiceProvider === 'openai' ? 'openai' : 'google';
         const k = kResp?.keys || {};
@@ -1814,8 +1874,12 @@
         }
       } catch (_) { /* pre-check is best-effort — the session errors with details */ }
       voiceOverlay.classList.toggle('visible');
-      if (voiceOverlay.classList.contains('visible') && !JevVoice.isActive() && !voiceStarting) {
+      const voiceModuleReady = typeof JevVoice !== 'undefined';
+      if (voiceOverlay.classList.contains('visible') && voiceModuleReady && !JevVoice.isActive() && !voiceStarting) {
         await startVoiceSession();
+      } else if (voiceOverlay.classList.contains('visible') && !voiceModuleReady) {
+        addVoiceLine('error', 'Модуль голоса не загрузился — закрой панель и открой заново.');
+        setVoiceStatus('error', 'модуль голоса не загрузился');
       }
     });
   }
@@ -1897,9 +1961,19 @@
   // Voice model placeholder follows the selected voice provider
   if (inputVoiceProvider) {
     inputVoiceProvider.addEventListener('change', () => {
-      const d = VOICE_PROVIDER_DEFAULTS[inputVoiceProvider.value] || VOICE_PROVIDER_DEFAULTS.google;
-      if (!inputVoiceModel.value.trim()) inputVoiceModel.value = d.model;
-      if (!inputVoiceName.value.trim()) inputVoiceName.value = d.voice;
+      const p = inputVoiceProvider.value === 'openai' ? 'openai' : 'google';
+      const d = VOICE_PROVIDER_DEFAULTS[p] || VOICE_PROVIDER_DEFAULTS.google;
+      const other = VOICE_PROVIDER_DEFAULTS[p === 'google' ? 'openai' : 'google'];
+      // A field still holding the OTHER provider's default is not a user
+      // choice — replace it. Otherwise switching to OpenAI kept
+      // "gemini-live-duplex-1"/"Fola" (they are prefilled by GET_SETTINGS)
+      // and every OpenAI session was created with a Gemini model + voice.
+      if (!inputVoiceModel.value.trim() || inputVoiceModel.value.trim() === other.model) {
+        inputVoiceModel.value = d.model;
+      }
+      if (!inputVoiceName.value.trim() || inputVoiceName.value.trim() === other.voice) {
+        inputVoiceName.value = d.voice;
+      }
       // only the selected provider's realtime key stays visible
       syncVoiceKeyVisibility();
     });
