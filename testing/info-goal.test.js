@@ -62,3 +62,21 @@ test('questions and action goals do NOT take the readonly-info path', () => {
   assert.equal(isReadonlyInfoGoal(''), false);
   assert.equal(isReadonlyInfoGoal(null), false);
 });
+
+test('«назови …» goals are questions — they must end with a text answer', () => {
+  // the exact goal that ended a v0.3.3 Skool run with stop=oscillation and
+  // ZERO answer: the regex had no «назови», so the finish gate skipped the
+  // answer generation even though the task analysis classified it a question
+  assert.equal(isQuestionGoal('открой раздел Discovery и назови первые 5 групп, которые видишь'), true);
+  assert.equal(isQuestionGoal('назови столицы европы'), true);
+  assert.equal(isQuestionGoal('name the first 5 groups'), true);
+});
+
+test('the auto-finish answer gate honors taskAnalysis.goal_type too', () => {
+  // regex detection is a heuristic — the LLM task analysis classifies the goal;
+  // the finish flow must accept 'question' from either source (manual chat
+  // already did — v0.3.4 brings the auto finish to parity)
+  assert.match(code, /const answerGoal = isQuestionGoal\(state\.goal\) \|\| isReadonlyInfoGoal\(state\.goal\)/);
+  assert.match(code, /answerGoal && !state\.searchFailure/);
+  assert.match(code, /state\.taskAnalysis\.goal_type === 'question'/);
+});

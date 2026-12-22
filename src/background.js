@@ -122,7 +122,7 @@ const Storage = {
         agentEngine: 'onecall',
         cmdModel: 'z-ai/glm-5.3-flash',
         // Escalation (osmodive): stronger chat model for stuck auto runs —
-        // empty = provider default (glm-5.4 / z-ai/glm-5.4 on Command Code)
+        // empty = provider default (glm-5.4 / zai-org/GLM-5.4 on Command Code)
         escalationModel: '',
         // Voice (v0.2.93): duplex voice sessions via WebRTC from the panel
         voiceProvider: 'google',
@@ -487,6 +487,11 @@ function throwProviderHttpError(provider, status, errorBody, tag) {
     console.warn(`[BG] ${tag || provider} (${status}):`, err.message);
     JevLog('API', `${tag || provider} ${err.code} (${status})`, { message: err.message, resetAt: err.resetAt || undefined }, 'warn');
     recordProviderCooldown(err);
+  } else if (err.code === 'unsupported_model') {
+    // Recoverable: the caller falls back to the base model (see callZaiAPI) —
+    // a console.error here would just paint a red badge on chrome://extensions.
+    console.warn(`[BG] ${tag || provider} unsupported model (${status}):`, err.message);
+    JevLog('API', `${tag || provider} unsupported model (${status})`, { body: String(errorBody || '').slice(0, 200) }, 'warn');
   } else {
     console.error(`[BG] ${tag || provider} error:`, status, errorBody);
     JevLog('API', `${tag || provider} error ${status}`, { body: String(errorBody || '').slice(0, 200) }, 'error');
@@ -591,16 +596,23 @@ function localApiBaseUrl(settings) {
 function escalationModelFor(settings, keys) {
   if (settings?.escalationModel) return settings.escalationModel;
   const provider = resolveLLMProvider(keys || {}, settings || {});
-  if (provider === 'commandcode') return 'z-ai/glm-5.4';
+  // Command Code model ids are provider-scoped and cased: the GLM family lives
+  // under 'zai-org/' (zai-org/GLM-5.4), NOT 'z-ai/' which only carries the
+  // flash tier — 'z-ai/glm-5.4' used to 400 on every escalation.
+  if (provider === 'commandcode') return 'zai-org/GLM-5.4';
   return 'glm-5.4'; // zai + opencode
 }
 // Stuck signal #2: the current step measured no page change AND the previous
-// step also measured none — two consecutive pageChanged === false.
+// step also measured none — two consecutive pageChanged === false. Only real
+// action steps count (v0.3.4): DONE/CHECK/NOTE subtask stages execute nothing,
+// so a page-less pair of them is normal multi-stage progress, not a stuck run.
+const NON_ACTION_OPS = ['DONE', 'CHECK', 'NOTE', 'SUBTASK', 'BLOCKED', 'GUIDE'];
 function shouldEscalateAuto(state, pageChanged) {
   if (!state || state.escalated || state.escalationDone) return false;
   if (pageChanged !== false) return false;
   const prev = state.history[state.history.length - 1];
-  return !!(prev && prev.pageChanged === false);
+  if (!prev || prev.pageChanged !== false) return false;
+  return !NON_ACTION_OPS.includes(prev.operation);
 }
 // Marks the run escalated (one attempt per run): the NEXT decision step uses
 // the escalation model. Logs + a short NOTE in the panel progress.
@@ -622,6 +634,18 @@ async function callZaiAPI(messages, settings, options = {}) {
   try {
     return await callZaiAPINative(messages, settings, options);
   } catch (err) {
+    // Model-id rejection (v0.3.4): a stuck-run escalation model can name a
+    // model the endpoint doesn't carry («z-ai/glm-5.4» on Command Code). One
+    // silent retry on the user's base model — the run continues on it instead
+    // of dying with a 400. Through the wrapper so the json-mode retry below
+    // still composes with it.
+    if (err && err.code === 'unsupported_model' && !options._modelRetry) {
+      const base = (await Storage.getSettings().catch(() => ({})) || {}).model || '';
+      if (base && settings && settings.model && base !== settings.model) {
+        JevLog('API', `model "${settings.model}" is not supported — retrying on base model "${base}"`, null, 'warn');
+        return callZaiAPI(messages, { ...settings, model: base }, { ...options, _modelRetry: true });
+      }
+    }
     // Some OpenAI-compatible endpoints reject response_format:{json_object}
     // with a 400 (observed on relay-style Go endpoints). JSON-shaped prompts
     // usually still yield pure JSON without the flag — retry once without it.
@@ -629,7 +653,7 @@ async function callZaiAPI(messages, settings, options = {}) {
     const msg = String(err && err.message || err);
     if (!options.json || options._jsonRetry || JevGuards.isFatalProviderError(err) || /No LLM key/.test(msg)) throw err;
     JevLog('API', 'json mode rejected — retrying without response_format', { error: msg.slice(0, 160) }, 'warn');
-    return callZaiAPINative(messages, settings, { ...options, json: false, _jsonRetry: true });
+    return callZaiAPI(messages, settings, { ...options, json: false, _jsonRetry: true });
   }
 }
 async function callZaiAPINative(messages, settings, options = {}) {
@@ -1339,7 +1363,7 @@ const RESTRICTED_URL_ERROR = '⚠ Jevski cannot control this page — it is a re
 // Chrome blocks script injection on these URL schemes
 // Detect if the user goal is a question or information request
 // Covers Russian and English question patterns + verb-based requests (дай/покажи/найди)
-const QUESTION_RE = /(какие|какой|какая|какое|что|что\s+за|чем|сколько|где|когда|почему|зачем|как\s+называется|дай|покажи|найди|расскажи|опиши|перечисли|выведи|списком|can\s+you|what|where|when|how|which|who|why|tell\s+me|show\s+me|explain|list|give|\?$|\?$)/i;
+const QUESTION_RE = /(какие|какой|какая|какое|что|что\s+за|чем|сколько|где|когда|почему|зачем|как\s+называется|дай|покажи|найди|расскажи|опиши|перечисли|выведи|списком|назови|can\s+you|what|where|when|how|which|who|why|tell\s+me|show\s+me|explain|list|give|name\s+the|\?$|\?$)/i;
 function isQuestionGoal(goal) { return QUESTION_RE.test(goal); }
 // Fact-reading commands («проверь погоду», «узнай курс доллара»): grammatically
 // imperative, but the deliverable is information that sits on the page as
@@ -5821,12 +5845,14 @@ async function runOneCallStep(state, dom, ctx) {
 
   // v0.3.2: while the LLM plans the next step, glide the flying green cursor
   // across up to 4 visible elements relevant to the goal (non-blocking).
+  // v0.3.4: the CURRENT SUBTASK is the sharper focus («просмотреть список
+  // групп» highlights the rows; the full goal highlighted nav chrome).
   try {
     chrome.scripting.executeScript({
       target: { tabId: state.tabId },
       world: 'MAIN',
       func: (g) => { if (window.__jevSpotlightGoal) window.__jevSpotlightGoal(g); },
-      args: [String(state.goal || '')]
+      args: [String((ctx.subtasks && ctx.subtasks[ctx.subtaskIndex]) || state.goal || '')]
     }).catch(() => {});
   } catch {}
 
@@ -5986,28 +6012,34 @@ async function runOneCallStep(state, dom, ctx) {
     }
   }
 
-  // Oscillation bookkeeping — one entry per STEP (the whole batch is one
-  // step), so the A,B,A detectors keep their System One cadence.
-  state.stateKeyHistory = state.stateKeyHistory || [];
-  state.stateKeyHistory.push(computeStateKey(dom));
-  state.urlHistory = state.urlHistory || [];
-  state.urlHistory.push(dom.url || '');
-  const skH = state.stateKeyHistory, uH = state.urlHistory;
-  const skOsc = skH.length >= 3 && skH[skH.length - 1] === skH[skH.length - 3];
-  const urlOsc = uH.length >= 3 && uH[uH.length - 1] === uH[uH.length - 3] && uH[uH.length - 1] !== uH[uH.length - 2];
-  if (skOsc || urlOsc) {
-    if (!state.oscRecovered) {
-      state.oscRecovered = true;
-      state.oscWarn = true;
-      JevLog('AUTO', 'one-call oscillation — recovery attempt', { step: state.step });
-      emitAutoProgress(state, { operation: 'NOTE', explanation: '↺ цикление — попытка выхода: модели дана подсказка идти вглубь' });
-      await escalateAutoModel(state); // first exit from oscillation → escalate (once per run)
-      return { directive: 'continue' };
+  // Oscillation bookkeeping — one entry per STEP that EXECUTES something (the
+  // whole batch is one step), so the A,B,A detectors keep their System One
+  // cadence. No-action decisions (done/blocked, subtask stages) cannot change
+  // the page by construction — counting them fakes an A,B,A «loop» out of
+  // legitimate multi-stage DONE progress and hijacks the run before the final
+  // done can answer (Skool Discovery «назови 5 групп», v0.3.3).
+  if (oc.actions.length > 0) {
+    state.stateKeyHistory = state.stateKeyHistory || [];
+    state.stateKeyHistory.push(computeStateKey(dom));
+    state.urlHistory = state.urlHistory || [];
+    state.urlHistory.push(dom.url || '');
+    const skH = state.stateKeyHistory, uH = state.urlHistory;
+    const skOsc = skH.length >= 3 && skH[skH.length - 1] === skH[skH.length - 3];
+    const urlOsc = uH.length >= 3 && uH[uH.length - 1] === uH[uH.length - 3] && uH[uH.length - 1] !== uH[uH.length - 2];
+    if (skOsc || urlOsc) {
+      if (!state.oscRecovered) {
+        state.oscRecovered = true;
+        state.oscWarn = true;
+        JevLog('AUTO', 'one-call oscillation — recovery attempt', { step: state.step });
+        emitAutoProgress(state, { operation: 'NOTE', explanation: '↺ цикление — попытка выхода: модели дана подсказка идти вглубь' });
+        await escalateAutoModel(state); // first exit from oscillation → escalate (once per run)
+        return { directive: 'continue' };
+      }
+      console.log('[BG] One-call: oscillation detected, stopping');
+      state.history.push({ step: state.step, operation: 'NOTE', explanation: skOsc ? 'Oscillating actions — the page keeps returning to the same state' : 'Oscillating navigation — page keeps returning to the same URL', executed: false, done: true, timestamp: Date.now() });
+      state.stopReason = skOsc ? 'oscillation' : 'oscillation_url';
+      return { directive: 'break' };
     }
-    console.log('[BG] One-call: oscillation detected, stopping');
-    state.history.push({ step: state.step, operation: 'NOTE', explanation: skOsc ? 'Oscillating actions — the page keeps returning to the same state' : 'Oscillating navigation — page keeps returning to the same URL', executed: false, done: true, timestamp: Date.now() });
-    state.stopReason = skOsc ? 'oscillation' : 'oscillation_url';
-    return { directive: 'break' };
   }
 
   // Verify-before-done gate — fast models sometimes emit `done` on an ACTION
@@ -6933,10 +6965,14 @@ async function autoExecuteLoop(state) {
 
       // 4a. Oscillation detection — A,B,A,B flip-flopping defeats the no-change loop check
       // Uses stateKey (no timeOrigin) so returning to a previously seen page state matches.
+      // Only steps that EXECUTE something feed the detectors (v0.3.4): DONE/
+      // BLOCKED decisions change nothing by construction — counting them fakes
+      // an A,B,A «loop» out of legitimate multi-stage progress.
+      const actsForBookkeeping = parsed.type === 'EXECUTE_ACTION';
       const stateKey = computeStateKey(dom);
       state.stateKeyHistory = state.stateKeyHistory || [];
-      state.stateKeyHistory.push(stateKey);
-      if (state.stateKeyHistory.length >= 3 &&
+      if (actsForBookkeeping) state.stateKeyHistory.push(stateKey);
+      if (actsForBookkeeping && state.stateKeyHistory.length >= 3 &&
           state.stateKeyHistory[state.stateKeyHistory.length - 1] === state.stateKeyHistory[state.stateKeyHistory.length - 3]) {
         // One recovery attempt (v0.2.116): re-decide on the same page with an
         // oscillation warning — the model is told to go DEEPER (category,
@@ -6960,8 +6996,8 @@ async function autoExecuteLoop(state) {
       // URL-level oscillation: dynamic pages (Google results) vary title and
       // action counts per load — bare-URL A,B,A alternation is the reliable signal.
       state.urlHistory = state.urlHistory || [];
-      state.urlHistory.push(dom.url || '');
-      if (state.urlHistory.length >= 3 &&
+      if (actsForBookkeeping) state.urlHistory.push(dom.url || '');
+      if (actsForBookkeeping && state.urlHistory.length >= 3 &&
           state.urlHistory[state.urlHistory.length - 1] === state.urlHistory[state.urlHistory.length - 3] &&
           state.urlHistory[state.urlHistory.length - 1] !== state.urlHistory[state.urlHistory.length - 2]) {
         if (!state.oscRecovered) {
@@ -7264,9 +7300,13 @@ async function autoExecuteLoop(state) {
   }
 
   // If the goal was a question or a fact-reading command («проверь погоду»),
-  // generate a text answer from the final page state
+  // generate a text answer from the final page state. The task analysis'
+  // goal_type counts too (v0.3.4): regex-only detection missed «назови …»
+  // goals and a classified question run ended with zero answer.
   let answerText = state.fatalError ? `⚠ ${state.fatalError}` : null;
-  if ((isQuestionGoal(state.goal) || isReadonlyInfoGoal(state.goal)) && !state.searchFailure && !cancelledByUser && !state.fatalError) {
+  const answerGoal = isQuestionGoal(state.goal) || isReadonlyInfoGoal(state.goal) ||
+    (state.taskAnalysis && state.taskAnalysis.goal_type === 'question');
+  if (answerGoal && !state.searchFailure && !cancelledByUser && !state.fatalError) {
     if (state.oneCallAnswer) {
       // One-call engine answered inline (answer field on its done decision) —
       // reuse it, no extra text-model round trip.

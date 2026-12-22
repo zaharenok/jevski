@@ -102,3 +102,20 @@ test('parseProviderError: 401/402/403/429 vs 500 across providers', () => {
   assert.equal(e500.fatal, false);
   assert.equal(G.isFatalProviderError(e500), false);
 });
+
+test('parseProviderError: unsupported model 400/404 classifies as recoverable unsupported_model', () => {
+  // the exact Command Code body from the v0.3.3 red-error report
+  const body = '{"error":{"message":"Model \\"z-ai/glm-5.4\\" is not supported on this endpoint.","type":"invalid_request_error","param":"model","code":"unsupported_model"}}';
+  const err = G.makeProviderError('commandcode', 400, body);
+  assert.equal(err.code, 'unsupported_model');
+  assert.equal(err.fatal, false, 'callers fall back to the base model — never a fatal cooldown');
+  assert.equal(G.isFatalProviderError(err), false);
+
+  // message-shaped rejection without a typed code (other providers)
+  const plain = G.makeProviderError('zai', 400, '{"error":{"message":"The model `glm-9` does not exist"}}');
+  assert.equal(plain.code, 'unsupported_model');
+
+  // generic 400 stays api_error
+  const generic = G.makeProviderError('zai', 400, '{"error":{"message":"messages is required"}}');
+  assert.equal(generic.code, 'api_error');
+});

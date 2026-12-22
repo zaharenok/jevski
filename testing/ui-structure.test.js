@@ -151,3 +151,15 @@ test('brutalist tokens unchanged: neon accent + mono + thin soft borders', () =>
   assert.doesNotMatch(css, /border:\s*2px solid #333/);
   assert.match(css, /#settings-footer[^}]*position: sticky/, 'footer is sticky');
 });
+
+test('every finished run block carries a ⚑ REPORT BUG button (success or failure)', () => {
+  const pos = js.indexOf('function finalizeProcessBlock');
+  assert.ok(pos > 0, 'the run-block finalizer exists');
+  const finalize = js.slice(pos, pos + 1400);
+  assert.match(finalize, /⚑ REPORT BUG/, 'the finalizer appends the report button');
+  assert.match(finalize, /reportBugWith/, 'shared one-click redacted report handler');
+  // the same handler serves the per-answer ⚑ and the logs-overlay button
+  assert.match(js, /function reportBugWith/, 'handler is defined once');
+  assert.equal((js.match(/reportBugWith\(/g) || []).length >= 3, true,
+    'wired to answer ⚑, run blocks and the logs overlay');
+});

@@ -30,7 +30,8 @@ const SITE_PROFILES = {
     name: 'GitHub',
     hints: [
       "Sorting lists (repositories, PRs, issues) is TWO steps: first click the button whose label starts with 'Sort' (e.g. 'Sort by Relevance descending'), then click an option in the opened menu ('Last updated', 'Recently updated', 'Stargazers'). The 'Search' box is for searching content — NEVER use it to sort.",
-      "Filtering by text (e.g. find a repo by name on the profile page) uses the search/filter input at the top of the list, not the sort menu."
+      "Filtering by text (e.g. find a repo by name on the profile page) uses the search/filter input at the top of the list, not the sort menu.",
+      "Creating an issue: open the 'Issues' tab of the repo (or click 'Issues' in the repo header), then the green 'New issue' button top-right of the list (on an empty tracker the button reads 'Get started'). If a template chooser opens, pick one or click 'Open a blank issue'. Fill the Title field first, then the description textarea, then press 'Create'."
     ]
   },
   'google.com': {

@@ -96,9 +96,11 @@
     const codeNum = Number(status) || 0;
     const rawText = typeof errorBody === 'string' ? errorBody : '';
     let detail = '';
+    let bodyCode = '';
     try {
       const j = JSON.parse(rawText);
       detail = String(j?.error?.message || j?.message || j?.detail || '').trim();
+      bodyCode = String(j?.error?.code || j?.code || '').toLowerCase();
     } catch {}
     const inspect = detail || rawText;
     const resetMatch = inspect.match(RESET_AT_RE);
@@ -141,6 +143,18 @@
         message: isQuota
           ? `${label}: исчерпан лимит плана или баланс (429)${resetPart}${where}. Подожди сброса, обнови план или смени провайдера в настройках.`
           : `${label}: превышен лимит запросов (429)${resetPart} — попробуй чуть позже или смени провайдера в настройках.`
+      };
+    }
+    // Model-id rejections (400/404): provider catalogs drift and escalation
+    // defaults can name a model an endpoint doesn't carry ("z-ai/glm-5.4" on
+    // Command Code). Callers fall back to the base model, so this is recoverable
+    // — classified separately and logged as a warning, never as an error.
+    if ((codeNum === 400 || codeNum === 404) && (
+        bodyCode === 'unsupported_model' || bodyCode === 'model_not_found' ||
+        /is not supported on this endpoint|unsupported[_ ]model|model_not_found|unknown model|no such model|model[^\n]{0,60}does not exist/i.test(inspect))) {
+      return {
+        provider: prov, status: codeNum, code: 'unsupported_model', fatal: false, resetAt: null,
+        message: `${label}: модель не поддерживается этим эндпоинтом — ${detail || rawText.slice(0, 160)}`
       };
     }
     return {

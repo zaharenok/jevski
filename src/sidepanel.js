@@ -348,22 +348,7 @@
       repBtn.type = 'button';
       repBtn.textContent = '⚑';
       repBtn.title = 'Report an issue with this result (passwords & keys are stripped)';
-      repBtn.addEventListener('click', async () => {
-        if (repBtn.disabled) return;
-        repBtn.disabled = true;
-        try {
-          const res = await sendMessage({
-            type: 'BUILD_BUG_REPORT',
-            goal: lastCompletedGoal || '',
-            url: currentUrl || '',
-            userAgent: navigator.userAgent
-          });
-          if (res && res.success && res.reportUrl) {
-            await chrome.tabs.create({ url: res.reportUrl, active: true });
-          }
-        } catch (_) {}
-        repBtn.disabled = false;
-      });
+      repBtn.addEventListener('click', () => reportBugWith(repBtn));
       msgEl.appendChild(repBtn);
     }
 
@@ -371,6 +356,25 @@
     chatArea.scrollTop = chatArea.scrollHeight;
 
     return msgEl;
+  }
+
+  // ⚑ REPORT shared handler: one click → jevski.com/report with the redacted
+  // log attached (passwords, keys, emails stripped server-side in the browser).
+  async function reportBugWith(btn) {
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await sendMessage({
+        type: 'BUILD_BUG_REPORT',
+        goal: lastCompletedGoal || '',
+        url: currentUrl || '',
+        userAgent: navigator.userAgent
+      });
+      if (res && res.success && res.reportUrl) {
+        await chrome.tabs.create({ url: res.reportUrl, active: true });
+      }
+    } catch (_) {}
+    if (btn) btn.disabled = false;
   }
 
   // ── UI: Show typing indicator ──
@@ -2300,21 +2304,8 @@
       e.target.textContent = '✗ ' + err.message;
     }
   });
-  document.getElementById('btn-logs-report')?.addEventListener('click', async (e) => {
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    try {
-      const res = await sendMessage({
-        type: 'BUILD_BUG_REPORT',
-        goal: lastCompletedGoal || '',
-        url: currentUrl || '',
-        userAgent: navigator.userAgent
-      });
-      if (res && res.success && res.reportUrl) {
-        await chrome.tabs.create({ url: res.reportUrl, active: true });
-      }
-    } catch (_) {}
-    btn.disabled = false;
+  document.getElementById('btn-logs-report')?.addEventListener('click', (e) => {
+    reportBugWith(e.currentTarget);
   });
   document.getElementById('btn-logs-clear')?.addEventListener('click', async () => {
     try { await sendMessage({ type: 'CLEAR_LOGS' }); } catch (_) {}
@@ -2667,6 +2658,19 @@
       if (statusEl) statusEl.textContent = statusText;
       const metaEl = autoProgressEl.querySelector('.process-meta');
       if (metaEl) metaEl.textContent = `${autoProgressLines.length} steps`;
+      // ⚑ REPORT on every finished run block (v0.3.4) — success or failure. The
+      // report button lives where the user sees the outcome: a failed run has no
+      // answer bubble to carry one, and chrome://extensions errors have no path.
+      if (!autoProgressEl.querySelector('.btn-report-bug')) {
+        const repBtn = document.createElement('button');
+        repBtn.className = 'btn-report-bug';
+        repBtn.type = 'button';
+        repBtn.textContent = '⚑ REPORT BUG';
+        repBtn.title = 'Report an issue with this run (passwords & keys are stripped)';
+        repBtn.addEventListener('click', () => reportBugWith(repBtn));
+        const contentEl = autoProgressEl.querySelector('.content');
+        if (contentEl) contentEl.appendChild(repBtn);
+      }
     }
     autoProgressEl = null;
     autoProgressLines = [];

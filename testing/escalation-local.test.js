@@ -50,6 +50,9 @@ const ctx = {
   fetch: async () => ({ ok: true, status: 200, json: async () => ({}) })
 };
 vm.createContext(ctx);
+// throwProviderHttpError classifies failures through JevGuards — the real
+// module (normally importScripts'd by the service worker) must be present.
+vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'jev-guards.js'), 'utf8'), ctx);
 vm.runInContext(code + '\n;globalThis.__x = { resolveLLMProvider, localActive, localApiBaseUrl, escalationModelFor, shouldEscalateAuto, escalateAutoModel, Storage, callZaiAPI, LOCAL_BASE };', ctx);
 const X = ctx.__x;
 const { Storage, LOCAL_BASE } = X;
@@ -72,7 +75,9 @@ test('resolveLLMProvider: local is explicit-only, never auto-selected', () => {
 
 test('escalationModelFor: provider defaults when the setting is empty', () => {
   assert.equal(X.escalationModelFor({ llmProvider: 'zai' }, {}), 'glm-5.4');
-  assert.equal(X.escalationModelFor({ llmProvider: 'commandcode' }, {}), 'z-ai/glm-5.4');
+  // Command Code: GLM lives under 'zai-org/' — 'z-ai/glm-5.4' 400s on the
+  // endpoint (the bug this default change fixes)
+  assert.equal(X.escalationModelFor({ llmProvider: 'commandcode' }, {}), 'zai-org/GLM-5.4');
   assert.equal(X.escalationModelFor({ llmProvider: 'opencode' }, {}), 'glm-5.4');
   assert.equal(X.escalationModelFor({ llmProvider: 'local' }, {}), 'glm-5.4');
 });
@@ -163,6 +168,60 @@ test('shouldEscalateAuto: two consecutive no-change steps trigger, one does not'
   // non-step history entries (CHECK — no pageChanged) never trigger
   const state2 = { history: [{ pageChanged: false }, { operation: 'CHECK' }] };
   assert.equal(X.shouldEscalateAuto(state2, false), false);
+});
+
+test('shouldEscalateAuto: no-action stages (DONE/NOTE/SUBTASK) never count as stuck', () => {
+  // multi-stage done progress executes nothing — a page-less pair of stages is
+  // normal flow, not a stuck run (Skool Discovery «назови 5 групп»)
+  for (const op of ['DONE', 'NOTE', 'SUBTASK', 'BLOCKED', 'CHECK', 'GUIDE']) {
+    const state = { history: [{ operation: op, pageChanged: false }] };
+    assert.equal(X.shouldEscalateAuto(state, false), false, `${op} stage must not escalate`);
+  }
+  // real action steps still trigger
+  const state = { history: [{ operation: 'CLICK', pageChanged: false }] };
+  assert.equal(X.shouldEscalateAuto(state, false), true, 'two real action steps with no change = stuck');
+});
+
+test('callZaiAPI: unsupported escalation model falls back to the base model once', async () => {
+  seedSettings({ llmProvider: 'local', model: 'glm-4-flash' });
+  clearKeys();
+  const bodies = [];
+  const realFetch = ctx.fetch;
+  ctx.fetch = async (url, opts) => {
+    if (String(url).includes('/api/poll')) return { ok: true, status: 200, json: async () => ({}) };
+    bodies.push(JSON.parse(opts.body).model);
+    if (bodies.length === 1) {
+      return {
+        ok: false, status: 400,
+        text: async () => JSON.stringify({ error: { message: 'Model "z-ai/glm-5.4" is not supported on this endpoint.', type: 'invalid_request_error', param: 'model', code: 'unsupported_model' } })
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'ok' } }] }) };
+  };
+  const r = await X.callZaiAPI([{ role: 'user', content: 'ping' }], { ...store.jev_settings, model: 'z-ai/glm-5.4' });
+  ctx.fetch = realFetch;
+  assert.deepEqual(bodies, ['z-ai/glm-5.4', 'glm-4-flash'], 'one retry on the user\'s base model');
+  assert.equal(r.content, 'ok', 'the run continues on the base model instead of dying');
+});
+
+test('callZaiAPI: unsupported BASE model is not retried — the error surfaces', async () => {
+  seedSettings({ llmProvider: 'local', model: 'glm-4-flash' });
+  clearKeys();
+  const bodies = [];
+  const realFetch = ctx.fetch;
+  ctx.fetch = async (url, opts) => {
+    if (String(url).includes('/api/poll')) return { ok: true, status: 200, json: async () => ({}) };
+    bodies.push(JSON.parse(opts.body).model);
+    return {
+      ok: false, status: 400,
+      text: async () => JSON.stringify({ error: { message: 'Model "glm-4-flash" is not supported on this endpoint.', code: 'unsupported_model' } })
+    };
+  };
+  await assert.rejects(
+    () => X.callZaiAPI([{ role: 'user', content: 'ping' }], store.jev_settings),
+    (err) => err.code === 'unsupported_model');
+  ctx.fetch = realFetch;
+  assert.equal(bodies.length, 1, 'same model — no blind retry');
 });
 
 test('escalateAutoModel: flags the run once, emits the ⚡ NOTE, honors the setting', async () => {

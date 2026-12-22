@@ -315,3 +315,33 @@ test('dry-run off: decisions execute normally (no GUIDE step, no hint)', async (
   assert.equal(sentMessages.filter(m => m.operation === 'GUIDE').length, 0, 'no GUIDE broadcast');
   assert.equal(state.history.at(-1).operation, 'CLICK');
 });
+
+test('oscillation guard: no-action done stages never fake a page-state loop', async () => {
+  // Three consecutive +done subtask stages on an UNCHANGED page. v0.3.3 fed
+  // them to the A,B,A state-key detector and stopped the run with a false
+  // «oscillation» before the final done could answer (Skool Discovery).
+  seedSettings();
+  const calls = scriptModel(['done', 'done', 'done', 'done']);
+  executeCalls.length = 0;
+  const state = makeState({ goal: 'Collect the group names from the Discovery page' });
+  const stepCtx = makeStepCtx({
+    subtasks: ['open the Discovery page', 'read the group list', 'compose the answer'],
+    subtaskIndex: 0
+  });
+
+  const r1 = await X.runOneCallStep(state, makeDom(), stepCtx);
+  assert.equal(r1.directive, 'continue', 'stage 1/3 done → next stage');
+  assert.equal(stepCtx.subtaskIndex, 1);
+
+  const r2 = await X.runOneCallStep(state, makeDom(), stepCtx);
+  assert.equal(r2.directive, 'continue', 'stage 2/3 done → next stage');
+  assert.equal(stepCtx.subtaskIndex, 2);
+
+  const r3 = await X.runOneCallStep(state, makeDom(), stepCtx);
+  assert.equal(r3.directive, 'break', 'final stage done ends the run');
+  assert.equal(state.stopReason, 'done', 'clean done — NOT oscillation');
+  assert.ok(!state.stateKeyHistory || state.stateKeyHistory.length === 0,
+    'no-action stages never feed the state-key loop detector');
+  assert.equal(executeCalls.length, 0, 'done stages execute nothing');
+  assert.equal(calls.length, 4, 'decision + one verify re-check on stage 1, one decision per later stage');
+});

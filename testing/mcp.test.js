@@ -128,7 +128,7 @@ test('bridge: binds 127.0.0.1 by default and JEV_HOST widens the bind', async (t
   if (lan) assert.equal(await connectable(lan, wide), true);
 });
 
-test('bridge: --stdio answers MCP tools/list with the 26 tools', async (t) => {
+test('bridge: --stdio answers MCP tools/list with the full tool set', async (t) => {
   const port = await freePort();
   const child = spawn(process.execPath, [SERVER, '--stdio'], {
     env: { ...process.env, JEV_PORT: String(port), JEVSKI_API_KEY: KEY },
@@ -149,7 +149,9 @@ test('bridge: --stdio answers MCP tools/list with the 26 tools', async (t) => {
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n');
   const msg = await reply;
   assert.equal(msg.id, 1);
-  assert.equal(msg.result.tools.length, 27);
+  // v0.3.0 grew the bridge to 34 tools — the authoritative list is the TOOLS
+  // array in mcp/jev-mcp.js; this pins the count so additions update the test.
+  assert.equal(msg.result.tools.length, 34);
   assert.ok(msg.result.tools.every((tool) => tool.name.startsWith('jev_') && tool.description.length > 0));
   assert.ok(msg.result.tools.some((tool) => tool.name === 'jev_visual_locate'), 'visual grounding tool listed');
 });

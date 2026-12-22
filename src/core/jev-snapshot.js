@@ -874,13 +874,9 @@
   function __jevSpotlightGoal(goalText) {
     try {
       if (__jevReducedMotion()) return;
-      __jevCancelScan();
-      const token = __jevScan.token;
-      const ov = __jevOverlay();
-      const cur = __jevEnsureCursor(ov);
       const goalLower = String(goalText || '').toLowerCase();
       const rawTokens = goalLower.split(/[^\p{L}\p{N}]+/u).filter(t => t.length >= 3);
-      const listGoal = /списк|письм|почт|последн|сообщен|таблиц|карточк|товар|результат|list|email|mail|inbox|latest|recent|message|read|show|find|summary|прочита|покажи|найди/.test(goalLower);
+      const listGoal = /списк|письм|почт|последн|сообщен|таблиц|карточк|товар|результат|элемен|групп|строк|объявлени|имена|назови|перечисл|какие|первые|list|email|mail|inbox|latest|recent|message|read|show|find|summary|name the|which|items|cards|rows|entries|прочита|покажи|найди/.test(goalLower);
       const mainRoot = document.querySelector('main, [role="main"], article, [role="article"]');
       const CHROME = 'header, nav, [role="banner"], [role="navigation"], [role="search"], [role="toolbar"]';
       const sel = listGoal
@@ -903,6 +899,9 @@
         let score = 0;
         for (const t of rawTokens) if (hay.includes(t)) score += 3;
         if (inChrome) score -= 4;
+        // The top strip is page chrome on most sites (Skool's bar is bare divs
+        // with no header/nav tags) — content beats it unless the goal names it.
+        if (r.top < 88) score -= 5;
         if (isRow && r.width > 160) score += listGoal ? 6 : 1;
         if (mainRoot && mainRoot.contains(el)) score += 2;
         if (!listGoal && (['INPUT','TEXTAREA','SELECT'].includes(el.tagName) || el.isContentEditable)) score += 2;
@@ -913,10 +912,20 @@
         scored.push({ el, r, label, score, top: r.top });
       }
       scored.sort((a, b) => b.score - a.score || a.top - b.top);
-      let picks = scored.slice(0, listGoal ? 5 : 4);
-      // For list/reading goals, walk top-to-bottom like a human reading the list.
-      if (listGoal) picks.sort((a, b) => a.top - b.top);
+      const picks = scored.slice(0, listGoal ? 5 : 4);
       if (!picks.length) return;
+      // Reading order always (v0.3.4): the tour follows the page top-to-bottom
+      // like eyes reading — score only decides WHAT to visit, never the order.
+      picks.sort((a, b) => a.top - b.top);
+      // One tour per page state (v0.3.4): thinking steps that re-decide on an
+      // unchanged page used to replay the same wander over and over.
+      const sig = picks.map(p => `${Math.round(p.r.x / 20)},${Math.round(p.r.top / 20)}`).join(';');
+      if (window.__jevSpotSig === sig) return;
+      window.__jevSpotSig = sig;
+      __jevCancelScan(); // a fresh tour replaces any in-flight scan
+      const token = __jevScan.token;
+      const ov = __jevOverlay();
+      const cur = __jevEnsureCursor(ov);
       (async () => {
         for (const p of picks) {
           if (token !== __jevScan.token || !cur.isConnected) return;
