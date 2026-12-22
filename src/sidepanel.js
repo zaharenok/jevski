@@ -257,7 +257,7 @@
       const target = extra.action.targetId || extra.action.node || '?';
       const label = extra.action.label || '';
       const value = extra.action.value || '';
-      const conf = typeSafe ? `${(typeSafe.confidence * 100).toFixed(0)}%` : '';
+      const conf = typeSafe && typeSafe.confidence != null ? `${(typeSafe.confidence * 100).toFixed(0)}%` : '';
       const elapsed = extra.elapsed || '';
 
       let actionHtml = `
@@ -698,7 +698,7 @@
       const settingsResp = await sendMessage({ type: 'GET_SETTINGS' });
       if (settingsResp.success) {
         const s = settingsResp.settings;
-        inputModel.value = s.model || 'glm-4-flash';
+        inputModel.value = s.model || 'glm-5.3-flash';
         // Restore the STORED provider (v0.2.92 regression: reading the select's
         // own DOM value here never restored anything, so a saved
         // commandcode/opencode/local choice was rewritten back to zai on save).
@@ -784,11 +784,17 @@
         await sendMessage({ type: 'SAVE_KEYS', keys });
       }
 
-      // Save settings
+      // Save settings.
+      // model is sent only when the select actually carries one (v0.3.7): a
+      // failed VALIDATE or a provider switch empties the select, and saving
+      // that verbatim persisted model:'' — every call then fell back to a
+      // stale dead model id. Skipping the key keeps the stored model intact;
+      // an empty model is restored to the provider default on read.
+      const modelValue = String(inputModel.value || '').trim();
       await sendMessage({
         type: 'SAVE_SETTINGS',
         settings: {
-          model: inputModel.value,
+          ...(modelValue ? { model: modelValue } : {}),
           apiBaseUrl: inputApiBaseUrl.value.trim(),
           relayUrl: inputRelayUrl.value.trim(),
           llmProvider: selectedProvider(), // no auto (v0.2.59)
@@ -963,7 +969,7 @@
       ? ['z-ai/glm-5.3-flash']
       : provider === 'opencode'
         ? ['glm-5.3-flash', 'glm-5.3']
-        : ['glm-4.7-flash', 'glm-4-flash', 'glm-5.3-flash'];
+        : ['glm-5.3-flash', 'glm-4.7-flash'];
     for (const id of preferred) {
       if (models.some(m => m.id === id)) return id;
     }
