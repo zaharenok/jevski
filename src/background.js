@@ -8226,32 +8226,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         case 'BUILD_BUG_REPORT': {
           try {
-            const settings = await Storage.getSettings().catch(() => ({}));
-            const version = chrome.runtime.getManifest?.()?.version || '';
-            const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
-            const lines = LOG_BUFFER.slice(-80).map(e => {
-              const ts = new Date(e.t).toISOString().slice(11, 23);
-              return `[${ts}][${e.tag}]${e.level !== 'info' ? '[' + e.level.toUpperCase() + ']' : ''} ${e.msg}${e.data ? ' ' + e.data : ''}`;
-            });
-            const opts = {
-              version,
-              userAgent: message.userAgent || (typeof navigator !== 'undefined' ? navigator.userAgent : ''),
-              provider: settings.llmProvider || '',
-              model: settings.model || '',
-              agentEngine: settings.agentEngine || '',
-              url: message.url || activeTab?.url || '',
-              goal: message.goal || '',
-              error: message.error || '',
-              stopReason: message.stopReason || '',
-              note: message.note || '',
-              logs: lines
-            };
-            const built = JevRedact.buildBugReport(opts);
-            const reportUrl = JevRedact.buildSiteReportUrl(opts);
-            // Trace in the LOG buffer: the panel only opens the form, so the
-            // 📜 log is the only place that records the report was prepared.
-            JevLog('REPORT', 'bug report link built', { site: !!reportUrl, github: !!built.githubIssueUrl });
-            sendResponse({ success: true, reportUrl, markdown: built.markdown, githubIssueUrl: built.githubIssueUrl });
+            const payload = await buildBugReportPayload(message);
+            sendResponse({ success: true, ...payload });
           } catch (err) {
             JevLog('REPORT', 'build failed', { error: err.message }, 'warn');
             sendResponse({ success: false, error: err.message });
@@ -9886,8 +9862,92 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 // Start immediately on service worker startup
 mcpPollLoop();
 
+// ── Report-a-bug from anywhere (v0.3.11) ──
+// The ⚑ button lived only in the LOGS overlay — on a failing run it was hard
+// to find. One builder now feeds three entry points: the composer ⚑ button
+// (always visible in the panel), the page context menu (right-click anywhere)
+// and the Alt+Shift+B command. Both URLs are still built locally; the
+// extension never submits the report itself.
+async function buildBugReportPayload(message = {}) {
+  const settings = await Storage.getSettings().catch(() => ({}));
+  const version = chrome.runtime.getManifest?.()?.version || '';
+  const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  const lines = LOG_BUFFER.slice(-80).map(e => {
+    const ts = new Date(e.t).toISOString().slice(11, 23);
+    return `[${ts}][${e.tag}]${e.level !== 'info' ? '[' + e.level.toUpperCase() + ']' : ''} ${e.msg}${e.data ? ' ' + e.data : ''}`;
+  });
+  const opts = {
+    version,
+    userAgent: message.userAgent || (typeof navigator !== 'undefined' ? navigator.userAgent : ''),
+    provider: settings.llmProvider || '',
+    model: settings.model || '',
+    agentEngine: settings.agentEngine || '',
+    url: message.url || activeTab?.url || '',
+    goal: message.goal || '',
+    error: message.error || '',
+    stopReason: message.stopReason || '',
+    note: message.note || '',
+    logs: lines
+  };
+  const built = JevRedact.buildBugReport(opts);
+  const reportUrl = JevRedact.buildSiteReportUrl(opts);
+  // Trace in the LOG buffer: the panel only opens the form, so the
+  // 📜 log is the only place that records the report was prepared.
+  JevLog('REPORT', 'bug report link built', { site: !!reportUrl, github: !!built.githubIssueUrl });
+  return { reportUrl, markdown: built.markdown, githubIssueUrl: built.githubIssueUrl };
+}
+
+const REPORT_DIRECT_DEDUPE_MS = 60000;
+let lastDirectReport = { key: '', at: 0, tabId: 0 };
+async function openBugReportForm(source) {
+  try {
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+    const key = String(activeTab?.url || '');
+    // Same 60s dedupe contract as the panel: the same report re-activates the
+    // already-open form tab instead of spawning a duplicate.
+    if (key && key === lastDirectReport.key && lastDirectReport.tabId && Date.now() - lastDirectReport.at < REPORT_DIRECT_DEDUPE_MS) {
+      const reopened = await chrome.tabs.update(lastDirectReport.tabId, { active: true }).catch(() => null);
+      if (reopened) {
+        JevLog('REPORT', `report form already open — reactivated (${source})`);
+        return;
+      }
+    }
+    const payload = await buildBugReportPayload({});
+    if (!payload.reportUrl) throw new Error('report form url unavailable');
+    const tab = await chrome.tabs.create({ url: payload.reportUrl, active: true });
+    lastDirectReport = { key, at: Date.now(), tabId: (tab && tab.id) || 0 };
+    JevLog('REPORT', `report form opened (${source})`);
+  } catch (err) {
+    // Honest fallback that never depends on our own domain working.
+    JevLog('REPORT', 'direct open failed', { error: err.message, source }, 'warn');
+    await chrome.tabs.create({ url: 'https://github.com/zaharenok/jevski/issues/new', active: true }).catch(() => {});
+  }
+}
+
+const REPORT_MENU_ID = 'jevski-report-bug';
+function setupReportContextMenu() {
+  try {
+    chrome.contextMenus.removeAll(() => {
+      chrome.contextMenus.create({
+        id: REPORT_MENU_ID,
+        title: 'Jevski: сообщить об ошибке',
+        contexts: ['page', 'link', 'image', 'video', 'audio', 'selection', 'frame', 'editable']
+      });
+    });
+  } catch (err) { console.warn('[BG] context menu setup failed:', err.message); }
+}
+chrome.contextMenus?.onClicked?.addListener?.((info) => {
+  if (info?.menuItemId === REPORT_MENU_ID) openBugReportForm('context-menu');
+});
+chrome.commands?.onCommand?.addListener?.((command) => {
+  if (command === 'report-bug') openBugReportForm('hotkey');
+});
+
 chrome.runtime.onInstalled.addListener((details) => {
   console.log('[BG] Installed:', details.reason);
+  // Menus persist across service-worker restarts; removeAll keeps re-runs
+  // (update/reload) idempotent instead of duplicating the item.
+  setupReportContextMenu();
 });
 
 // P0.3: switching away from the operated tab cancels in-flight gestures and

@@ -2539,6 +2539,13 @@
   document.getElementById('btn-logs-report')?.addEventListener('click', (e) => {
     reportBugWith(e.currentTarget);
   });
+  // ⚑ in the composer toolbar (v0.3.11) — visible on every tab of the panel;
+  // the old button lived only in the LOGS overlay and was hard to find.
+  // Status line lands at the bottom of the chat (shared fallback).
+  document.getElementById('btn-report')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    reportBugWith(e.currentTarget, null);
+  });
   document.getElementById('btn-logs-clear')?.addEventListener('click', async () => {
     try { await sendMessage({ type: 'CLEAR_LOGS' }); } catch (_) {}
     logsAll = []; logsSince = Date.now(); renderLogs();
