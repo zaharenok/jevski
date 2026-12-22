@@ -29,7 +29,9 @@ PACK_FILES=$(cd "$STAGE" && npm pack --dry-run --json 2>/dev/null | node -e 'con
 for f in $PACK_FILES; do
   case "$f" in package.json|LICENSE|README.md|mcp/jev-mcp.js|docs/MCP_CONFIG.md|docs/README.de.md|docs/README.ru.md|docs/README.zh.md) ;; *) echo "✗ unexpected file in the npm tarball: $f"; exit 1 ;; esac
 done
-[ "$(echo "$PACK_FILES" | sort | tr '\n' ' ')" = "LICENSE README.md docs/MCP_CONFIG.md docs/README.de.md docs/README.ru.md docs/README.zh.md mcp/jev-mcp.js package.json " ] || { echo "✗ npm tarball is not exactly the 8 publishable files"; exit 1; }
+# LC_ALL=C pins byte order: the literal on the right is C-locale sorted, and a
+# UTF-8 locale (en_US.UTF-8) reorders docs/ ahead of LICENSE and fails the gate.
+[ "$(echo "$PACK_FILES" | LC_ALL=C sort | tr '\n' ' ')" = "LICENSE README.md docs/MCP_CONFIG.md docs/README.de.md docs/README.ru.md docs/README.zh.md mcp/jev-mcp.js package.json " ] || { echo "✗ npm tarball is not exactly the 8 publishable files"; exit 1; }
 
 DIRTY=$(git status --porcelain || true)
 [ -z "$DIRTY" ] || { echo "working tree not clean:"; echo "$DIRTY"; exit 1; }
